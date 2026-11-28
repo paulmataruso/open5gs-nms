@@ -132,7 +132,18 @@ export const useLogStream = (options: UseLogStreamOptions) => {
     }, 300); // 300ms debounce
 
     return () => clearTimeout(timeoutId);
-  }, [services, source, filter, majorEventsOnly, imsis, radioIps, eventTypes, maxLines]);
+    // `connected` is load-bearing, not incidental. Without it this effect runs
+    // exactly once at mount, when the socket it just created is still
+    // CONNECTING, so the readyState guard above returns early and the
+    // subscription is never sent at all -- the server starts a tail only on
+    // `subscribe_logs`, so the view stays permanently empty. It then appears
+    // to work only for a caller whose filter deps CHANGE after the socket has
+    // opened, which is why LogsPage (no services selected until the operator
+    // picks one) looked fine while MajorEventsView (all 16 NFs preselected)
+    // and MobileLogsPage (a deliberately memoised, non-empty service list)
+    // showed nothing until a filter was touched. Depending on `connected`
+    // re-runs it exactly when the socket becomes usable.
+  }, [services, source, filter, majorEventsOnly, imsis, radioIps, eventTypes, maxLines, connected]);
 
   // Auto-scroll
   useEffect(() => {
