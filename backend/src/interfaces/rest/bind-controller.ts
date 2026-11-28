@@ -7,6 +7,14 @@ import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
 import { nsenter } from '../../infrastructure/network/dummy-interface';
 import { SERVICE_UNIT_MAP } from '../../domain/entities/service-status';
+import {
+  BIND_NAMESERVER,
+  HOST_RESOLV_CONF,
+  HOST_RESOLVED_CONF,
+  RESOLV_CONF_USING_BIND,
+  firstNameserver,
+  withStubListenerDisabled,
+} from '../../domain/services/resolver-conf';
 
 // Generic BIND9 management — install, service control, and a raw file editor over
 // /etc/bind. Deliberately NOT a structured zone-generation UI (that's IMS's own
@@ -241,12 +249,18 @@ export function checkBindHealth(): BindHealth {
 
   let resolvConfBypassesBind = false;
   try {
-    const resolvPath = '/proc/1/root/etc/resolv.conf';
-    const real = fs.existsSync(resolvPath) ? fs.readFileSync(resolvPath, 'utf-8') : '';
+    const real = fs.existsSync(HOST_RESOLV_CONF)
+      ? fs.readFileSync(HOST_RESOLV_CONF, 'utf-8')
+      : '';
     // systemd-resolved's stub (127.0.0.53) answering first means BIND is bypassed even
     // if BIND itself is perfectly healthy — the actual getaddrinfo() path never reaches it.
-    const firstNameserver = real.match(/^nameserver\s+(\S+)/m)?.[1];
-    resolvConfBypassesBind = firstNameserver !== undefined && firstNameserver !== '127.0.0.1';
+    //
+    // Deliberately NOT `!resolverUsesBind(real)`: a resolv.conf naming no
+    // nameserver at all is not a BYPASS, it is a different problem, and
+    // reporting it here would put a "repair resolver" prompt on a host whose
+    // resolver this fix would not help. Absence stays distinct from wrong.
+    const current = firstNameserver(real);
+    resolvConfBypassesBind = current !== undefined && current !== BIND_NAMESERVER;
   } catch { /* leave false if unreadable */ }
 
   return { installed, undeclaredZones, optionsNeedsRepair, resolvConfBypassesBind };
@@ -261,25 +275,20 @@ export function checkBindHealth(): BindHealth {
 // still bypassing it entirely because /etc/resolv.conf pointed at systemd-resolved's
 // 127.0.0.53 stub. Idempotent — safe to call unconditionally.
 export async function fixResolver(): Promise<void> {
-  const resolvedConfPath = '/proc/1/root/etc/systemd/resolved.conf';
-  if (fs.existsSync(resolvedConfPath)) {
-    let raw = fs.readFileSync(resolvedConfPath, 'utf-8');
-    raw = /^#?DNSStubListener=/m.test(raw)
-      ? raw.replace(/^#?DNSStubListener=.*/m, 'DNSStubListener=no')
-      : raw.trimEnd() + '\nDNSStubListener=no\n';
-    fs.writeFileSync(resolvedConfPath, raw, 'utf-8');
+  if (fs.existsSync(HOST_RESOLVED_CONF)) {
+    const raw = fs.readFileSync(HOST_RESOLVED_CONF, 'utf-8');
+    fs.writeFileSync(HOST_RESOLVED_CONF, withStubListenerDisabled(raw), 'utf-8');
   }
   await nsenter('systemctl', ['restart', 'systemd-resolved']).catch(() => {});
   // resolv.conf is normally a symlink into systemd-resolved's territory —
   // fs.writeFileSync() would follow it and overwrite systemd-resolved's own stub
   // file instead of replacing the symlink itself (which it would just regenerate
   // later, silently undoing this fix). Unlink first, exactly like the manual fix.
-  const resolvConfPath = '/proc/1/root/etc/resolv.conf';
   try {
-    const st = fs.lstatSync(resolvConfPath);
-    if (st.isSymbolicLink() || st.isFile()) fs.unlinkSync(resolvConfPath);
+    const st = fs.lstatSync(HOST_RESOLV_CONF);
+    if (st.isSymbolicLink() || st.isFile()) fs.unlinkSync(HOST_RESOLV_CONF);
   } catch { /* doesn't exist yet — fine */ }
-  fs.writeFileSync(resolvConfPath, 'nameserver 127.0.0.1\n', 'utf-8');
+  fs.writeFileSync(HOST_RESOLV_CONF, RESOLV_CONF_USING_BIND, 'utf-8');
 }
 
 
