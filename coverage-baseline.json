@@ -16,12 +16,12 @@
   ],
   "measuredAt": "2026-11-28",
   "total": {
-    "files": 16,
-    "statements": 737,
+    "files": 29,
+    "statements": 1062,
     "statementsTotal": 51462,
     "pct": {
-      "statements": 1.43,
-      "lines": 1.43
+      "statements": 2.06,
+      "lines": 2.06
     }
   },
   "perFile": {
@@ -35,8 +35,21 @@
     "frontend/src/components/ran/radio-grouping.ts": 49,
     "frontend/src/components/rfplanning/heatmapRaster.ts": 143,
     "frontend/src/config/features.ts": 23,
+    "frontend/src/data/tooltips/4g-epc.ts": 88,
+    "frontend/src/data/tooltips/5g-nfs.ts": 64,
+    "frontend/src/data/tooltips/amf.ts": 26,
+    "frontend/src/data/tooltips/auto-config.ts": 20,
+    "frontend/src/data/tooltips/backup.ts": 4,
+    "frontend/src/data/tooltips/index.ts": 12,
+    "frontend/src/data/tooltips/nrf.ts": 8,
+    "frontend/src/data/tooltips/plmn-input.ts": 7,
+    "frontend/src/data/tooltips/sim-generator.ts": 17,
+    "frontend/src/data/tooltips/smf.ts": 22,
+    "frontend/src/data/tooltips/subscriber.ts": 25,
+    "frontend/src/data/tooltips/suci.ts": 8,
     "frontend/src/hooks/useKeyboardA11y.ts": 22,
     "frontend/src/hooks/useTabHistory.ts": 70,
+    "frontend/src/mobile/format.ts": 24,
     "frontend/src/mobile/mobileNav.ts": 22,
     "frontend/src/stores/index.ts": 89,
     "frontend/src/stores/staleModules.ts": 14,
