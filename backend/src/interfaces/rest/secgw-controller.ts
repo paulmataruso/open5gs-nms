@@ -1365,7 +1365,7 @@ export function getSecgwStaleness(): SecgwStalenessResult {
 export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger): Router {
   const router = Router();
 
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const state = loadState();
       const installedOnDisk = fs.existsSync(`/proc/1/root${SECGW_CHARON_BIN}`) && fs.existsSync(`/proc/1/root${SECGW_SWANCTL_BIN}`);
@@ -1426,9 +1426,9 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.get('/sessions', async (_req: Request, res: Response) => {
+  router.get('/sessions', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const state = loadState();
       const { stdout } = await nsenter('swanctl', ['--list-sas'], 10000).catch(() => ({ stdout: '' }));
@@ -1440,7 +1440,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/install', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
@@ -1479,7 +1479,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
   // Retry hook for "add the secgw DNS record now" — for when BIND9 (and the internal
   // epc zone via the DNS/FQDN Migration Wizard) gets set up AFTER SecGW was already
   // configured, since Configure's own attempt above is silent/best-effort.
-  router.post('/dns-record', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/dns-record', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -1501,9 +1501,9 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_dns_record_add', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['enable', '--now', SERVICE_NAME], 20000);
@@ -1513,9 +1513,9 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_start', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['disable', '--now', SERVICE_NAME], 20000);
@@ -1525,9 +1525,9 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_stop', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['restart', SERVICE_NAME], 20000);
@@ -1538,9 +1538,9 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_restart', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.get('/radios', async (_req: Request, res: Response) => {
+  router.get('/radios', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const liveRadioIds = await getLiveRadioIds();
       const radios = loadState().radios.map(r => ({ ...r, tunnelActive: liveRadioIds.has(r.id) }));
@@ -1548,9 +1548,9 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/radios', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/radios', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -1683,7 +1683,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_radio_add', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // Full edit — any field can be changed after creation, not just credential rotation.
   // Rewrites the radio's conf.d file + connection-info.txt and reloads swanctl, so any
@@ -1691,7 +1691,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
   // authMode handles the cert/PSK lifecycle transition (generates a cert when switching
   // into cert mode, deletes the old one when switching out of it). Not allowed on a
   // revoked radio — add a new one instead, same rule rotate-credential already applies.
-  router.put('/radios/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/radios/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -1853,7 +1853,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_radio_edit', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // Administrative disable — independent of revoke: unloads this radio's swanctl
   // connection and tears down any live SA, but keeps its certificate/PSK and
@@ -1861,7 +1861,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
   // re-provisioning. Same unload sequence DELETE /radios/:id already uses (remove
   // the conf.d file, --load-all, --terminate the IKE_SA), just without the
   // cert-revoke/status='revoked' step.
-  router.post('/radios/:id/disable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/radios/:id/disable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -1882,12 +1882,12 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_radio_disable', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // Re-enable — regenerates the same conf.d file from the radio's already-stored
   // settings (identical to what add/edit would generate) and loads it, so the
   // radio can reconnect without touching its certificate/PSK.
-  router.post('/radios/:id/enable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/radios/:id/enable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -1910,9 +1910,9 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_radio_enable', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.delete('/radios/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/radios/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -1943,7 +1943,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_radio_remove', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // Permanent hard delete — distinct from the soft-revoke above (which deliberately
   // keeps a "revoked" stub around for audit trail, see secgwRevokeRadioCertScript's
@@ -1951,7 +1951,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
   // it (conf.d file if still present, both the active AND revoked/ copies of its cert,
   // its staging/bundle directory) — works on a radio in any status, including one
   // that was never revoked first (does the same live teardown inline in that case).
-  router.delete('/radios/:id/permanent', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/radios/:id/permanent', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -1984,14 +1984,14 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_radio_delete', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // Rotates whichever credential this radio actually uses — a fresh CA-signed cert
   // for cert-mode radios, or a fresh random PSK for psk-mode radios (renamed from an
   // earlier cert-only "/reissue-cert" now that both auth modes are supported — one
   // button covers both, since the operator-facing action is conceptually the same:
   // "give me a fresh credential and connection-info sheet for this radio").
-  router.post('/radios/:id/rotate-credential', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/radios/:id/rotate-credential', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -2085,9 +2085,9 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_radio_reissue_cert', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/radios/:id/test-tunnel', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/radios/:id/test-tunnel', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -2109,9 +2109,9 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.get('/radios/:id/bundle', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/radios/:id/bundle', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -2156,7 +2156,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_radio_bundle_download', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.get('/configs', (_req: Request, res: Response) => {
     res.json({ success: true, configs: getSecgwConfigManifest() });
@@ -2175,7 +2175,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     }
   });
 
-  router.put('/configs/content', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/configs/content', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { path: p, content } = req.body ?? {};
     if (!isAllowedConfigPath(p) || typeof content !== 'string') {
@@ -2194,9 +2194,9 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_config_save', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/uninstall', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/uninstall', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
@@ -2266,7 +2266,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'secgw_uninstall', user, details: String(err), success: false });
     }
     res.end();
-  });
+  }));
 
   return router;
 }

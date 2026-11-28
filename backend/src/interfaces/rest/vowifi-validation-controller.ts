@@ -10,6 +10,7 @@ import {
   setScscfTestAuthMode, LinphoneSession, startLinphoneSession, linphonerc,
 } from './volte-validation-controller';
 import { SWU_NETNS, startSwuTestTunnel, stopSwuTestTunnel, loadSwuState } from './swu-emulator-controller';
+import { asyncRoute } from './middleware/async-route';
 
 // ── VoWiFi End-to-End Validation ─────────────────────────────────────────────
 //
@@ -285,7 +286,7 @@ export function createVowifiValidationRouter(
     });
   });
 
-  router.post('/run', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/run', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     if (testRunning) {
       return res.status(409).json({ success: false, error: 'A VoWiFi validation test is already running.' });
@@ -315,7 +316,7 @@ export function createVowifiValidationRouter(
       testRunning = false;
       res.end();
     }
-  });
+  }));
 
   return router;
 }

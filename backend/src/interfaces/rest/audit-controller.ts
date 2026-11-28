@@ -2,11 +2,12 @@ import { Router, Request, Response } from 'express';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { AuditAction } from '../../domain/entities/audit-log';
 import pino from 'pino';
+import { asyncRoute } from './middleware/async-route';
 
 export function createAuditRouter(auditLogger: IAuditLogger, logger: pino.Logger): Router {
   const router = Router();
 
-  router.get('/', async (req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (req: Request, res: Response) => {
     try {
       const skip = parseInt(req.query.skip as string) || 0;
       const limit = parseInt(req.query.limit as string) || 100;
@@ -22,7 +23,7 @@ export function createAuditRouter(auditLogger: IAuditLogger, logger: pino.Logger
       logger.error({ err }, 'Failed to get audit logs');
       res.status(500).json({ error: 'Failed to get audit logs' });
     }
-  });
+  }));
 
   return router;
 }

@@ -4,6 +4,7 @@ import { HnbBlockService } from '../../application/use-cases/ran/hnb-block-servi
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
 import { hnbgwVtyCommand, listRegisteredHnbIps } from './hnbgw-controller';
+import { asyncRoute } from './middleware/async-route';
 
 const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
 
@@ -14,7 +15,7 @@ export const createHnbBlockRouter = (
 ): Router => {
   const router = Router();
 
-  router.get('/', async (_req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const blocked = await hnbBlockService.listBlocked();
       res.json(blocked);
@@ -22,7 +23,7 @@ export const createHnbBlockRouter = (
       logger.error({ err: String(err) }, 'Failed to list blocked HNBs');
       res.status(500).json({ error: 'Failed to list blocked HNBs' });
     }
-  });
+  }));
 
   // POST /all — bulk-block every currently registered HNB (osmo-hnbgw's own
   // live "show hnb all" list), mirroring radio-block-controller.ts's 4G and
@@ -30,7 +31,7 @@ export const createHnbBlockRouter = (
   // Express doesn't try to match "all" as an IP. Unlike those two, there's no
   // GetInterfaceStatus source for 3G — HNBGW's own VTY is the only live
   // "who's connected right now" source.
-  router.post('/all', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/all', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const hnbListRaw = await hnbgwVtyCommand('show hnb all').catch(() => '');
@@ -46,9 +47,9 @@ export const createHnbBlockRouter = (
       await auditLogger.log({ action: 'hnb_block', user, details: `ALL error=${String(err)}`, success: false });
       res.status(500).json({ error: 'Failed to block all HNBs' });
     }
-  });
+  }));
 
-  router.post('/:ip', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/:ip', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const ip = decodeURIComponent(req.params.ip);
     const user = req.user?.username ?? 'unknown';
     if (!IPV4_RE.test(ip)) {
@@ -65,9 +66,9 @@ export const createHnbBlockRouter = (
       await auditLogger.log({ action: 'hnb_block', user, details: `ip=${ip} error=${String(err)}`, success: false });
       res.status(500).json({ error: 'Failed to block HNB' });
     }
-  });
+  }));
 
-  router.delete('/:ip', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/:ip', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const ip = decodeURIComponent(req.params.ip);
     const user = req.user?.username ?? 'unknown';
     try {
@@ -80,7 +81,7 @@ export const createHnbBlockRouter = (
       await auditLogger.log({ action: 'hnb_unblock', user, details: `ip=${ip} error=${String(err)}`, success: false });
       res.status(500).json({ error: 'Failed to unblock HNB' });
     }
-  });
+  }));
 
   return router;
 };

@@ -15,6 +15,7 @@ import {
   firstNameserver,
   withStubListenerDisabled,
 } from '../../domain/services/resolver-conf';
+import { asyncRoute } from './middleware/async-route';
 
 // Generic BIND9 management — install, service control, and a raw file editor over
 // /etc/bind. Deliberately NOT a structured zone-generation UI (that's IMS's own
@@ -580,7 +581,7 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
     res.json({ success: true, forwarders: readForwarders() });
   });
 
-  router.put('/forwarders', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/forwarders', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { forwarders } = req.body as { forwarders: string[] };
     if (!Array.isArray(forwarders) || forwarders.length === 0 || !forwarders.every(f => IP_RE.test(f))) {
@@ -595,7 +596,7 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       await auditLogger.log({ action: 'bind_config_save', user, target: 'forwarders', details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // Which local IPs BIND actually binds to — the single owner of this setting. IMS and
   // VoWiFi each build their own zone files, but neither writes listen-on anymore; if a
@@ -605,7 +606,7 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
     res.json({ success: true, listenOn: readListenOn() });
   });
 
-  router.put('/listen-on', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/listen-on', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { listenOn } = req.body as { listenOn: string[] };
     if (!Array.isArray(listenOn) || listenOn.length === 0 || !listenOn.every(ip => IP_RE.test(ip))) {
@@ -620,9 +621,9 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       await auditLogger.log({ action: 'bind_config_save', user, target: 'listen-on', details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const installed = fs.existsSync('/proc/1/root/usr/sbin/named');
       const active = installed
@@ -638,14 +639,14 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /repair — self-heal named.conf.local/named.conf.options after they've been
   // reset to stock (e.g. `apt purge bind9` wipes conffiles but not the zones/ directory,
   // which the package doesn't own). Re-declares any zone file found on disk that's
   // missing its zone{} block, and re-asserts recursion/allow-query/forwarders/listen-on
   // if any are missing. Safe to call anytime — a no-op if nothing needs fixing.
-  router.post('/repair', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/repair', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { zonesRepaired } = repairZonesAndOptions();
@@ -659,7 +660,7 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       await auditLogger.log({ action: 'bind_config_save', user, target: 'repair', details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /fix-resolver — separate, explicit action from /repair: disables
   // systemd-resolved's stub listener and replaces /etc/resolv.conf with a static file
@@ -668,7 +669,7 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
   // should consciously opt into it. Real incident (2026-07-17): even with BIND itself
   // perfectly healthy, getaddrinfo() (what every NF actually calls) was still bypassing
   // it entirely because /etc/resolv.conf pointed at systemd-resolved's 127.0.0.53 stub.
-  router.post('/fix-resolver', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/fix-resolver', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await fixResolver();
@@ -678,10 +679,10 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       await auditLogger.log({ action: 'bind_config_save', user, target: 'fix-resolver', details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /install — streamed synchronous install (apt only, fast — no build step)
-  router.post('/install', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/install', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
@@ -726,9 +727,9 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       await auditLogger.log({ action: 'bind_install', user, details: String(err), success: false });
       res.end();
     }
-  });
+  }));
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['enable', '--now', 'bind9']);
@@ -738,9 +739,9 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       await auditLogger.log({ action: 'bind_start', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['stop', 'bind9']);
@@ -750,9 +751,9 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       await auditLogger.log({ action: 'bind_stop', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['restart', 'bind9']);
@@ -762,7 +763,7 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       await auditLogger.log({ action: 'bind_restart', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
   router.get('/files', (_req: Request, res: Response) => {
     res.json({ success: true, files: listBindFiles() });
@@ -779,7 +780,7 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
     }
   });
 
-  router.put('/files/content', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/files/content', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { path: p, content, restart } = req.body as { path: string; content: string; restart?: boolean };
     if (!isPathInBindDir(p)) return res.status(400).json({ success: false, error: 'Path must be inside /etc/bind' });
@@ -793,9 +794,9 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       await auditLogger.log({ action: 'bind_config_save', user, target: p, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.delete('/files', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/files', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const p = String(req.query.path ?? '');
     if (!isPathInBindDir(p)) return res.status(400).json({ success: false, error: 'Path must be inside /etc/bind' });
@@ -807,7 +808,7 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       await auditLogger.log({ action: 'bind_config_delete', user, target: p, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

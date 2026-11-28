@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import pino from 'pino';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 const execFileAsync = promisify(execFile);
 
@@ -113,7 +114,7 @@ export function createSpeedtestRouter(logger: pino.Logger, auditLogger: IAuditLo
   const router = Router();
 
   // GET /api/speedtest/status
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const { running, ports } = await inspectContainer(CONTAINER_NAME);
       const settings = ports ?? loadSettings();
@@ -122,12 +123,12 @@ export function createSpeedtestRouter(logger: pino.Logger, auditLogger: IAuditLo
       logger.error({ err: String(err) }, 'speedtest status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/speedtest/available-ips — candidate bind addresses, for the config box's
   // IP picker. Loopback and Docker's own bridge/veth interfaces are filtered out since
   // neither is ever a sensible bind target for something UEs need to reach.
-  router.get('/available-ips', async (_req: Request, res: Response) => {
+  router.get('/available-ips', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const { stdout } = await execFileAsync('ip', ['-4', '-o', 'addr', 'show'], { encoding: 'utf-8' });
       const ips: Array<{ ip: string; iface: string }> = [];
@@ -143,10 +144,10 @@ export function createSpeedtestRouter(logger: pino.Logger, auditLogger: IAuditLo
       logger.error({ err: String(err) }, 'speedtest available-ips error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/speedtest/start  { bindIp, httpPort, httpsPort, enableHttps }
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const bindIp = validateBindIp(req.body?.bindIp);
@@ -183,10 +184,10 @@ export function createSpeedtestRouter(logger: pino.Logger, auditLogger: IAuditLo
       logger.warn({ err: message }, 'speedtest start failed');
       res.status(400).json({ success: false, error: message });
     }
-  });
+  }));
 
   // POST /api/speedtest/stop
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await docker(['rm', '-f', CONTAINER_NAME]).catch(() => {});
@@ -197,7 +198,7 @@ export function createSpeedtestRouter(logger: pino.Logger, auditLogger: IAuditLo
       logger.error({ err: String(err) }, 'speedtest stop error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

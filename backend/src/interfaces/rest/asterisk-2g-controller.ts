@@ -1029,7 +1029,7 @@ export async function getAsterisk2gStaleness(): Promise<Asterisk2gStalenessResul
 export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mongoUri: string, logger: pino.Logger, auditLogger: IAuditLogger): Router {
   const router = Router();
 
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const installed = fs.existsSync(`${HOST_ROOT}${A2G_CONF}`);
       const serviceActiveRes = await nsenter('systemctl', ['is-active', SYSTEMD_UNIT]).catch(() => ({ stdout: '', stderr: '' }));
@@ -1078,7 +1078,7 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
       logger.error({ err: String(err) }, 'asterisk-2g status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/install', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
@@ -1106,7 +1106,7 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
   }));
 
   // GET /api/asterisk-2g/extensions — list 2G short codes, joined with subscriber nickname/MSISDN
-  router.get('/extensions', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/extensions', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     try {
       const extensions = await withGsm2gExtensions(mongoUri, col => col.find({}).sort({ extension: 1 }).toArray());
       const nicknames = await subscriberRepo.getNicknamesByImsi(extensions.map(e => e.subscriberImsi));
@@ -1124,7 +1124,7 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
       logger.error({ err: String(err) }, 'asterisk-2g extensions list error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/asterisk-2g/extensions — body: { extension, subscriberImsi, label? }
   router.post('/extensions', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
@@ -1176,7 +1176,7 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
   }));
 
   // DELETE /api/asterisk-2g/extensions/:extension
-  router.delete('/extensions/:extension', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/extensions/:extension', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const extension = decodeURIComponent(req.params.extension);
     try {
@@ -1188,9 +1188,9 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
       await auditLogger.log({ action: 'asterisk2g_extension_remove', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['start', SYSTEMD_UNIT]);
@@ -1200,9 +1200,9 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['stop', SYSTEMD_UNIT]);
@@ -1211,9 +1211,9 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['restart', SYSTEMD_UNIT]);
@@ -1223,7 +1223,7 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ─── Config file editor (mirrors gsm-controller.ts's /configs endpoints) ──
   router.get('/configs', (_req: Request, res: Response) => {
@@ -1231,7 +1231,7 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
     res.json({ success: true, files });
   });
 
-  router.get('/configs/content', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/configs/content', requireAdmin, asyncRoute((req: Request, res: Response) => {
     const path = req.query.path as string;
     if (!A2G_ALLOWED_PATHS.has(path)) { res.status(403).json({ success: false, error: 'path not allowed' }); return; }
     try {
@@ -1240,9 +1240,9 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.put('/configs/content', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/configs/content', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { path, content } = req.body as { path: string; content: string };
     if (!A2G_ALLOWED_PATHS.has(path)) { res.status(403).json({ success: false, error: 'path not allowed' }); return; }
@@ -1254,9 +1254,9 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/configs/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configs/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const services = (req.body.services as string[]) || [];
     try {
@@ -1267,7 +1267,7 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/asterisk-2g/uninstall — scoped to this instance's own tree/
   // unit, PLUS a real check (not an unconditional skip) on whether the
@@ -1282,7 +1282,7 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
   // imported — see isAsterisk2gInstalled()'s own comment for why this
   // direction can't be a static import) so whichever of the two runs LAST
   // correctly finishes the job, order-independent.
-  router.post('/uninstall', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/uninstall', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
@@ -1355,7 +1355,7 @@ export function createAsterisk2gRouter(subscriberRepo: ISubscriberRepository, mo
       write(`\n❌ Uninstall error: ${String(err)}`);
       res.end();
     }
-  });
+  }));
 
   return router;
 }

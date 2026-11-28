@@ -11,6 +11,7 @@ import {
   provisionPyhssTestSubscriber, deprovisionPyhssTestSubscriber,
 } from './volte-validation-controller';
 import { pyhssApiCall, type PyhssAuc, type PyhssSubscriber } from './ims-controller';
+import { asyncRoute } from './middleware/async-route';
 
 // This feature's own test subscribers use a distinct "901" MSIN block —
 // deliberately NOT the "900" block randomTestImsi() (VoLTE/VoWiFi E2E tests)
@@ -801,7 +802,7 @@ export function createImsTestNumberRouter(manager: ImsTestNumberManager, auditLo
     res.json({ success: true, testNumbers: manager.list() });
   });
 
-  router.post('/', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const info = await manager.create(req.body?.msisdn);
@@ -814,9 +815,9 @@ export function createImsTestNumberRouter(manager: ImsTestNumberManager, auditLo
       await auditLogger.log({ action: 'ims_test_number_create', user, details: String(err), success: false });
       res.status(400).json({ success: false, error: (err as Error).message ?? String(err) });
     }
-  });
+  }));
 
-  router.delete('/:msisdn', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/:msisdn', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await manager.stop(req.params.msisdn);
@@ -829,9 +830,9 @@ export function createImsTestNumberRouter(manager: ImsTestNumberManager, auditLo
       await auditLogger.log({ action: 'ims_test_number_stop', user, details: String(err), success: false });
       res.status(400).json({ success: false, error: (err as Error).message ?? String(err) });
     }
-  });
+  }));
 
-  router.post('/:msisdn/call', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/:msisdn/call', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const target = req.body?.targetNumber;
     if (!target || typeof target !== 'string') {
@@ -848,9 +849,9 @@ export function createImsTestNumberRouter(manager: ImsTestNumberManager, auditLo
       await auditLogger.log({ action: 'ims_test_number_call', user, details: String(err), success: false });
       res.status(400).json({ success: false, error: (err as Error).message ?? String(err) });
     }
-  });
+  }));
 
-  router.post('/:msisdn/hangup', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/:msisdn/hangup', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await manager.hangup(req.params.msisdn);
@@ -863,7 +864,7 @@ export function createImsTestNumberRouter(manager: ImsTestNumberManager, auditLo
       await auditLogger.log({ action: 'ims_test_number_hangup', user, details: String(err), success: false });
       res.status(400).json({ success: false, error: (err as Error).message ?? String(err) });
     }
-  });
+  }));
 
   return router;
 }

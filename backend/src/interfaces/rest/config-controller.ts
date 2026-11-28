@@ -9,6 +9,7 @@ import { SyncSDUseCase } from '../../application/use-cases/sync-sd-usecase';
 import { requireAdmin } from './middleware/auth-middleware';
 import { MmeMobilitySupportUseCase } from '../../application/use-cases/mme-mobility-support';
 import { OPEN5GS_DAEMON_SERVICES } from '../../domain/interfaces/config-repository';
+import { asyncRoute } from './middleware/async-route';
 
 /**
  * An endpoint as it appears in a parsed Open5GS config document:
@@ -72,7 +73,7 @@ export function createConfigRouter(
     })();
   });
 
-  router.get('/', async (_req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (_req: Request, res: Response) => {
     try {
       logger.info('Loading all configurations');
       const configs = await loadConfigUseCase.execute();
@@ -84,9 +85,9 @@ export function createConfigRouter(
       logger.error({ err: msg, stack }, 'Failed to load configs');
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
-  router.get('/topology/graph', async (_req: Request, res: Response) => {
+  router.get('/topology/graph', asyncRoute(async (_req: Request, res: Response) => {
     try {
       logger.info('Fetching network function data for topology');
       const configs = await loadConfigUseCase.execute();
@@ -177,9 +178,9 @@ export function createConfigRouter(
       logger.error({ err: msg }, 'Failed to get topology');
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
-  router.get('/:service', async (req: Request, res: Response) => {
+  router.get('/:service', asyncRoute(async (req: Request, res: Response) => {
     const service = req.params.service;
     const validServices: readonly string[] = OPEN5GS_DAEMON_SERVICES;
     if (!validServices.includes(service)) {
@@ -197,9 +198,9 @@ export function createConfigRouter(
       logger.error({ err: msg, service }, 'Failed to load service config');
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
-  router.post('/validate', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/validate', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       logger.info('Validating current configurations');
       const result = await validateConfigUseCase.validateCurrent();
@@ -210,9 +211,9 @@ export function createConfigRouter(
       logger.error({ err: msg }, 'Validation failed');
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
-  router.post('/apply', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/apply', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       logger.info('Applying configuration changes');
       const configs = req.body;
@@ -224,9 +225,9 @@ export function createConfigRouter(
       logger.error({ err: msg }, 'Apply failed');
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
-  router.post('/sync-sd', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sync-sd', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const { sd, sst } = req.body;
       
@@ -250,7 +251,7 @@ export function createConfigRouter(
       logger.error({ err: msg }, 'SD sync failed with exception');
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
   return router;
 }

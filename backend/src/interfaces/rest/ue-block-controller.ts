@@ -36,7 +36,7 @@ export const createUeBlockRouter = (
     res.end();
   }));
 
-  router.get('/', async (_req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const blocked = await ueBlockService.listBlocked();
       res.json(blocked);
@@ -44,13 +44,13 @@ export const createUeBlockRouter = (
       logger.error({ err: String(err) }, 'Failed to list blocked UEs');
       res.status(500).json({ error: 'Failed to list blocked UEs' });
     }
-  });
+  }));
 
   // Block = immediate real detach (Cancel-Location-Request, best-effort — the UE
   // might not currently be attached, or the detach tool might not be installed yet,
   // neither of which should stop the persistent block from being applied) + a
   // persistent per-UE nftables blackhole that survives any future re-attach.
-  router.post('/:imsi', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/:imsi', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const imsi = decodeURIComponent(req.params.imsi);
     const user = req.user?.username ?? 'unknown';
     if (!IMSI_RE.test(imsi)) {
@@ -81,9 +81,9 @@ export const createUeBlockRouter = (
       await auditLogger.log({ action: 'ue_block', user, details: `imsi=${imsi} error=${String(err)}`, success: false });
       res.status(500).json({ error: 'Failed to block UE', detach });
     }
-  });
+  }));
 
-  router.delete('/:imsi', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/:imsi', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const imsi = decodeURIComponent(req.params.imsi);
     const user = req.user?.username ?? 'unknown';
     try {
@@ -96,7 +96,7 @@ export const createUeBlockRouter = (
       await auditLogger.log({ action: 'ue_unblock', user, details: `imsi=${imsi} error=${String(err)}`, success: false });
       res.status(500).json({ error: 'Failed to unblock UE' });
     }
-  });
+  }));
 
   return router;
 };

@@ -457,7 +457,7 @@ export async function configureHnbgw(input: ConfigureHnbgwInput): Promise<{ succ
 export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger): Router {
   const router = Router();
 
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const state = loadHnbgwState();
       const build = await verifyOsmoHnbgwBuild();
@@ -481,7 +481,7 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/hnbgw/install — streams: build osmo-hnbgw from source (see
   // osmo-hnbgw-build.ts's HNBGW_TAG comment for why 1.3.0, not the 1.9.0
@@ -504,7 +504,7 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
   }));
 
   // Thin wrapper — see configureHnbgw() above for the actual logic.
-  router.post('/configure', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const body = req.body as Record<string, unknown>;
@@ -530,9 +530,9 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'hnbgw_configure', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       for (const unit of [HNBGW_MGW_UNIT, 'osmo-hnbgw']) await nsenter('systemctl', ['start', unit]);
@@ -541,8 +541,8 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  }));
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       for (const unit of ['osmo-hnbgw', HNBGW_MGW_UNIT]) await nsenter('systemctl', ['stop', unit]);
@@ -551,8 +551,8 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  }));
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       for (const unit of [HNBGW_MGW_UNIT, 'osmo-hnbgw']) await nsenter('systemctl', ['restart', unit]);
@@ -561,7 +561,7 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/hnbgw/virtual-hnb — the whole point of osmo-hnodeb (see its
   // own build file's comment): a software HNB for proving the HNBAP/Iuh
@@ -641,7 +641,7 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     res.end();
   }));
 
-  router.post('/virtual-hnb/remove', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/virtual-hnb/remove', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['disable', '--now', 'osmo-hnodeb']).catch(() => {});
@@ -654,14 +654,14 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'hnbgw_virtual_hnb_remove', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // Uninstall deliberately does NOT touch osmo-sgsn.cfg's shared cs7
   // content beyond removing this module's own IuPS point-code directive —
   // never purges osmo-mgw (shared apt package with the 2G module) or
   // touches osmo-stp/osmo-msc at all, matching the approved plan's
   // ownership map.
-  router.post('/uninstall', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/uninstall', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       for (const unit of ['osmo-hnbgw', HNBGW_MGW_UNIT, 'osmo-hnodeb']) {
@@ -696,7 +696,7 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       await auditLogger.log({ action: 'hnbgw_uninstall', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ─── Config file editor (mirrors gsm-controller.ts's /configs endpoints) ──
   router.get('/configs', (_req: Request, res: Response) => {
@@ -704,7 +704,7 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     res.json({ success: true, files });
   });
 
-  router.get('/configs/content', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/configs/content', requireAdmin, asyncRoute((req: Request, res: Response) => {
     const path = req.query.path as string;
     if (!HNBGW_ALLOWED_PATHS.has(path)) { res.status(403).json({ success: false, error: 'path not allowed' }); return; }
     try {
@@ -713,9 +713,9 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.put('/configs/content', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/configs/content', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { path, content } = req.body as { path: string; content: string };
     if (!HNBGW_ALLOWED_PATHS.has(path)) { res.status(403).json({ success: false, error: 'path not allowed' }); return; }
@@ -727,9 +727,9 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/configs/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configs/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const services = (req.body.services as string[]) || [];
     try {
@@ -739,7 +739,7 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

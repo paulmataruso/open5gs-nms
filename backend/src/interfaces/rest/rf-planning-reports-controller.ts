@@ -6,6 +6,7 @@ import {
   calculateLinkBudget, calculateCoverageGrid, calculateCalibrationOffset, resolveSite, Assumption,
   LinkBudgetInput, CoverageGridInput,
 } from '../../domain/rf';
+import { asyncRoute } from './middleware/async-route';
 
 const REFERENCE_DISTANCE_M = 1000;
 
@@ -18,7 +19,7 @@ const REFERENCE_DISTANCE_M = 1000;
 export function createRfPlanningReportsRouter(repo: IRfPlanningProjectRepository, logger: pino.Logger): Router {
   const router = Router();
 
-  router.get('/:id/report.pdf', async (req: Request, res: Response) => {
+  router.get('/:id/report.pdf', asyncRoute(async (req: Request, res: Response) => {
     try {
       const project = await repo.findById(req.params.id);
       if (!project) { res.status(404).json({ success: false, error: 'Project not found' }); return; }
@@ -132,7 +133,7 @@ export function createRfPlanningReportsRouter(repo: IRfPlanningProjectRepository
         res.end();
       }
     }
-  });
+  }));
 
   return router;
 }

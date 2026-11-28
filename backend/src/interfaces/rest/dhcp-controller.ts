@@ -10,6 +10,7 @@ import {
   parseKeaLeases, reservedIpsOf, EMPTY_DHCP_CONFIG,
   type DhcpConfig,
 } from '../../domain/services/dhcp-config';
+import { asyncRoute } from './middleware/async-route';
 
 // DHCP server module — Kea DHCPv4.
 //
@@ -48,7 +49,7 @@ export function createDhcpRouter(logger: pino.Logger, auditLogger: IAuditLogger)
 
   // GET /status — installed/running/enabled, plus whatever else is already
   // holding :67, which is the single most common reason Kea will not start.
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const [state, conf, binary, port] = await Promise.all([
         serviceState(KEA_SERVICE),
@@ -82,20 +83,20 @@ export function createDhcpRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       logger.error({ err: String(err) }, 'DHCP: status failed');
       res.status(500).json({ error: 'Failed to read DHCP status' });
     }
-  });
+  }));
 
   // GET /interfaces — what the binding UI offers, including dummy interfaces
   // (flagged, never hidden) and the UE tunnels (blocked, with the reason).
-  router.get('/interfaces', async (_req: Request, res: Response) => {
+  router.get('/interfaces', asyncRoute(async (_req: Request, res: Response) => {
     try {
       res.json(await listInterfaces());
     } catch (err) {
       logger.error({ err: String(err) }, 'DHCP: interface list failed');
       res.status(500).json({ error: 'Failed to list interfaces' });
     }
-  });
+  }));
 
-  router.get('/config', async (_req: Request, res: Response) => {
+  router.get('/config', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const raw = await readHostFile(KEA_CONF_PATH);
       const cfg = raw ? parseKeaConfig(raw) : EMPTY_DHCP_CONFIG;
@@ -104,14 +105,14 @@ export function createDhcpRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       logger.error({ err: String(err) }, 'DHCP: config read failed');
       res.status(500).json({ error: 'Failed to read DHCP config' });
     }
-  });
+  }));
 
   // PUT /config — validate, write, then reload.
   //
   // Validation is blocking on anything Kea would reject at startup, because the
   // alternative is a service that silently fails to come back and a UI that
   // reported success. Warnings are returned alongside the saved config instead.
-  router.put('/config', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/config', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const cfg = req.body?.config as DhcpConfig | undefined;
@@ -149,7 +150,7 @@ export function createDhcpRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       await auditLogger.log({ action: 'dhcp_config_save', user, details: String(err), success: false });
       res.status(500).json({ error: 'Failed to save DHCP config' });
     }
-  });
+  }));
 
   // GET /leases — read from Kea's memfile.
   //
@@ -157,7 +158,7 @@ export function createDhcpRouter(logger: pino.Logger, auditLogger: IAuditLogger)
   // extra tooling in this container and works even when the daemon is stopped,
   // which is exactly when an operator wants to see what was leased. The socket
   // is still configured, for reloads.
-  router.get('/leases', async (_req: Request, res: Response) => {
+  router.get('/leases', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const [csv, conf] = await Promise.all([readHostFile(KEA_LEASES_PATH), readHostFile(KEA_CONF_PATH)]);
       const cfg = conf ? parseKeaConfig(conf) : EMPTY_DHCP_CONFIG;
@@ -173,12 +174,12 @@ export function createDhcpRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       logger.error({ err: String(err) }, 'DHCP: lease read failed');
       res.status(500).json({ error: 'Failed to read leases' });
     }
-  });
+  }));
 
   // POST /install — streamed, because a real apt install of Kea pulls a dozen
   // packages and runs well past nginx's generic 120s /api/ read timeout. Its
   // path is in nginx's streaming-timeout regex (CLAUDE.md pattern #5).
-  router.post('/install', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/install', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
@@ -211,13 +212,13 @@ export function createDhcpRouter(logger: pino.Logger, auditLogger: IAuditLogger)
     }
     await auditLogger.log({ action: 'dhcp_install', user, details: `success=${ok}`, success: ok });
     res.end();
-  });
+  }));
 
   // Lifecycle. Start refuses on an unconfigured server rather than letting Kea
   // come up serving nothing, and every action re-reads the real state
   // afterwards rather than reporting the command's own exit code.
   for (const action of ['start', 'stop', 'restart'] as const) {
-    router.post(`/${action}`, requireAdmin, async (req: Request, res: Response) => {
+    router.post(`/${action}`, requireAdmin, asyncRoute(async (req: Request, res: Response) => {
       const user = req.user?.username ?? 'unknown';
       try {
         if (action === 'start') {
@@ -248,7 +249,7 @@ export function createDhcpRouter(logger: pino.Logger, auditLogger: IAuditLogger)
         await auditLogger.log({ action: `dhcp_${action}`, user, details: String(err), success: false });
         res.status(500).json({ error: `Failed to ${action} ${KEA_SERVICE}` });
       }
-    });
+    }));
   }
 
   return router;

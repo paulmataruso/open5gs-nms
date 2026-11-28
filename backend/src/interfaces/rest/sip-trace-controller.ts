@@ -27,6 +27,7 @@ import { CallDebugSessionManager } from '../../application/use-cases/sip-trace/c
 import { deleteSession, getSessionFull } from '../../application/use-cases/sip-trace/call-debug-store';
 import { resolveParties, readinessNote } from '../../application/use-cases/sip-trace/call-debug-resolve';
 import { DialogScope } from '../../application/use-cases/sip-trace/call-scope';
+import { asyncRoute } from './middleware/async-route';
 
 // Retention lives in its own tiny file rather than the IMS state blob: it is a
 // property of this NMS's storage, not of the IMS deployment, and the collector
@@ -79,7 +80,7 @@ export function createSipTraceRouter(
 
   // Status is intentionally readable by any authenticated user: it is how the
   // page explains why it is empty, and it exposes counters, not SIP content.
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const [runtime, messages] = await Promise.all([
         getSipTracingRuntime().catch(() => []),
@@ -104,9 +105,9 @@ export function createSipTraceRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
-  router.post('/enable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/enable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const report = await setSipTracingEnabled(true);
@@ -124,9 +125,9 @@ export function createSipTraceRouter(
       await auditLogger.log({ action: 'sip_trace_enable', user, target: 'ims-cscf', details: error, success: false });
       res.status(500).json({ success: false, error });
     }
-  });
+  }));
 
-  router.post('/disable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/disable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const report = await setSipTracingEnabled(false);
@@ -137,9 +138,9 @@ export function createSipTraceRouter(
       await auditLogger.log({ action: 'sip_trace_disable', user, target: 'ims-cscf', details: error, success: false });
       res.status(500).json({ success: false, error });
     }
-  });
+  }));
 
-  router.get('/calls', async (req: Request, res: Response) => {
+  router.get('/calls', asyncRoute(async (req: Request, res: Response) => {
     try {
       const q = req.query as Record<string, string>;
       const source = SOURCES.includes(q.source as SipTraceSource) ? (q.source as SipTraceSource) : undefined;
@@ -160,9 +161,9 @@ export function createSipTraceRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
-  router.get('/calls/:callId/messages', async (req: Request, res: Response) => {
+  router.get('/calls/:callId/messages', asyncRoute(async (req: Request, res: Response) => {
     try {
       const messages = await getCallMessages(db, req.params.callId);
       if (messages.length === 0) {
@@ -173,7 +174,7 @@ export function createSipTraceRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   // The end-to-end ladder for a whole call. Separate from /messages, which
   // stays a faithful dump of the raw rows -- both views are wanted: the flow
@@ -182,7 +183,7 @@ export function createSipTraceRouter(
   // `related=1` pulls in other Call-IDs that look like the same real call, for
   // the B2BUA case where one call genuinely is two dialogs (see call-flow.ts).
   // Off by default: a heuristic merge should be asked for, not assumed.
-  router.get('/calls/:callId/flow', async (req: Request, res: Response) => {
+  router.get('/calls/:callId/flow', asyncRoute(async (req: Request, res: Response) => {
     try {
       const callId = req.params.callId;
       const ids = [callId];
@@ -203,7 +204,7 @@ export function createSipTraceRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   router.get('/settings', (_req: Request, res: Response) => {
     res.json({
@@ -213,7 +214,7 @@ export function createSipTraceRouter(
     });
   });
 
-  router.post('/settings', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/settings', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const hours = Number((req.body ?? {}).retentionHours);
     if (!Number.isFinite(hours) || hours < MIN_SIP_TRACE_RETENTION_HOURS || hours > MAX_SIP_TRACE_RETENTION_HOURS) {
@@ -239,7 +240,7 @@ export function createSipTraceRouter(
       await auditLogger.log({ action: 'sip_trace_settings', user, target: String(hours), details: error, success: false });
       res.status(500).json({ success: false, error });
     }
-  });
+  }));
 
   // ── Call Debug: a capture scoped to two numbers ───────────────────────────
 
@@ -251,7 +252,7 @@ export function createSipTraceRouter(
    * has an IPsec SA -- before spending a real test call on a session that
    * could not have worked.
    */
-  router.post('/call-debug/resolve', async (req: Request, res: Response) => {
+  router.post('/call-debug/resolve', asyncRoute(async (req: Request, res: Response) => {
     try {
       const body = req.body ?? {};
       const inputs = [body.caller, body.callee].map((x: unknown) => String(x ?? '').trim()).filter(Boolean);
@@ -264,9 +265,9 @@ export function createSipTraceRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
-  router.post('/call-debug/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/call-debug/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const body = req.body ?? {};
     try {
@@ -303,9 +304,9 @@ export function createSipTraceRouter(
       });
       res.status(400).json({ success: false, error });
     }
-  });
+  }));
 
-  router.post('/call-debug/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/call-debug/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const session = await callDebug.stop('operator');
@@ -326,9 +327,9 @@ export function createSipTraceRouter(
       await auditLogger.log({ action: 'sip_trace_call_debug_stop', user, target: 'running', details: error, success: false });
       res.status(500).json({ success: false, error });
     }
-  });
+  }));
 
-  router.get('/call-debug/sessions', async (req: Request, res: Response) => {
+  router.get('/call-debug/sessions', asyncRoute(async (req: Request, res: Response) => {
     try {
       const limit = req.query.limit ? parseInt(String(req.query.limit), 10) : undefined;
       const [sessions, active] = await Promise.all([callDebug.list(limit), callDebug.getActive().catch(() => null)]);
@@ -336,9 +337,9 @@ export function createSipTraceRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
-  router.get('/call-debug/sessions/:id', async (req: Request, res: Response) => {
+  router.get('/call-debug/sessions/:id', asyncRoute(async (req: Request, res: Response) => {
     try {
       const session = await getSessionFull(db, req.params.id);
       if (!session) {
@@ -349,7 +350,7 @@ export function createSipTraceRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   /**
    * The session's dialogs.
@@ -359,7 +360,7 @@ export function createSipTraceRouter(
    * disagree with what was actually captured, which is the worst possible
    * answer for a diagnostic.
    */
-  router.get('/call-debug/sessions/:id/dialogs', async (req: Request, res: Response) => {
+  router.get('/call-debug/sessions/:id/dialogs', asyncRoute(async (req: Request, res: Response) => {
     try {
       const result = await listCalls(db, {
         sessionId: req.params.id,
@@ -371,9 +372,9 @@ export function createSipTraceRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
-  router.delete('/call-debug/sessions/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/call-debug/sessions/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const session = await getSessionFull(db, req.params.id);
@@ -387,7 +388,7 @@ export function createSipTraceRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   return router;
 }

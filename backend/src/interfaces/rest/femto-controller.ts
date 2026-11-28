@@ -5,6 +5,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import pino from 'pino';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 const execFileAsync = promisify(execFile);
 const FEMTO_SCRIPT = path.join(__dirname, '../../../tools/femto_provision.py');
@@ -15,7 +16,7 @@ export function createFemtoRouter(logger: pino.Logger): Router {
   // GET /api/femto/derive-credentials?mac=xx:xx:xx:xx:xx:xx
   // Returns root SSH password and debug WebUI password derived from MAC.
   // Security: MAC is validated then passed as CLI argv — never interpolated into code.
-  router.get('/derive-credentials', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/derive-credentials', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { mac } = req.query as Record<string, string>;
     if (!mac) return res.status(400).json({ success: false, error: 'mac required' });
 
@@ -35,14 +36,14 @@ export function createFemtoRouter(logger: pino.Logger): Router {
       logger.error({ mac, err: String(err) }, 'Credential derivation failed');
       res.status(500).json({ success: false, error: 'Could not derive credentials' });
     }
-  });
+  }));
 
   // GET /api/femto/probe?ip=x.x.x.x[&webuiUser=debug][&webuiPass=xxx]
   // 1. Check WebUI reachability
   // 2. Auto-fetch MAC and derive WebUI password
   // 3. Login and pull current config from devComState.htm
   // Security: ip, webuiUser, webuiPass are validated/passed as CLI argv — never interpolated.
-  router.get('/probe', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/probe', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { ip, webuiUser = 'debug', webuiPass } = req.query as Record<string, string>;
     if (!ip) return res.status(400).json({ success: false, error: 'ip required' });
 
@@ -100,11 +101,11 @@ export function createFemtoRouter(logger: pino.Logger): Router {
       logger.error({ ip, err: String(err) }, 'Femto probe failed');
       return res.json({ success: true, webui: false });
     }
-  });
+  }));
 
   // POST /api/femto/provision
   // All args passed via argv to femto_provision.py — safe against injection.
-  router.post('/provision', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/provision', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { ip, mac, rootPass, webuiUser, webuiPass, dryRun, config } = req.body;
 
     if (!ip) return res.status(400).json({ success: false, error: 'ip is required' });
@@ -150,7 +151,7 @@ export function createFemtoRouter(logger: pino.Logger): Router {
       const success = allOk || likelyOk;
       res.json({ success, output, error: success ? undefined : String(err) });
     }
-  });
+  }));
 
   return router;
 }

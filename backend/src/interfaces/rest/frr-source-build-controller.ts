@@ -11,6 +11,7 @@ import {
   nsenter, DEFAULT_FRR_TAG, FRR_BUILD_STEPS, FrrBuildStep, isValidFrrTag,
   buildFrrSourceScript, restoreFrrFromSnapshot, verifyFrr, CRASH_GUARD_PATCH_TAG,
 } from '../../application/use-cases/frr-source-build';
+import { asyncRoute } from './middleware/async-route';
 
 // ─── Host paths ─────────────────────────────────────────────────────────────
 const HOST_STATE_FILE    = '/proc/1/root/etc/open5gs-nms/frr-source-build-state.json';
@@ -287,7 +288,7 @@ export function createFrrSourceBuildRouter(logger: pino.Logger, auditLogger: IAu
     tail.on('close', () => res.end());
   });
 
-  router.post('/backup', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/backup', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const backupPath = await runBackup(logger);
@@ -300,9 +301,9 @@ export function createFrrSourceBuildRouter(logger: pino.Logger, auditLogger: IAu
       await auditLogger.log({ action: 'frr_source_build_backup', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const targetTag = (req.body?.targetTag && String(req.body.targetTag).trim()) || DEFAULT_FRR_TAG;
     if (!isValidFrrTag(targetTag)) {
@@ -382,9 +383,9 @@ export function createFrrSourceBuildRouter(logger: pino.Logger, auditLogger: IAu
       await auditLogger.log({ action: 'frr_source_build_start', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/rollback', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/rollback', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -402,7 +403,7 @@ export function createFrrSourceBuildRouter(logger: pino.Logger, auditLogger: IAu
       await auditLogger.log({ action: 'frr_source_build_rollback', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/state/reset', requireAdmin, (req: Request, res: Response) => {
     const state = loadState();

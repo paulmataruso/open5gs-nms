@@ -14,6 +14,7 @@ import type {
   RestoreBackupResponseDto,
   RestoreBothResponseDto,
 } from '../../application/dto';
+import { asyncRoute } from './middleware/async-route';
 
 export function createBackupRouter(
   backupRestoreUseCase: BackupRestoreUseCase,
@@ -25,7 +26,7 @@ export function createBackupRouter(
   const router = Router();
 
   // POST /api/backup/mongo - Create MongoDB backup
-  router.post('/mongo', requireAdmin, async (req, res) => {
+  router.post('/mongo', requireAdmin, asyncRoute(async (req, res) => {
     try {
       const result = await backupRestoreUseCase.createMongoBackup();
       const response: CreateBackupResponseDto = result;
@@ -37,10 +38,10 @@ export function createBackupRouter(
         error: err instanceof Error ? err.message : 'Unknown error',
       });
     }
-  });
+  }));
 
   // POST /api/backup/config - Create config backup
-  router.post('/config', requireAdmin, async (req, res) => {
+  router.post('/config', requireAdmin, asyncRoute(async (req, res) => {
     try {
       const result = await backupRestoreUseCase.createConfigBackup();
       const response: CreateBackupResponseDto = result;
@@ -52,10 +53,10 @@ export function createBackupRouter(
         error: err instanceof Error ? err.message : 'Unknown error',
       });
     }
-  });
+  }));
 
   // POST /api/backup/restore/mongo - Restore MongoDB backup
-  router.post('/restore/mongo', requireAdmin, async (req, res) => {
+  router.post('/restore/mongo', requireAdmin, asyncRoute(async (req, res) => {
     try {
       const { backupName } = req.body;
       if (!backupName) {
@@ -73,7 +74,7 @@ export function createBackupRouter(
         error: err instanceof Error ? err.message : 'Unknown error',
       });
     }
-  });
+  }));
 
   // Real, confirmed-live gap (2026-09-24): this "Restore Both"/"Restore
   // Config" pair predates BackupRestartUseCase (built 2026-09-22 for the
@@ -98,7 +99,7 @@ export function createBackupRouter(
   };
 
   // POST /api/backup/restore/config - Restore config backup
-  router.post('/restore/config', requireAdmin, async (req, res) => {
+  router.post('/restore/config', requireAdmin, asyncRoute(async (req, res) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { backupName } = req.body;
@@ -118,10 +119,10 @@ export function createBackupRouter(
         error: err instanceof Error ? err.message : 'Unknown error',
       });
     }
-  });
+  }));
 
   // POST /api/backup/restore/both - Restore both MongoDB and config
-  router.post('/restore/both', requireAdmin, async (req, res) => {
+  router.post('/restore/both', requireAdmin, asyncRoute(async (req, res) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { configBackupName, mongoBackupName } = req.body;
@@ -141,7 +142,7 @@ export function createBackupRouter(
         errors: [err instanceof Error ? err.message : 'Unknown error'],
       });
     }
-  });
+  }));
 
   // GET /api/backup/restore-reapply/status - poll the reapply job kicked
   // off by /restore/config or /restore/both above. Same underlying
@@ -156,7 +157,7 @@ export function createBackupRouter(
   });
 
   // GET /api/backup/list - List all backups
-  router.get('/list', async (req, res) => {
+  router.get('/list', asyncRoute(async (req, res) => {
     try {
       const [mongoBackups, configBackups] = await Promise.all([
         backupRestoreUseCase.listMongoBackups(),
@@ -185,10 +186,10 @@ export function createBackupRouter(
         error: errorMsg,
       });
     }
-  });
+  }));
 
   // GET /api/backup/settings - Get backup settings
-  router.get('/settings', async (req, res) => {
+  router.get('/settings', asyncRoute((req, res) => {
     try {
       const settings: BackupSettingsDto = {
         configBackupsToKeep: 10,
@@ -201,10 +202,10 @@ export function createBackupRouter(
         mongoBackupsToKeep: 5,
       });
     }
-  });
+  }));
 
   // PUT /api/backup/settings - Update backup settings
-  router.put('/settings', requireAdmin, async (req, res) => {
+  router.put('/settings', requireAdmin, asyncRoute(async (req, res) => {
     try {
       const settings: BackupSettingsDto = req.body;
       
@@ -222,10 +223,10 @@ export function createBackupRouter(
         error: err instanceof Error ? err.message : 'Unknown error',
       });
     }
-  });
+  }));
 
   // POST /api/backup/cleanup - Trigger manual cleanup
-  router.post('/cleanup', requireAdmin, async (req, res) => {
+  router.post('/cleanup', requireAdmin, asyncRoute(async (req, res) => {
     try {
       const settings: BackupSettingsDto = req.body || {
         configBackupsToKeep: 10,
@@ -239,10 +240,10 @@ export function createBackupRouter(
         error: err instanceof Error ? err.message : 'Unknown error',
       });
     }
-  });
+  }));
 
   // GET /api/backup/last-config - Get last config backup name
-  router.get('/last-config', async (req, res) => {
+  router.get('/last-config', asyncRoute(async (req, res) => {
     try {
       const lastBackup = await backupRestoreUseCase.getLastConfigBackup();
       res.json({ backupName: lastBackup });
@@ -252,10 +253,10 @@ export function createBackupRouter(
         error: err instanceof Error ? err.message : 'Unknown error',
       });
     }
-  });
+  }));
 
   // POST /api/backup/diff - Get diff between current and backup configs
-  router.post('/diff', requireAdmin, async (req, res) => {
+  router.post('/diff', requireAdmin, asyncRoute(async (req, res) => {
     try {
       const { backupName } = req.body;
       if (!backupName) {
@@ -272,7 +273,7 @@ export function createBackupRouter(
         error: err instanceof Error ? err.message : 'Unknown error',
       });
     }
-  });
+  }));
 
   // POST /api/backup/restore/selective - Restore selected config files
   //
@@ -287,7 +288,7 @@ export function createBackupRouter(
   // exclusively writes /etc/open5gs/<service>.yaml files (the 17 core NFs),
   // never optional-module config, so restarting optional modules here would
   // be needless extra disruption for something this path never touches.
-  router.post('/restore/selective', requireAdmin, async (req, res) => {
+  router.post('/restore/selective', requireAdmin, asyncRoute(async (req, res) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { backupName, services } = req.body;
@@ -315,10 +316,10 @@ export function createBackupRouter(
         errors: { general: err instanceof Error ? err.message : 'Unknown error' },
       });
     }
-  });
+  }));
 
   // GET /api/backup/full/download - Create and stream a full backup archive
-  router.get('/full/download', requireAdmin, async (req, res) => {
+  router.get('/full/download', requireAdmin, asyncRoute(async (req, res) => {
     try {
       logger?.info('Full backup download requested');
       const result = await backupRestoreUseCase.createFullBackup();
@@ -348,7 +349,7 @@ export function createBackupRouter(
         error: err instanceof Error ? err.message : 'Unknown error',
       });
     }
-  });
+  }));
 
   // POST /api/backup/full/upload - Upload a full backup archive and inspect its
   // contents (which categories are present) WITHOUT restoring anything yet.
@@ -402,7 +403,7 @@ export function createBackupRouter(
   // source builds), so — same reasoning as every other multi-minute
   // operation in this codebase — it was never reasonable to keep this
   // synchronous once it started actually restarting services too.
-  router.post('/full/restore', requireAdmin, async (req, res) => {
+  router.post('/full/restore', requireAdmin, asyncRoute((req, res) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { uploadId, categories, freshHostBootstrap, presentModules } = req.body || {};
@@ -438,7 +439,7 @@ export function createBackupRouter(
         error: err instanceof Error ? err.message : 'Unknown error',
       });
     }
-  });
+  }));
 
   // GET /api/backup/full/restore/status - Poll progress of the async
   // restore started above.
@@ -450,7 +451,7 @@ export function createBackupRouter(
   });
 
   // POST /api/backup/restore-defaults - Restore factory default configs
-  router.post('/restore-defaults', requireAdmin, async (req, res) => {
+  router.post('/restore-defaults', requireAdmin, asyncRoute(async (req, res) => {
     try {
       if (!restoreDefaultsUseCase) {
         return res.status(501).json({
@@ -468,7 +469,7 @@ export function createBackupRouter(
         backupCreated: '',
       });
     }
-  });
+  }));
 
   return router;
 }

@@ -4,6 +4,7 @@ import { ServiceMonitorUseCase } from '../../application/use-cases/service-monit
 import { ServiceName } from '../../domain/entities/service-status';
 import { OPEN5GS_DAEMON_SERVICES } from '../../domain/interfaces/config-repository';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 /**
  * Every service name the per-service routes below accept. Both routes carried
@@ -22,7 +23,7 @@ export function createServiceRouter(
 ): Router {
   const router = Router();
 
-  router.get('/', async (_req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (_req: Request, res: Response) => {
     try {
       logger.info('Getting all service statuses');
       const statuses = await serviceMonitorUseCase.getAll();
@@ -33,9 +34,9 @@ export function createServiceRouter(
       logger.error({ err: msg }, 'Failed to get service statuses');
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
-  router.get('/:name', async (req: Request, res: Response) => {
+  router.get('/:name', asyncRoute(async (req: Request, res: Response) => {
     const name = req.params.name as ServiceName;
     const validServices = VALID_SERVICE_NAMES;
 
@@ -54,11 +55,11 @@ export function createServiceRouter(
       logger.error({ err: msg, service: name }, 'Failed to get service status');
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
   // ── Bulk action — must be registered BEFORE /:name/:action or Express
   // matches 'all' as a service name and returns 400 Invalid service.
-  router.post('/all/:action', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/all/:action', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const action = req.params.action as 'start' | 'stop' | 'restart';
     const validActions = ['start', 'stop', 'restart'];
     const { services: serviceFilter } = req.body as { services?: string[] };
@@ -77,9 +78,9 @@ export function createServiceRouter(
       logger.error({ err: msg, action }, 'Bulk action failed');
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
-  router.post('/:name/:action', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/:name/:action', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const name = req.params.name as ServiceName;
     const action = req.params.action as 'start' | 'stop' | 'restart' | 'enable' | 'disable';
     const validServices = VALID_SERVICE_NAMES;
@@ -106,7 +107,7 @@ export function createServiceRouter(
       logger.error({ err: msg, service: name, action }, 'Service action failed');
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
   return router;
 }

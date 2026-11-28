@@ -7,6 +7,7 @@ import pino from 'pino';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
 import { pyhssApiCall, type PyhssApn, type PyhssAuc, type PyhssImsSubscriber, type PyhssSubscriber } from './ims-controller';
+import { asyncRoute } from './middleware/async-route';
 
 // ── VoLTE End-to-End Validation ─────────────────────────────────────────────
 //
@@ -521,7 +522,7 @@ export function createVolteValidationRouter(logger: pino.Logger, auditLogger: IA
   });
 
   // POST /api/validation/volte/run — streamed: one line per step as it completes.
-  router.post('/run', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/run', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     if (testRunning) {
       return res.status(409).json({ success: false, error: 'A VoLTE validation test is already running.' });
@@ -551,7 +552,7 @@ export function createVolteValidationRouter(logger: pino.Logger, auditLogger: IA
       testRunning = false;
       res.end();
     }
-  });
+  }));
 
   return router;
 }

@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { Db, ObjectId } from 'mongodb';
 import pino from 'pino';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 // Real, confirmed-live 2026-09-30 finding (a full-session live-API verification pass):
 // none of the 3 mutating routes below had requireAdmin, unlike every sibling module
@@ -15,7 +16,7 @@ export function createSubscriberGroupsRouter(db: Db, logger: pino.Logger): Route
   const router = Router();
   const col = () => db.collection('nms_subscriber_groups');
 
-  router.get('/', async (_req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const groups = await col().find({}).sort({ createdAt: 1 }).toArray();
       res.json({ success: true, data: groups });
@@ -23,9 +24,9 @@ export function createSubscriberGroupsRouter(db: Db, logger: pino.Logger): Route
       logger.error({ err }, 'Failed to list subscriber groups');
       res.status(500).json({ error: 'Failed to list groups' });
     }
-  });
+  }));
 
-  router.post('/', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { name, imsis, color } = req.body;
     if (!name || typeof name !== 'string' || !Array.isArray(imsis)) {
       return res.status(400).json({ error: 'name (string) and imsis (array) required' });
@@ -38,9 +39,9 @@ export function createSubscriberGroupsRouter(db: Db, logger: pino.Logger): Route
       logger.error({ err }, 'Failed to create subscriber group');
       res.status(500).json({ error: 'Failed to create group' });
     }
-  });
+  }));
 
-  router.put('/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { name, imsis, color } = req.body;
     let id: ObjectId;
     try { id = new ObjectId(req.params.id); } catch { return res.status(400).json({ error: 'Invalid id' }); }
@@ -55,9 +56,9 @@ export function createSubscriberGroupsRouter(db: Db, logger: pino.Logger): Route
       logger.error({ err }, 'Failed to update subscriber group');
       res.status(500).json({ error: 'Failed to update group' });
     }
-  });
+  }));
 
-  router.delete('/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     let id: ObjectId;
     try { id = new ObjectId(req.params.id); } catch { return res.status(400).json({ error: 'Invalid id' }); }
     try {
@@ -67,7 +68,7 @@ export function createSubscriberGroupsRouter(db: Db, logger: pino.Logger): Route
       logger.error({ err }, 'Failed to delete subscriber group');
       res.status(500).json({ error: 'Failed to delete group' });
     }
-  });
+  }));
 
   return router;
 }

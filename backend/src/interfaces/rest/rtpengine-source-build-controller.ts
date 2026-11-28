@@ -11,6 +11,7 @@ import {
   DEFAULT_RTPENGINE_TAG, RTPENGINE_BUILD_STEPS, RtpengineBuildStep,
   buildRtpengineSourceScript, restoreRtpengineFromSnapshot, verifyRtpengineBuild,
 } from '../../application/use-cases/rtpengine-source-build';
+import { asyncRoute } from './middleware/async-route';
 
 // Same overall shape as kamailio-source-build-controller.ts (itself mirroring
 // frr-source-build-controller.ts) — see those files for the fuller rationale. Differences
@@ -223,7 +224,7 @@ export function createRtpengineSourceBuildRouter(logger: pino.Logger, auditLogge
     tail.on('close', () => res.end());
   });
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const current = loadState();
     if (!['idle', 'complete', 'failed', 'rolled_back'].includes(current.status)) {
@@ -293,9 +294,9 @@ export function createRtpengineSourceBuildRouter(logger: pino.Logger, auditLogge
       await auditLogger.log({ action: 'rtpengine_source_build_start', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/rollback', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/rollback', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -313,7 +314,7 @@ export function createRtpengineSourceBuildRouter(logger: pino.Logger, auditLogge
       await auditLogger.log({ action: 'rtpengine_source_build_rollback', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/state/reset', requireAdmin, (req: Request, res: Response) => {
     const state = loadState();

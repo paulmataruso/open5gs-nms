@@ -5,6 +5,7 @@ import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
 import { backupDeviceById } from './radio-backup';
 import { parseMccMncFromMmeYaml, isPlmnMismatch } from '../../domain/services/read-plmn';
+import { asyncRoute } from './middleware/async-route';
 
 const GNB = 'Device.Services.FAPService.1.X_00C002_gNB';
 const SAS = 'Device.Services.SAS';
@@ -204,7 +205,7 @@ export function createSercommNRRouter(
   const router = Router();
 
   // GET /api/femto/nr/devices
-  router.get('/devices', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/devices', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     try {
       const projection = [
         '_id', '_lastInform', '_deviceId',
@@ -292,10 +293,10 @@ export function createSercommNRRouter(
       logger.error({ err: String(err) }, 'sercomm-nr: failed to list devices');
       res.status(502).json({ success: false, error: String(err), devices: [] });
     }
-  });
+  }));
 
   // POST /api/femto/nr/devices/:id/configure
-  router.post('/devices/:id/configure', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/devices/:id/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { id } = req.params;
     const body = req.body as {
       mcc: string; mnc: string; tac: number; gnbId: number;
@@ -501,10 +502,10 @@ export function createSercommNRRouter(
       logger.error({ id, err: String(err) }, 'sercomm-nr: configure error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/femto/nr/devices/:id/unlock
-  router.post('/devices/:id/unlock', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/devices/:id/unlock', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { id } = req.params;
     const taskUrl = `${nbiUrl}/devices/${encodeId(id)}/tasks?timeout=30000&connection_request`;
 
@@ -530,10 +531,10 @@ export function createSercommNRRouter(
       logger.error({ id, err: String(err) }, 'sercomm-nr: unlock error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/femto/nr/devices/:id/lock
-  router.post('/devices/:id/lock', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/devices/:id/lock', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { id } = req.params;
     const taskUrl = `${nbiUrl}/devices/${encodeId(id)}/tasks?timeout=30000&connection_request`;
 
@@ -559,10 +560,10 @@ export function createSercommNRRouter(
       logger.error({ id, err: String(err) }, 'sercomm-nr: lock error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/femto/nr/devices/:id/reboot
-  router.post('/devices/:id/reboot', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/devices/:id/reboot', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { id } = req.params;
     const taskUrl = `${nbiUrl}/devices/${encodeId(id)}/tasks?timeout=30000&connection_request`;
 
@@ -581,10 +582,10 @@ export function createSercommNRRouter(
       logger.error({ id, err: String(err) }, 'sercomm-nr: reboot error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/femto/nr/devices/:id/refresh — triggers GenieACS to re-fetch params
-  router.post('/devices/:id/refresh', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/devices/:id/refresh', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { id } = req.params;
     const taskUrl = `${nbiUrl}/devices/${encodeId(id)}/tasks?timeout=30000&connection_request`;
     try {
@@ -598,10 +599,10 @@ export function createSercommNRRouter(
       });
     } catch { /* non-critical */ }
     res.json({ success: true });
-  });
+  }));
 
   // POST /api/femto/nr/devices/:id/sas-restart
-  router.post('/devices/:id/sas-restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/devices/:id/sas-restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { id } = req.params;
     const taskUrl = `${nbiUrl}/devices/${encodeId(id)}/tasks?timeout=30000&connection_request`;
 
@@ -626,7 +627,7 @@ export function createSercommNRRouter(
       logger.error({ id, err: String(err) }, 'sercomm-nr: sas-restart error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

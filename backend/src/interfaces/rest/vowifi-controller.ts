@@ -917,7 +917,7 @@ export function getVowifiStaleness(): VowifiStalenessResult {
 export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogger): Router {
   const router = Router();
 
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const state = loadState();
       const installedOnDisk = fs.existsSync(HOST_EPDG_RUNTIME_BIN) && fs.existsSync(HOST_AAA_RUNTIME_BIN);
@@ -1003,7 +1003,7 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.get('/install/log', (_req: Request, res: Response) => {
     res.type('text/plain').send(tailLog(2000));
@@ -1041,7 +1041,7 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
     res.json({ ok: true, installStatus: 'preparing' });
   }));
 
-  router.post('/configure', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const body = req.body ?? {};
@@ -1056,9 +1056,9 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
       await auditLogger.log({ action: 'vowifi_configure', user, details: String(err), success: false });
       res.status(status).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
     }
-  });
+  }));
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['enable', '--now', 'vowifi-vectorcore-aaa']);
@@ -1074,9 +1074,9 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
       await auditLogger.log({ action: 'vowifi_start', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['disable', '--now', 'vowifi-vectorcore-epdg']).catch(() => {});
@@ -1087,9 +1087,9 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
       await auditLogger.log({ action: 'vowifi_stop', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['restart', 'vowifi-vectorcore-aaa']);
@@ -1101,7 +1101,7 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
       await auditLogger.log({ action: 'vowifi_restart', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
   router.get('/configs', (_req: Request, res: Response) => {
     res.json({ success: true, configs: getVowifiConfigManifest() });
@@ -1117,7 +1117,7 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
     }
   });
 
-  router.put('/configs/content', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/configs/content', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { path: p, content } = req.body ?? {};
     if (!isAllowedConfigPath(p) || typeof content !== 'string') { res.status(400).json({ success: false, error: 'Invalid request' }); return; }
@@ -1133,14 +1133,14 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
       await auditLogger.log({ action: 'vowifi_config_save', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/vowifi/admin/* — read-only proxy into VectorCore ePDG's own admin API
   // (:8080 has zero auth of its own — bound to 127.0.0.1 only, this project's own
   // session auth is the sole gate). Copied directly from mms-controller.ts's
   // existing getAdmin proxy pattern for VectorCore MMSC's equally-unauthenticated
   // admin API — same vendor, same shape, no reinvention needed.
-  router.get('/admin/*', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/admin/*', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const subPath = (req.params as any)[0] as string;
     const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
     try {
@@ -1149,7 +1149,7 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
     } catch (err) {
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/uninstall', requireAdmin, asyncHandler(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';

@@ -4,6 +4,7 @@ import { GnbBlockService } from '../../application/use-cases/ran/gnb-block-servi
 import { GetInterfaceStatus } from '../../application/use-cases/interface-status/get-interface-status';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
 
@@ -15,7 +16,7 @@ export const createGnbBlockRouter = (
 ): Router => {
   const router = Router();
 
-  router.get('/', async (_req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const blocked = await gnbBlockService.listBlocked();
       res.json(blocked);
@@ -23,12 +24,12 @@ export const createGnbBlockRouter = (
       logger.error({ err: String(err) }, 'Failed to list blocked gNodeBs');
       res.status(500).json({ error: 'Failed to list blocked gNodeBs' });
     }
-  });
+  }));
 
   // POST /all — bulk-block every currently connected 5G gNodeB (N2's own live list),
   // mirroring radio-block-controller.ts's 4G kill switch. Declared before /:ip so
   // Express doesn't try to match "all" as an IP.
-  router.post('/all', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/all', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const status = await getInterfaceStatus.execute();
@@ -44,9 +45,9 @@ export const createGnbBlockRouter = (
       await auditLogger.log({ action: 'gnb_block', user, details: `ALL error=${String(err)}`, success: false });
       res.status(500).json({ error: 'Failed to block all gNodeBs' });
     }
-  });
+  }));
 
-  router.post('/:ip', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/:ip', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const ip = decodeURIComponent(req.params.ip);
     const user = req.user?.username ?? 'unknown';
     if (!IPV4_RE.test(ip)) {
@@ -63,9 +64,9 @@ export const createGnbBlockRouter = (
       await auditLogger.log({ action: 'gnb_block', user, details: `ip=${ip} error=${String(err)}`, success: false });
       res.status(500).json({ error: 'Failed to block gNodeB' });
     }
-  });
+  }));
 
-  router.delete('/:ip', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/:ip', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const ip = decodeURIComponent(req.params.ip);
     const user = req.user?.username ?? 'unknown';
     try {
@@ -78,7 +79,7 @@ export const createGnbBlockRouter = (
       await auditLogger.log({ action: 'gnb_unblock', user, details: `ip=${ip} error=${String(err)}`, success: false });
       res.status(500).json({ error: 'Failed to unblock gNodeB' });
     }
-  });
+  }));
 
   return router;
 };

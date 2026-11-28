@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import pino from 'pino';
 import { requireAdmin } from './middleware/auth-middleware';
 import { ModuleFixAllUseCase } from '../../application/use-cases/module-fixall-usecase';
+import { asyncRoute } from './middleware/async-route';
 
 // ── Centralized stale-module aggregation + Fix All ──────────────────────────
 //
@@ -17,7 +18,7 @@ import { ModuleFixAllUseCase } from '../../application/use-cases/module-fixall-u
 export function createModulesRouter(useCase: ModuleFixAllUseCase, logger: pino.Logger): Router {
   const router = Router();
 
-  router.get('/stale-status', async (_req: Request, res: Response) => {
+  router.get('/stale-status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const modules = await useCase.getStaleStatus();
       res.json({ success: true, modules });
@@ -25,7 +26,7 @@ export function createModulesRouter(useCase: ModuleFixAllUseCase, logger: pino.L
       logger.error({ err: String(err) }, 'modules stale-status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/fix-all', requireAdmin, (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';

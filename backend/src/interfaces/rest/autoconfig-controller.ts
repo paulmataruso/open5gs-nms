@@ -23,6 +23,7 @@ import {
 } from '../../domain/services/autoconfig-apply';
 import { HostLivenessRunner, listBoundAddresses } from '../../infrastructure/network/secondary-address';
 import { detectMainInterface } from '../../infrastructure/network/main-interface';
+import { asyncRoute } from './middleware/async-route';
 
 export function createAutoconfigRouter(
   orchestrator: AutoconfigOrchestrator,
@@ -62,7 +63,7 @@ export function createAutoconfigRouter(
    * run — an operator can see exactly which addresses would be taken, and
    * which are already occupied, before enabling anything.
    */
-  router.get('/plan', async (_req: Request, res: Response) => {
+  router.get('/plan', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const env = readAutoconfigEnv(process.env);
       let iface = env.interfaceName;
@@ -145,7 +146,7 @@ export function createAutoconfigRouter(
       logger.error({ err: String(err) }, 'autoconfig: dry run failed');
       res.status(500).json({ error: String(err) });
     }
-  });
+  }));
 
   /**
    * Manual trigger.

@@ -14,6 +14,7 @@ import {
   SERCOMM_RF_PRECONDITION_PARAMS, assessSercommRfPrecondition,
   type SercommRfPrecondition,
 } from '../../domain/services/sercomm-rf-precondition';
+import { asyncRoute } from './middleware/async-route';
 
 const HOST_MME_YAML = '/proc/1/root/etc/open5gs/mme.yaml';
 
@@ -1004,7 +1005,7 @@ export function createGenieacsRouter(
 
   // ── GET /api/genieacs/tasks/:deviceId ───────────────────────────────────
   // Proxies GenieACS NBI /tasks endpoint for a specific device
-  router.get('/tasks/:deviceId', async (req: Request, res: Response) => {
+  router.get('/tasks/:deviceId', asyncRoute(async (req: Request, res: Response) => {
     const { deviceId } = req.params;
     try {
       const resp = await fetch(
@@ -1017,11 +1018,11 @@ export function createGenieacsRouter(
       logger.error({ err: String(err), deviceId }, 'Failed to fetch tasks');
       res.status(502).json({ success: false, error: String(err), tasks: [] });
     }
-  });
+  }));
 
   // ── GET /api/genieacs/devices/sercomm ───────────────────────────────────
   // Returns only Sercomm/FreedomFi devices filtered by Manufacturer field
-  router.get('/devices/sercomm', async (_req: Request, res: Response) => {
+  router.get('/devices/sercomm', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const SERCOMM_FAP = 'Device.Services.FAPService.1.';
       const projection = [
@@ -1132,7 +1133,7 @@ export function createGenieacsRouter(
       logger.error({ err: String(err) }, 'Failed to fetch Sercomm devices');
       res.status(502).json({ success: false, error: `GenieACS NBI unreachable: ${String(err)}` });
     }
-  });
+  }));
 
   // ── POST /api/genieacs/preview-sercomm/:deviceId ───────────────────────────
   // Returns the two NBI task bodies for Sercomm provisioning without sending them.
@@ -1160,7 +1161,7 @@ export function createGenieacsRouter(
   });
 
   // ── GET /api/genieacs/devices ─────────────────────────────────────────────
-  router.get('/devices', async (_req: Request, res: Response) => {
+  router.get('/devices', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const projection = [
         '_id', '_lastInform',
@@ -1249,7 +1250,7 @@ export function createGenieacsRouter(
       logger.error({ err: String(err) }, 'Failed to fetch GenieACS devices');
       res.status(502).json({ success: false, error: `GenieACS NBI unreachable: ${String(err)}` });
     }
-  });
+  }));
 
   // ── POST /api/genieacs/preview/:deviceId ─────────────────────────────────
   // Returns the three NBI task bodies that would be sent — without sending them.
@@ -1272,7 +1273,7 @@ export function createGenieacsRouter(
   // Fires an ordered array of NBI tasks — used by the confirm modal after user review/edit.
   // Security: caller supplies task bodies only — URLs are constructed server-side
   // from deviceId to prevent SSRF (fix for bug report 3.5).
-  router.post('/execute-tasks', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/execute-tasks', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { deviceId, tasks } = req.body as { deviceId: string; tasks: Array<{ body: Record<string, unknown> }> };
     const user = req.user?.username ?? 'unknown';
 
@@ -1320,7 +1321,7 @@ export function createGenieacsRouter(
       });
       res.status(502).json({ success: false, error: String(err), results });
     }
-  });
+  }));
 
   // ── POST /api/genieacs/refresh/:deviceId ─────────────────────────────────
   // Triggers a connection request, re-runs the inform provision, AND explicitly
@@ -1335,7 +1336,7 @@ export function createGenieacsRouter(
   // Baicells (BaiBLQ_3.0.12) hard-faults (9005) a getParameterValues call if
   // ANY listed name doesn't exist on the device, aborting the whole RPC — do
   // not add a path here unless it's also in buildProvisionTasks's params list.
-  router.post('/refresh/:deviceId', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/refresh/:deviceId', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { deviceId } = req.params;
     const encodedId    = encodeDeviceId(deviceId);
     const taskUrl      = `${nbiUrl}/devices/${encodedId}/tasks?connection_request`;
@@ -1468,7 +1469,7 @@ export function createGenieacsRouter(
       logger.error({ deviceId, err: String(err) }, 'Force refresh failed');
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── POST /api/genieacs/refresh-sercomm/:deviceId ─────────────────────────
   // Summons a Sercomm radio via connection_request + getParameterValues so
@@ -1476,7 +1477,7 @@ export function createGenieacsRouter(
   // timeout=30000 makes GenieACS wait up to 30s for the radio to inform and
   // pick up the task, even if the connection_request itself fails (some radios
   // reset their CR password on reboot and the CPE-generated password is unknown).
-  router.post('/refresh-sercomm/:deviceId', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/refresh-sercomm/:deviceId', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { deviceId } = req.params;
     const encodedId    = encodeDeviceId(deviceId);
     const SFAP_        = 'Device.Services.FAPService.1.';
@@ -1518,10 +1519,10 @@ export function createGenieacsRouter(
       logger.error({ deviceId, err: String(err) }, 'Sercomm refresh failed');
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── POST /api/genieacs/reboot/:deviceId ──────────────────────────────────
-  router.post('/reboot/:deviceId', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/reboot/:deviceId', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { deviceId } = req.params;
     const user         = req.user?.username ?? 'unknown';
     const encodedId    = encodeDeviceId(deviceId);
@@ -1538,7 +1539,7 @@ export function createGenieacsRouter(
       await auditLogger.log({ action: 'radio_reboot', user, target: deviceId, details: String(err), success: false });
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── POST /api/genieacs/mme-pool/:deviceId ────────────────────────────────
   // Saves the MME Pool table (PLMN + MME IP pairs, up to 16 rows). Unlike the
@@ -1552,7 +1553,7 @@ export function createGenieacsRouter(
   // object, unlike PLMNList/neighbor tables). Diffs against the caller-
   // supplied original state and only writes indices that actually changed,
   // same pattern the neighbor-table save endpoint used before it was removed.
-  router.post('/mme-pool/:deviceId', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/mme-pool/:deviceId', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { deviceId } = req.params;
     const user         = req.user?.username ?? 'unknown';
     const encodedId    = encodeDeviceId(deviceId);
@@ -1604,7 +1605,7 @@ export function createGenieacsRouter(
       await auditLogger.log({ action: 'radio_mme_pool', user, target: deviceId, details: String(err), success: false });
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── POST /api/genieacs/mme-pool-config/:deviceId ─────────────────────────
   // Saves MME Pool Config (X_COM_MmePool) — the IPsec-tunnel-binding
@@ -1613,7 +1614,7 @@ export function createGenieacsRouter(
   // getMmePoolConfig()); a blank pool list is written back as the device's
   // own observed blank sentinel "|", not an empty string, matching what was
   // directly observed on real hardware.
-  router.post('/mme-pool-config/:deviceId', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/mme-pool-config/:deviceId', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { deviceId } = req.params;
     const user         = req.user?.username ?? 'unknown';
     const encodedId    = encodeDeviceId(deviceId);
@@ -1648,7 +1649,7 @@ export function createGenieacsRouter(
       await auditLogger.log({ action: 'radio_mme_pool_config', user, target: deviceId, details: String(err), success: false });
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // NOTE: there is deliberately no write/save endpoint for the LTE Freq/Cell
   // neighbor tables — read-only by design. Every write attempt against
@@ -1662,7 +1663,7 @@ export function createGenieacsRouter(
   // here should start from that history, not from scratch.
 
   // ── POST /api/genieacs/reboot-all ────────────────────────────────────────
-  router.post('/reboot-all', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/reboot-all', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
 
     try {
@@ -1698,10 +1699,10 @@ export function createGenieacsRouter(
       await auditLogger.log({ action: 'radio_reboot_all', user, details: String(err), success: false });
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── POST /api/genieacs/rf/:deviceId ──────────────────────────────────────
-  router.post('/rf/:deviceId', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/rf/:deviceId', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { deviceId }       = req.params;
     const { enable }         = req.body as { enable: boolean };
     const user               = req.user?.username ?? 'unknown';
@@ -1735,10 +1736,10 @@ export function createGenieacsRouter(
       await auditLogger.log({ action, user, target: deviceId, details: String(err), success: false });
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── POST /api/genieacs/rf-all ─────────────────────────────────────────────
-  router.post('/rf-all', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/rf-all', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { enable } = req.body as { enable: boolean };
     const user       = req.user?.username ?? 'unknown';
 
@@ -1794,11 +1795,11 @@ export function createGenieacsRouter(
       await auditLogger.log({ action: 'radio_rf_all', user, details: String(err), success: false });
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── POST /api/genieacs/rf-sercomm/:deviceId ─────────────────────────────
   // Sercomm RF on/off via AdminState (not X_COM_RadioEnable)
-  router.post('/rf-sercomm/:deviceId', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/rf-sercomm/:deviceId', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { deviceId } = req.params;
     const { enable }   = req.body as { enable: boolean };
     const user         = req.user?.username ?? 'unknown';
@@ -1832,11 +1833,11 @@ export function createGenieacsRouter(
       await auditLogger.log({ action, user, target: deviceId, details: String(err), success: false });
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── POST /api/genieacs/rf-sercomm-all ────────────────────────────────────
   // RF on/off for all Sercomm devices via AdminState
-  router.post('/rf-sercomm-all', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/rf-sercomm-all', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { enable } = req.body as { enable: boolean };
     const user       = req.user?.username ?? 'unknown';
     try {
@@ -1872,7 +1873,7 @@ export function createGenieacsRouter(
       await auditLogger.log({ action: 'radio_rf_all', user, details: String(err), success: false });
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── GET /api/genieacs/backups/:deviceId ───────────────────────────────────
   router.get('/backups/:deviceId', (req: Request, res: Response) => {
@@ -1907,7 +1908,7 @@ export function createGenieacsRouter(
   });
 
   // ── POST /api/genieacs/backup/:deviceId ───────────────────────────────────
-  router.post('/backup/:deviceId', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/backup/:deviceId', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { deviceId } = req.params;
     try {
       const filename = await backupDeviceById(nbiUrl, backupRoot, deviceId);
@@ -1915,7 +1916,7 @@ export function createGenieacsRouter(
     } catch (err) {
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

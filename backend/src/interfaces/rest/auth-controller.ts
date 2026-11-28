@@ -4,6 +4,7 @@ import type { AuthLoginUseCase } from '../../application/use-cases/auth-login';
 import { InvalidCredentialsError } from '../../application/use-cases/auth-login';
 import type { AuthLogoutUseCase } from '../../application/use-cases/auth-logout';
 import type { Logger } from 'pino';
+import { asyncRoute } from './middleware/async-route';
 
 // ─────────────────────────────────────────────────────────────
 // Auth Controller
@@ -31,7 +32,7 @@ export function createAuthRouter(
   const router = Router();
 
   // ── POST /api/auth/login ──
-  router.post('/login', loginRateLimiter, async (req: Request, res: Response) => {
+  router.post('/login', loginRateLimiter, asyncRoute(async (req: Request, res: Response) => {
     const { username, password } = req.body;
 
     if (!username || !password || typeof username !== 'string' || typeof password !== 'string') {
@@ -54,10 +55,10 @@ export function createAuthRouter(
       logger.error({ err }, 'Auth: unexpected login error');
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
-  });
+  }));
 
   // ── POST /api/auth/logout ── (requires valid session)
-  router.post('/logout', authMiddleware, async (req: Request, res: Response) => {
+  router.post('/logout', authMiddleware, asyncRoute(async (req: Request, res: Response) => {
     if (!req.session) {
       res.status(401).json({ success: false, error: 'Unauthorized' });
       return;
@@ -71,7 +72,7 @@ export function createAuthRouter(
       logger.error({ err }, 'Auth: logout error');
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
-  });
+  }));
 
   // ── GET /api/auth/me ── (requires valid session)
   router.get('/me', authMiddleware, (req: Request, res: Response) => {

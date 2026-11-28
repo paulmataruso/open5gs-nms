@@ -10,6 +10,7 @@ import {
   MIN_CDR_RETENTION_DAYS, ensureCdrIndexes, queryCdrs,
 } from '../../application/use-cases/cdr/cdr-store';
 import { setCdrAccountingEnabled } from './ims-controller';
+import { asyncRoute } from './middleware/async-route';
 
 // ── Call Detail Records — unified read API over nms_cdr ──────────────────
 //
@@ -56,7 +57,7 @@ export function createCdrRouter(
 
   // GET / — paginated, filterable list. Query params: from, to (ISO
   // datetimes), sourceSystem, imsi, disposition, page, pageSize.
-  router.get('/', async (req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (req: Request, res: Response) => {
     try {
       const q = req.query;
       const result = await queryCdrs(db, {
@@ -73,13 +74,13 @@ export function createCdrRouter(
       logger.error({ err: String(err) }, 'cdr list error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.get('/settings', requireAdmin, (_req: Request, res: Response) => {
     res.json({ success: true, ...readCdrSettings() });
   });
 
-  router.put('/settings', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/settings', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { retentionDays } = req.body as { retentionDays?: number };
     if (!Number.isFinite(retentionDays) || retentionDays! < MIN_CDR_RETENTION_DAYS || retentionDays! > MAX_CDR_RETENTION_DAYS) {
@@ -95,12 +96,12 @@ export function createCdrRouter(
       logger.error({ err: String(err) }, 'cdr settings update error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // Manual trigger — same "don't make the operator wait for the next poll
   // interval" convenience this project already gives other background
   // pollers (e.g. OCS's own manual /sync-subscribers).
-  router.post('/sync-now', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sync-now', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await syncMonitor.syncNow();
@@ -111,13 +112,13 @@ export function createCdrRouter(
       logger.error({ err: String(err) }, 'cdr manual sync error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /kamailio-acc — body: { enabled: boolean }. Toggles CDR capture for
   // direct IMS-to-IMS calls (see setCdrAccountingEnabled()'s own comment).
   // No availability guard needed (unlike voice-charging's OCS dependency) —
   // this only touches the already-running scscf MySQL database.
-  router.post('/kamailio-acc', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/kamailio-acc', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { enabled } = req.body as { enabled?: boolean };
     if (typeof enabled !== 'boolean') {
@@ -138,7 +139,7 @@ export function createCdrRouter(
       logger.error({ err: String(err) }, 'cdr kamailio-acc toggle error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

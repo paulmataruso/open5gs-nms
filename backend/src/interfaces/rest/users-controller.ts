@@ -10,6 +10,7 @@ import {
 } from '../../application/use-cases/user-management';
 import { requireAdmin } from './middleware/auth-middleware';
 import type { Logger } from 'pino';
+import { asyncRoute } from './middleware/async-route';
 
 export function createUsersRouter(
   userManagementUseCase: UserManagementUseCase,
@@ -18,7 +19,7 @@ export function createUsersRouter(
   const router = Router();
 
   // GET /api/users — list all users (admin + viewer can see this)
-  router.get('/', async (_req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const users = await userManagementUseCase.listUsers();
       res.json({ success: true, data: { users } });
@@ -26,10 +27,10 @@ export function createUsersRouter(
       logger.error({ err }, 'Users: list error');
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
-  });
+  }));
 
   // POST /api/users — create user (admin only)
-  router.post('/', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { username, password, role } = req.body;
 
     if (!username || !password || typeof username !== 'string' || typeof password !== 'string') {
@@ -51,10 +52,10 @@ export function createUsersRouter(
       logger.error({ err }, 'Users: create error');
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
-  });
+  }));
 
   // PATCH /api/users/:id/role — change role (admin only)
-  router.patch('/:id/role', requireAdmin, async (req: Request, res: Response) => {
+  router.patch('/:id/role', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { id } = req.params;
     const { role } = req.body;
     const requestingUserId = req.user?.id;
@@ -79,10 +80,10 @@ export function createUsersRouter(
       logger.error({ err }, 'Users: role update error');
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
-  });
+  }));
 
   // PUT /api/users/:id/password — change password (admin only)
-  router.put('/:id/password', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/:id/password', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { id } = req.params;
     const { password } = req.body;
 
@@ -103,10 +104,10 @@ export function createUsersRouter(
       logger.error({ err }, 'Users: change password error');
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
-  });
+  }));
 
   // DELETE /api/users/:id — delete user (admin only)
-  router.delete('/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { id } = req.params;
     const requestingUserId = req.user?.id;
 
@@ -127,7 +128,7 @@ export function createUsersRouter(
       logger.error({ err }, 'Users: delete error');
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
-  });
+  }));
 
   return router;
 }

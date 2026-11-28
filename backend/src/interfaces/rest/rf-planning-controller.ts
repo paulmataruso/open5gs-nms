@@ -6,6 +6,7 @@ import {
   fsplDb, fsplEquation,
   LTE_BANDS,
 } from '../../domain/rf';
+import { asyncRoute } from './middleware/async-route';
 
 // Thin REST wrapper over backend/src/domain/rf/ — pure calculation, no I/O,
 // no side effects, so this needs no host-executor/audit-logger dependency
@@ -24,7 +25,7 @@ export function createRfPlanningRouter(logger: pino.Logger): Router {
     }
   });
 
-  router.post('/point-analysis', async (req: Request, res: Response) => {
+  router.post('/point-analysis', asyncRoute(async (req: Request, res: Response) => {
     try {
       const result = await calculatePointAnalysis(req.body as PointAnalysisInput, logger);
       res.json(result);
@@ -32,7 +33,7 @@ export function createRfPlanningRouter(logger: pino.Logger): Router {
       logger.error({ err: String(err) }, 'rf-planning: point-analysis failed');
       res.status(500).json({ ok: false, error: { reason: String(err), missingInputs: [] } });
     }
-  });
+  }));
 
   // Thin standalone wrapper around pathloss-fspl.ts alone — useful for a
   // future caller (CLI, test harness, or an eventual engineering-assistant
@@ -62,7 +63,7 @@ export function createRfPlanningRouter(logger: pino.Logger): Router {
     }
   });
 
-  router.post('/coverage-grid', async (req: Request, res: Response) => {
+  router.post('/coverage-grid', asyncRoute(async (req: Request, res: Response) => {
     try {
       const result = await calculateCoverageGrid(req.body as CoverageGridInput, logger);
       res.json(result);
@@ -70,9 +71,9 @@ export function createRfPlanningRouter(logger: pino.Logger): Router {
       logger.error({ err: String(err) }, 'rf-planning: coverage-grid failed');
       res.status(500).json({ ok: false, error: { reason: String(err), missingInputs: [] } });
     }
-  });
+  }));
 
-  router.post('/interference-grid', async (req: Request, res: Response) => {
+  router.post('/interference-grid', asyncRoute(async (req: Request, res: Response) => {
     try {
       const result = await calculateMultiSiteInterference(req.body as InterferenceGridInput, logger);
       res.json(result);
@@ -80,7 +81,7 @@ export function createRfPlanningRouter(logger: pino.Logger): Router {
       logger.error({ err: String(err) }, 'rf-planning: interference-grid failed');
       res.status(500).json({ ok: false, error: { reason: String(err), missingInputs: [] } });
     }
-  });
+  }));
 
   // Returns the band/EARFCN table as data, so both the frontend RF Planning
   // page and (as a future cleanup, not required for Phase 1) BaicellsAcsTab.tsx

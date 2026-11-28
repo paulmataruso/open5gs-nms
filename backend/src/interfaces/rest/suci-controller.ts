@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import pino from 'pino';
 import { SuciManagementUseCase } from '../../application/use-cases/suci-management';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 export function createSuciRouter(
   suciUseCase: SuciManagementUseCase,
@@ -10,7 +11,7 @@ export function createSuciRouter(
   const router = Router();
 
   // GET /api/suci/keys - List all SUCI keys
-  router.get('/keys', async (req: Request, res: Response) => {
+  router.get('/keys', asyncRoute(async (req: Request, res: Response) => {
     try {
       const result = await suciUseCase.listKeys();
       res.json(result);
@@ -18,10 +19,10 @@ export function createSuciRouter(
       logger.error({ error }, 'Failed to list SUCI keys');
       res.status(500).json({ error: 'Failed to list SUCI keys' });
     }
-  });
+  }));
 
   // GET /api/suci/next-id - Get next available PKI ID
-  router.get('/next-id', async (req: Request, res: Response) => {
+  router.get('/next-id', asyncRoute(async (req: Request, res: Response) => {
     try {
       const nextId = await suciUseCase.getNextAvailableId();
       res.json({ nextId });
@@ -29,7 +30,7 @@ export function createSuciRouter(
       logger.error({ error }, 'Failed to get next available ID');
       res.status(500).json({ error: 'Failed to get next available ID' });
     }
-  });
+  }));
 
   // POST /api/suci/keys - Generate new SUCI key
   //
@@ -41,7 +42,7 @@ export function createSuciRouter(
   // server fault. Matches the convention every sibling mutating route in this codebase
   // already uses (see apn-profile-controller.ts). GET routes above keep their existing
   // generic-500 handling — a read failure is a more plausible genuine server error.
-  router.post('/keys', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/keys', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const { id, scheme } = req.body;
       
@@ -60,10 +61,10 @@ export function createSuciRouter(
       logger.error({ err: message }, 'Failed to generate SUCI key');
       res.status(400).json({ error: message });
     }
-  });
+  }));
 
   // PUT /api/suci/keys/:id - Regenerate existing SUCI key
-  router.put('/keys/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/keys/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const id = Number(req.params.id);
       const { scheme } = req.body;
@@ -87,10 +88,10 @@ export function createSuciRouter(
       logger.error({ err: message }, 'Failed to regenerate SUCI key');
       res.status(400).json({ error: message });
     }
-  });
+  }));
 
   // PATCH /api/suci/keys/:id/rename - Rename PKI ID without touching the key
-  router.patch('/keys/:id/rename', requireAdmin, async (req: Request, res: Response) => {
+  router.patch('/keys/:id/rename', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const currentId = Number(req.params.id);
       const { newId } = req.body;
@@ -111,10 +112,10 @@ export function createSuciRouter(
       logger.error({ err: message }, 'Failed to rename SUCI key');
       res.status(400).json({ error: message });
     }
-  });
+  }));
 
   // DELETE /api/suci/keys/:id - Delete SUCI key
-  router.delete('/keys/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/keys/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const id = Number(req.params.id);
       const deleteFile = req.query.deleteFile === 'true';
@@ -126,7 +127,7 @@ export function createSuciRouter(
       logger.error({ err: message }, 'Failed to delete SUCI key');
       res.status(400).json({ error: message });
     }
-  });
+  }));
 
   return router;
 }

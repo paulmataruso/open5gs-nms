@@ -248,7 +248,7 @@ export function createSyslogRouter(logger: pino.Logger, auditLogger: IAuditLogge
   const router = Router();
 
   // GET /api/syslog/status
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const { stdout: whichOut } = await nsenter('which', ['rsyslogd']).catch(() => ({ stdout: '' }));
       const installed = whichOut.trim().length > 0;
@@ -297,7 +297,7 @@ export function createSyslogRouter(logger: pino.Logger, auditLogger: IAuditLogge
       logger.error({ err: String(err) }, 'syslog status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/syslog/install — thin wrapper, see installSyslog() above.
   router.post('/install', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
@@ -312,7 +312,7 @@ export function createSyslogRouter(logger: pino.Logger, auditLogger: IAuditLogge
 
   // POST /api/syslog/configure  { host, port, protocol } — thin wrapper, see
   // configureSyslog() above for the actual logic.
-  router.post('/configure', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { host, port, protocol } = req.body as Partial<SyslogTarget>;
@@ -343,11 +343,11 @@ export function createSyslogRouter(logger: pino.Logger, auditLogger: IAuditLogge
       logger.error({ err: String(err) }, 'syslog configure error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/syslog/disable — removes our drop-in config only; leaves rsyslog itself
   // (and any config the user had before we touched anything) untouched.
-  router.post('/disable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/disable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       if (fs.existsSync(OUR_CONF_HOST_PATH)) {
@@ -360,7 +360,7 @@ export function createSyslogRouter(logger: pino.Logger, auditLogger: IAuditLogge
       await auditLogger.log({ action: 'syslog_disable', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

@@ -1048,7 +1048,7 @@ function readFreeDiameterListenOn(confPath: string): string | null {
 export function createOcsRouter(subscriberRepo: ISubscriberRepository, db: Db, logger: pino.Logger, auditLogger: IAuditLogger): Router {
   const router = Router();
 
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const release = resolveActiveRelease();
       const installed = !!release;
@@ -1092,7 +1092,7 @@ export function createOcsRouter(subscriberRepo: ISubscriberRepository, db: Db, l
       logger.error({ err: String(err) }, 'ocs status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/install', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
@@ -1192,7 +1192,7 @@ export function createOcsRouter(subscriberRepo: ISubscriberRepository, db: Db, l
     res.json({ success: true, created: result.created });
   }));
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['start', SYSTEMD_UNIT]);
@@ -1201,9 +1201,9 @@ export function createOcsRouter(subscriberRepo: ISubscriberRepository, db: Db, l
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['stop', SYSTEMD_UNIT]);
@@ -1212,9 +1212,9 @@ export function createOcsRouter(subscriberRepo: ISubscriberRepository, db: Db, l
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['restart', SYSTEMD_UNIT]);
@@ -1223,7 +1223,7 @@ export function createOcsRouter(subscriberRepo: ISubscriberRepository, db: Db, l
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ocs/uninstall — removes only this module's own footprint: the
   // Gy peer line in smf.conf (restored from backup if present) and the ocs
@@ -1232,7 +1232,7 @@ export function createOcsRouter(subscriberRepo: ISubscriberRepository, db: Db, l
   // touches it either (it's runtime-created, not part of the package's own
   // file manifest), matching this project's general caution against
   // needlessly destructive uninstalls.
-  router.post('/uninstall', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/uninstall', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
@@ -1292,7 +1292,7 @@ export function createOcsRouter(subscriberRepo: ISubscriberRepository, db: Db, l
       write(`\n❌ Uninstall error: ${String(err)}`);
       res.end();
     }
-  });
+  }));
 
   // ─── Config file editor (mirrors gsm-controller.ts's /configs endpoints) ──
   router.get('/configs', (_req: Request, res: Response) => {
@@ -1343,7 +1343,7 @@ export function createOcsRouter(subscriberRepo: ISubscriberRepository, db: Db, l
     }
   }));
 
-  router.post('/configs/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configs/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const services = (req.body.services as string[]) || [];
     try {
@@ -1353,7 +1353,7 @@ export function createOcsRouter(subscriberRepo: ISubscriberRepository, db: Db, l
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

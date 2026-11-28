@@ -6,6 +6,7 @@ import { IHostExecutor } from '../../domain/interfaces/host-executor';
 import { IConfigRepository } from '../../domain/interfaces/config-repository';
 import { ActiveSessionsUseCase } from '../../application/use-cases/active-sessions';
 import { BaicellsUeCountsUseCase } from '../../application/use-cases/baicells-ue-counts';
+import { asyncRoute } from './middleware/async-route';
 
 export const createInterfaceRouter = (
   hostExecutor: IHostExecutor,
@@ -19,7 +20,7 @@ export const createInterfaceRouter = (
   const gtpBandwidthMonitor = new GtpBandwidthMonitor(hostExecutor, configRepo, logger);
   gtpBandwidthMonitor.start();
 
-  router.get('/', async (_req, res) => {
+  router.get('/', asyncRoute(async (_req, res) => {
     try {
       const status = await getInterfaceStatus.execute();
       res.json(status);
@@ -27,7 +28,7 @@ export const createInterfaceRouter = (
       logger.error({ error }, 'Failed to get interface status');
       res.status(500).json({ error: 'Failed to get interface status' });
     }
-  });
+  }));
 
   router.get('/gtp-bandwidth', (_req, res) => {
     res.json(gtpBandwidthMonitor.getLatest());

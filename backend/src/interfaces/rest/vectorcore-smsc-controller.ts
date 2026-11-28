@@ -618,7 +618,7 @@ export async function getVectorcoreSmscStaleness(): Promise<VectorcoreSmscStalen
 export function createVectorcoreSmscRouter(logger: pino.Logger, auditLogger: IAuditLogger): Router {
   const router = Router();
 
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const installed = fs.existsSync(`${HOST_ROOT}${VC_BIN}`);
       const serviceActiveRes = await nsenter('systemctl', ['is-active', SYSTEMD_UNIT]).catch(() => null);
@@ -684,7 +684,7 @@ export function createVectorcoreSmscRouter(logger: pino.Logger, auditLogger: IAu
       logger.error({ err: String(err) }, 'vectorcore-smsc status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/vectorcore-smsc/install — streaming: Go toolchain + build deps,
   // clone, build (embeds the web UI first), deploy the systemd unit as-is —
@@ -718,7 +718,7 @@ export function createVectorcoreSmscRouter(logger: pino.Logger, auditLogger: IAu
     res.json({ success: true, sipAddress: result.sipAddress });
   }));
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['start', SYSTEMD_UNIT]);
@@ -727,9 +727,9 @@ export function createVectorcoreSmscRouter(logger: pino.Logger, auditLogger: IAu
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['stop', SYSTEMD_UNIT]);
@@ -738,9 +738,9 @@ export function createVectorcoreSmscRouter(logger: pino.Logger, auditLogger: IAu
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['restart', SYSTEMD_UNIT]);
@@ -749,12 +749,12 @@ export function createVectorcoreSmscRouter(logger: pino.Logger, auditLogger: IAu
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/vectorcore-smsc/uninstall — streaming: full teardown, matches
   // this project's existing SMS/MMS/PSTN uninstall convention (full clean
   // removal, gated behind an explicit confirmation dialog on the frontend).
-  router.post('/uninstall', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/uninstall', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
@@ -797,14 +797,14 @@ export function createVectorcoreSmscRouter(logger: pino.Logger, auditLogger: IAu
       await auditLogger.log({ action: 'vectorcore_smsc_uninstall', user, details: String(err), success: false });
       res.end();
     }
-  });
+  }));
 
   // GET /api/vectorcore-smsc/admin/* — read-only proxy into VectorCore
   // SMSC's own JSON API, same reasoning/shape as mms-controller.ts's
   // equivalent: the API has zero auth of its own, so route it through this
   // admin-gated endpoint rather than ever telling the frontend to call it
   // directly. Frontend calls e.g. /api/vectorcore-smsc/admin/api/v1/messages.
-  router.get('/admin/*', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/admin/*', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const subPath = (req.params as any)[0] as string;
     const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
     try {
@@ -813,7 +813,7 @@ export function createVectorcoreSmscRouter(logger: pino.Logger, auditLogger: IAu
     } catch (err) {
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

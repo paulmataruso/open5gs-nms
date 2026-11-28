@@ -1001,7 +1001,7 @@ export function createMmsRouter(subscriberRepo: ISubscriberRepository, logger: p
   const router = Router();
 
   // GET /api/mms/status
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const installed = fs.existsSync(`${HOST_ROOT}${VC_BIN}`);
       const [svcRes, proxyRes] = await Promise.allSettled([
@@ -1076,7 +1076,7 @@ export function createMmsRouter(subscriberRepo: ISubscriberRepository, logger: p
       logger.error({ err: String(err) }, 'mms status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/mms/install — streaming: Go toolchain + build deps, clone,
   // build (embeds the web UI first), deploy the systemd unit as-is.
@@ -1121,7 +1121,7 @@ export function createMmsRouter(subscriberRepo: ISubscriberRepository, logger: p
   // Same insert/update + orphan-reconciliation pattern as sms-controller.ts's
   // /sync-subscribers (CLAUDE.md gotcha #10) — a subscriber deleted or
   // MSISDN-cleared in Open5GS must not orphan forever in VectorCore's table.
-  router.post('/sync-subscribers', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sync-subscribers', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const result = await syncMmsSubscribers(subscriberRepo, logger);
@@ -1132,9 +1132,9 @@ export function createMmsRouter(subscriberRepo: ISubscriberRepository, logger: p
       logger.error({ err: String(err) }, 'mms sync-subscribers error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['start', SYSTEMD_UNIT]);
@@ -1149,9 +1149,9 @@ export function createMmsRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['stop', SYSTEMD_UNIT]);
@@ -1160,9 +1160,9 @@ export function createMmsRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['restart', SYSTEMD_UNIT]);
@@ -1178,13 +1178,13 @@ export function createMmsRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/mms/uninstall — streaming: full teardown, incl. deleting
   // VectorCore's own database/media store (matches this project's existing
   // SMS/PSTN uninstall convention of a full clean removal — the frontend
   // gates this behind an explicit confirmation dialog, same as those).
-  router.post('/uninstall', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/uninstall', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
@@ -1232,7 +1232,7 @@ export function createMmsRouter(subscriberRepo: ISubscriberRepository, logger: p
       write(`\n❌ Uninstall error: ${String(err)}`);
       res.end();
     }
-  });
+  }));
 
   // GET /api/mms/mobileconfig — requireAdmin like everything else here: this
   // project's global `app.use('/api', authMiddleware)` hard-401s any
@@ -1264,7 +1264,7 @@ export function createMmsRouter(subscriberRepo: ISubscriberRepository, logger: p
   // GET /api/mms/admin/* — read-only proxy into VectorCore's own admin API
   // (:8080 has zero auth of its own, confirmed by reading api/rest/router.go —
   // never expose it directly). Frontend calls e.g. /api/mms/admin/api/v1/messages.
-  router.get('/admin/*', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/admin/*', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const subPath = (req.params as any)[0] as string;
     const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
     try {
@@ -1273,7 +1273,7 @@ export function createMmsRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(502).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

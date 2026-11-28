@@ -37,6 +37,7 @@ import type {
 } from '../../application/use-cases/frr/frr-config-generator';
 import { planUeNatRules, ueNatRuleArgs } from '../../application/use-cases/host-tuning';
 import { asRecord } from '../../domain/services/json-shape';
+import { asyncRoute } from './middleware/async-route';
 
 const HOST_STATE_FILE = '/proc/1/root/etc/open5gs-nms/frr-migration-state.json';
 const HOST_FRR_CONF   = '/proc/1/root/etc/frr/frr.conf';
@@ -445,7 +446,7 @@ function parseRoutes(raw: string): RouteEntry[] {
 export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger): Router {
   const router = Router();
 
-  router.get('/detect', async (_req: Request, res: Response) => {
+  router.get('/detect', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const { stdout: which } = await nsenter('which', ['vtysh']).catch(() => ({ stdout: '' }));
       const installed = which.trim().length > 0;
@@ -495,19 +496,19 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       logger.error({ err: String(err) }, 'frr detect error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // Moved to infrastructure/network/main-interface.ts's listHostInterfaces()
   // (same "which interface owns the default route" logic, now shared with
   // the IP Plan feature) — this handler is now a thin wrapper.
-  router.get('/interfaces', async (_req: Request, res: Response) => {
+  router.get('/interfaces', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const { interfaces, mgmtInterface } = await listHostInterfaces();
       res.json({ success: true, interfaces, mgmtInterface });
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.get('/state', (_req: Request, res: Response) => {
     try { res.json({ success: true, state: loadState() }); }
@@ -527,10 +528,10 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
     } catch (err) { res.status(500).json({ success: false, error: String(err) }); }
   });
 
-  router.get('/preview-config', async (_req: Request, res: Response) => {
+  router.get('/preview-config', asyncRoute(async (_req: Request, res: Response) => {
     try { res.json({ success: true, config: await generateFrrConfig(loadState()) }); }
     catch (err) { res.status(500).json({ success: false, error: String(err) }); }
-  });
+  }));
 
   router.post('/migration/configure', requireAdmin, (req: Request, res: Response) => {
     try {
@@ -766,7 +767,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
     }
   }));
 
-  router.post('/migration/validate-neighbor', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/migration/validate-neighbor', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const state = loadState();
     try {
@@ -798,7 +799,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/migration/dummies', requireAdmin, asyncHandler(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
@@ -840,7 +841,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
     }
   }));
 
-  router.post('/migration/advertise', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/migration/advertise', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const state = loadState();
     if (state.phase !== 'DUMMY_INTERFACES_CREATED') return res.status(400).json({ success: false, error: `Invalid phase: ${state.phase}` });
@@ -884,7 +885,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/migration/cutover', requireAdmin, asyncHandler(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
@@ -1029,7 +1030,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
     }
   }));
 
-  router.post('/migration/confirm', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/migration/confirm', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const state = loadState();
     try {
@@ -1042,7 +1043,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/migration/rollback', requireAdmin, asyncHandler(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
@@ -1109,7 +1110,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
   });
 
   // ── POST /api/frr/route-filters ──────────────────────────────────────────────────────
-  router.post('/route-filters', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/route-filters', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -1136,19 +1137,19 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
         res.json({ success: true, state, applied: false });
       }
     } catch (err) { res.status(500).json({ success: false, error: String(err) }); }
-  });
+  }));
 
   // ── POST /api/frr/route-filters/preview ──────────────────────────────────────────
-  router.post('/route-filters/preview', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/route-filters/preview', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const state = { ...loadState(), routeFilters: (asRecord(req.body).filters ?? []) as RouteFilter[] };
       const config = await generateFrrConfig(state);
       res.json({ success: true, config });
     } catch (err) { res.status(500).json({ success: false, error: String(err) }); }
-  });
+  }));
 
   // ── POST /api/frr/route-filters/rollback ─────────────────────────────────────────
-  router.post('/route-filters/rollback', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/route-filters/rollback', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -1163,11 +1164,11 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       await auditLogger.log({ action: 'frr_neighbor_config', user, details: 'route filters rolled back', success: true });
       res.json({ success: true, state, filters: state.routeFilters });
     } catch (err) { res.status(500).json({ success: false, error: String(err) }); }
-  });
+  }));
 
   // ── GET /api/frr/parse-running-config ────────────────────────────────────────
   // Parse the running FRR config into structured form for pre-populating the wizard
-  router.get('/parse-running-config', async (_req: Request, res: Response) => {
+  router.get('/parse-running-config', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const { stdout: raw } = await nsenter('vtysh', ['-c', 'show running-config']).catch(() => ({ stdout: '' }));
       if (!raw) return res.json({ success: true, parsed: null });
@@ -1219,7 +1220,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── POST /api/frr/reconfigure ───────────────────────────────────────────
   // Apply new FRR config to an already-running instance (skips migration phases)
@@ -1296,7 +1297,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
   // restart frr (unlike /reconfigure) — a logging-verbosity change doesn't need the routing
   // daemons to bounce, and reloading via "vtysh -b" (same mechanism the daemons themselves
   // use to sync a config change) avoids an unnecessary EIGRP/OSPF/BGP neighbor flap.
-  router.post('/log-level', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/log-level', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { level } = req.body as { level?: unknown };
@@ -1325,11 +1326,11 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       await auditLogger.log({ action: 'frr_log_level', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── GET /api/frr/ue-subnets ──────────────────────────────────────────────────
   // Read UE subnets from the host's upf.yaml and return IPv4 session pools.
-  router.get('/ue-subnets', async (_req: Request, res: Response) => {
+  router.get('/ue-subnets', asyncRoute((_req: Request, res: Response) => {
     try {
       if (!fs.existsSync(HOST_UPF_YAML)) {
         return res.json({ success: true, subnets: [], stored: loadState().ueSubnets ?? [] });
@@ -1354,7 +1355,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── UE subnet mode helpers ──────────────────────────────────────────────────
   // Shared by apply (routed) and rollback (host-NAT), which are the two halves
@@ -1620,7 +1621,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
   // going through the L3 migration wizard.
 
   // GET /api/frr/dummy-interfaces
-  router.get('/dummy-interfaces', async (_req: Request, res: Response) => {
+  router.get('/dummy-interfaces', asyncRoute(async (_req: Request, res: Response) => {
     try {
       // Get all dummy interfaces from the host
       const { stdout: ipJson } = await nsenter('ip', ['-j', 'link', 'show', 'type', 'dummy']).catch(() => ({ stdout: '[]' }));
@@ -1655,11 +1656,11 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       logger.error({ err: String(err) }, 'dummy-interfaces list error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/frr/dummy-interfaces
   // Body: { name, ip, prefix, advertise? }
-  router.post('/dummy-interfaces', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/dummy-interfaces', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { name, ip, prefix: prefixRaw, advertise } = req.body as { name: string; ip: string; prefix: number; advertise?: boolean };
@@ -1709,10 +1710,10 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       logger.error({ err: String(err) }, 'dummy-interfaces create error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // DELETE /api/frr/dummy-interfaces/:name
-  router.delete('/dummy-interfaces/:name', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/dummy-interfaces/:name', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { name } = req.params;
@@ -1746,7 +1747,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       logger.error({ err: String(err) }, 'dummy-interfaces delete error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

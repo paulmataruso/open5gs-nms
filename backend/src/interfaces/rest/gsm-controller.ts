@@ -2077,7 +2077,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
   startGprsTrafficCacheRefresh(logger);
 
   // GET /api/gsm/status
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const [bscWhich, mgwWhich, btsWhich, sgsnWhich, sipConnBuild, sipConnActive] = await Promise.all([
         nsenter('which', ['osmo-bsc']).catch(() => ({ stdout: '', stderr: '' })),
@@ -2161,7 +2161,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
       logger.error({ err: String(err) }, 'gsm status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/gsm/install — streaming apt install of osmo-bsc + osmo-mgw +
   // osmo-bts (the latter bundles the virtual/trx backends both — see the
@@ -2184,7 +2184,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
   // POST /api/gsm/configure — Body: { bscMgwBindIp?, mscMgwBindIp?, mgwRtpBindIp?, ... }
   // Thin wrapper — see configureGsm() above for the actual logic, extracted
   // so the IP Plan apply orchestrator can call it in-process too.
-  router.post('/configure', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { eigrpApplied } = await configureGsm(req.body as ConfigureGsmInput);
@@ -2195,7 +2195,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
       await auditLogger.log({ action: 'gsm_configure', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // SIP tab (osmo-sip-connector) — deliberately its own small lifecycle,
   // separate from the main /configure above, rather than folded into
@@ -2205,7 +2205,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
   // BTS/GPRS Configure save should never silently rewrite or restart a
   // separately-managed SIP daemon the operator is mid-way through wiring up.
   // POST /api/gsm/sip/configure — Body: { localIp, localPort, remoteHost, remotePort }
-  router.post('/sip/configure', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sip/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const result = await configureGsmSip(asRecord(req.body));
@@ -2224,9 +2224,9 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
       await auditLogger.log({ action: 'gsm_sip_configure', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/sip/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sip/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['start', 'osmo-sip-connector']);
@@ -2235,9 +2235,9 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/sip/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sip/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['stop', 'osmo-sip-connector']);
@@ -2252,13 +2252,13 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/gsm/sip/mncc-mode — Body: { mode: 'internal' | 'external' }
   // The one explicit place call-routing mode changes — see setMscMnccMode()'s
   // comment for the full incident this replaced (a leftover `mncc external`
   // silently breaking plain 2G<->2G calling with no operator-visible cause).
-  router.post('/sip/mncc-mode', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sip/mncc-mode', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const body = asRecord(req.body);
     const user = req.user?.username ?? 'unknown';
     const mode = body.mode;
@@ -2275,9 +2275,9 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
       await auditLogger.log({ action: 'gsm_sip_mncc_mode', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/sip/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sip/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['restart', 'osmo-sip-connector']);
@@ -2286,7 +2286,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   const btsBackendServiceName = (backend: BtsBackend): string | null =>
     backend === 'virtual' ? 'osmo-bts-virtual' : null; // 'trx' arrives in Phase 2, 'remote-abis-ip' has no local service at all
@@ -2360,7 +2360,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
 
   // GET /api/gsm/signal/history?imsi=... — time series for one subscriber's
   // signal-history chart.
-  router.get('/signal/history', async (req: Request, res: Response) => {
+  router.get('/signal/history', asyncRoute(async (req: Request, res: Response) => {
     const imsi = String(req.query.imsi ?? '');
     if (!/^\d+$/.test(imsi)) {
       return res.status(400).json({ success: false, error: 'imsi must be numeric' });
@@ -2375,21 +2375,21 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch {
       res.json({ success: true, samples: [] });
     }
-  });
+  }));
 
   // GET /api/gsm/pdp-contexts — live IMSI<->IP mapping for active GPRS/EDGE
   // data sessions, straight from osmo-ggsn (see parsePdpContexts' comment).
   // Same graceful-empty-on-failure shape as /signal/history right above —
   // GPRS simply being disabled (osmo-ggsn not running) is a routine state
   // here, not an error worth a 500.
-  router.get('/pdp-contexts', async (_req: Request, res: Response) => {
+  router.get('/pdp-contexts', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const raw = await osmoVtyCommand(GGSN_VTY_PORT, `show pdp-context ggsn ${GGSN_NAME}`);
       res.json({ success: true, contexts: parsePdpContexts(raw) });
     } catch {
       res.json({ success: true, contexts: [] });
     }
-  });
+  }));
 
   // GET /api/gsm/bts
   router.get('/bts', (_req: Request, res: Response) => {
@@ -2401,7 +2401,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
   // to every host address in the given CIDR — the user's own subnet choice,
   // local or remote, is trusted as-is; this makes no assumption about local
   // attachment and requires no bind-interface selection.
-  router.post('/discover', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/discover', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const body = asRecord(req.body);
     const user = req.user?.username ?? 'unknown';
     const cidr = body.cidr as string;
@@ -2420,10 +2420,10 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
       // has no .message, so it falls through to the value itself.
       res.status(500).json({ success: false, error: String(asRecord(err).message ?? err) });
     }
-  });
+  }));
 
   // POST /api/gsm/bts — add a BTS entry
-  router.post('/bts', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/bts', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const body = asRecord(req.body);
     const user = req.user?.username ?? 'unknown';
     try {
@@ -2497,10 +2497,10 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
       await auditLogger.log({ action: 'gsm_bts_add', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // PUT /api/gsm/bts/:id — edit an existing entry's settings
-  router.put('/bts/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/bts/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const body = asRecord(req.body);
     const user = req.user?.username ?? 'unknown';
     try {
@@ -2561,11 +2561,11 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
       await auditLogger.log({ action: 'gsm_bts_edit', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/gsm/bts/:id/provision — retry the physical repoint for an
   // existing remote-abis-ip entry without re-entering/changing anything.
-  router.post('/bts/:id/provision', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/bts/:id/provision', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const state = loadGsmState();
     const entry = state.btsEntries.find(e => e.id === req.params.id);
@@ -2582,12 +2582,12 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
       await auditLogger.log({ action: 'gsm_bts_provision', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/gsm/bts/:id/restart — reboot a real ip.access unit in place
   // (ipaccess-config -r), without changing its OML target. It drops OML/RSL
   // and comes back on its own in ~60-90s.
-  router.post('/bts/:id/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/bts/:id/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const entry = loadGsmState().btsEntries.find(e => e.id === req.params.id);
     if (!entry) { res.status(404).json({ success: false, error: 'BTS entry not found' }); return; }
@@ -2620,7 +2620,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
         ? `Could not reach ${entry.name} at ${entry.remoteIp} on its config port — it may already be rebooting or its Abis link is down. Wait ~1–2 min and check the link status before retrying.`
         : `Restart failed: ${lastErr}`,
     });
-  });
+  }));
 
   // GET /api/gsm/bts/:id/link-status — live OML/RSL/NM state for one entry,
   // for the frontend to poll during/after bring-up (see parseBtsLinkStatus's
@@ -2629,7 +2629,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
   // real nanoBTS). The bts-N index is this entry's current array position,
   // recomputed fresh each call — that's also what regenerateGsmConfigs()
   // uses, so it can never drift from what's actually in osmo-bsc.cfg.
-  router.get('/bts/:id/link-status', async (req: Request, res: Response) => {
+  router.get('/bts/:id/link-status', asyncRoute(async (req: Request, res: Response) => {
     const state = loadGsmState();
     const idx = state.btsEntries.findIndex(e => e.id === req.params.id);
     if (idx === -1) { res.status(404).json({ success: false, error: 'BTS entry not found' }); return; }
@@ -2639,7 +2639,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/gsm/bts/:id/block | /unblock — administratively lock/unlock a
   // BTS via osmo-bsc's own OML Administrative State. Live-verified
@@ -2792,7 +2792,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
   }));
 
   // DELETE /api/gsm/bts/:id
-  router.delete('/bts/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/bts/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadGsmState();
@@ -2811,7 +2811,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
       await auditLogger.log({ action: 'gsm_bts_remove', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/gsm/start | /stop | /restart
   // Real gap found live 2026-09-12: this previously omitted GPRS
@@ -2825,7 +2825,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     ...(state.gprsEnabled ? ['osmo-sgsn', 'osmo-ggsn'] : []),
     ...(state.gprsEnabled && state.btsEntries.some(e => e.backend === 'virtual' || e.backend === 'trx') ? ['osmo-pcu'] : []),
   ];
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadGsmState();
@@ -2846,8 +2846,8 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  }));
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       // `disable --now` is the counterpart to /start's `enable --now`: a plain
@@ -2859,8 +2859,8 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  }));
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadGsmState();
@@ -2871,7 +2871,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ─── Config file editor (mirrors sms-controller.ts's /configs endpoints) ──
   router.get('/configs', (_req: Request, res: Response) => {
@@ -2879,7 +2879,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     res.json({ success: true, files });
   });
 
-  router.get('/configs/content', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/configs/content', requireAdmin, asyncRoute((req: Request, res: Response) => {
     const path = req.query.path as string;
     if (!GSM_ALLOWED_PATHS.has(path)) { res.status(403).json({ success: false, error: 'path not allowed' }); return; }
     try {
@@ -2888,9 +2888,9 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.put('/configs/content', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/configs/content', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { path, content } = req.body as { path: string; content: string };
     if (!GSM_ALLOWED_PATHS.has(path)) { res.status(403).json({ success: false, error: 'path not allowed' }); return; }
@@ -2902,9 +2902,9 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/configs/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configs/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const body = asRecord(req.body);
     const user = req.user?.username ?? 'unknown';
     const services = (body.services as string[]) || [];
@@ -2916,10 +2916,10 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/gsm/uninstall
-  router.post('/uninstall', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/uninstall', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
@@ -2998,7 +2998,7 @@ export function createGsmRouter(subscriberRepo: ISubscriberRepository, logger: p
       write(`\n❌ Uninstall failed: ${String(err)}`);
     }
     res.end();
-  });
+  }));
 
   return router;
 }

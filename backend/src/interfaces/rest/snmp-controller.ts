@@ -191,7 +191,7 @@ export function createSnmpRouter(
     res.json({ installed, active, enabled, port: 161, mibInstalled: await fs.access(MIB_PATH).then(() => true).catch(() => false) });
   }));
 
-  router.get('/stats', async (_req, res) => {
+  router.get('/stats', asyncRoute(async (_req, res) => {
     try {
       // getActive4GUEs() accepts the 5G IMSI set to avoid internally
       // re-running the equivalent of getActive5GUEs() a second time — same
@@ -233,11 +233,11 @@ export function createSnmpRouter(
       logger.error({ err }, 'SNMP stats failed');
       res.status(500).json({ error: 'Unable to collect host statistics' });
     }
-  });
+  }));
 
   router.get('/mib', (_req, res) => { res.type('text/plain').attachment('OPEN5GS-NMS-MIB.txt').send(MIB); });
 
-  router.post('/install', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/install', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const community = req.body?.community;
     const network = req.body?.network ?? '127.0.0.1/32';
     if (!validCommunity(community) || !validNetwork(network)) {
@@ -300,9 +300,9 @@ pass_persist .1.3.6.1.4.1.8072.9999.55555.1 /usr/local/lib/open5gs-nms/snmp_agen
     } finally {
       installInProgress = false;
     }
-  });
+  }));
 
-  router.post('/:action', requireAdmin, async (req, res) => {
+  router.post('/:action', requireAdmin, asyncRoute(async (req, res) => {
     const action = req.params.action;
     if (!['start', 'stop', 'restart', 'enable', 'disable'].includes(action)) {
       res.status(400).json({ error: 'Invalid action' });
@@ -324,7 +324,7 @@ pass_persist .1.3.6.1.4.1.8072.9999.55555.1 /usr/local/lib/open5gs-nms/snmp_agen
       await audit.log({ action: `snmp_${action}` as 'snmp_start' | 'snmp_stop' | 'snmp_restart' | 'snmp_enable' | 'snmp_disable', user: req.user?.username ?? 'unknown', details: err?.stderr || err?.message || 'unknown error', success: false });
       res.status(500).json({ error: err?.stderr || 'Action failed' });
     }
-  });
+  }));
 
   return router;
 }
