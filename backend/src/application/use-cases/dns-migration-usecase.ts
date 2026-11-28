@@ -6,6 +6,15 @@ import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { checkDnsBootGate, installDnsBootGate } from '../../interfaces/rest/bind-controller';
 import { SERVICE_RESTART_ORDER, SERVICE_UNIT_MAP, ServiceName } from '../../domain/entities/service-status';
 import { upsertNamedZone, removeNamedZone } from '../../domain/services/named-conf-zones';
+import {
+  BIND_NAMESERVER,
+  HOST_RESOLV_CONF,
+  HOST_RESOLVED_CONF,
+  RESOLV_CONF_USING_BIND,
+  firstNameserver,
+  resolverUsesBind,
+  withStubListenerDisabled,
+} from '../../domain/services/resolver-conf';
 
 const OPEN5GS_DIR        = '/etc/open5gs';
 const FREEDIAMETER_DIR   = '/proc/1/root/etc/freeDiameter';
@@ -151,25 +160,19 @@ export class DnsMigrationUseCase {
   // used to require a separate manual call to POST /api/bind/fix-resolver after Phase
   // A and before Phase C — folded in here so it can't be forgotten.
   private async ensureSystemResolverUsesBind(details: string[]): Promise<void> {
-    const resolvConfPath = '/proc/1/root/etc/resolv.conf';
-    let firstNameserver: string | undefined;
+    let currentNameserver: string | undefined;
     try {
-      const raw = await this.hostExecutor.readFile(resolvConfPath);
-      firstNameserver = raw.match(/^nameserver\s+(\S+)/m)?.[1];
+      const raw = await this.hostExecutor.readFile(HOST_RESOLV_CONF);
+      currentNameserver = firstNameserver(raw);
+      if (resolverUsesBind(raw)) {
+        details.push(`System resolver already routes through BIND (${BIND_NAMESERVER}) — no fix needed`);
+        return;
+      }
     } catch { /* doesn't exist yet — treat as needing a fix */ }
 
-    if (firstNameserver === '127.0.0.1') {
-      details.push('System resolver already routes through BIND (127.0.0.1) — no fix needed');
-      return;
-    }
-
-    const resolvedConfPath = '/proc/1/root/etc/systemd/resolved.conf';
-    if (await this.hostExecutor.fileExists(resolvedConfPath)) {
-      let raw = await this.hostExecutor.readFile(resolvedConfPath);
-      raw = /^#?DNSStubListener=/m.test(raw)
-        ? raw.replace(/^#?DNSStubListener=.*/m, 'DNSStubListener=no')
-        : raw.trimEnd() + '\nDNSStubListener=no\n';
-      await this.hostExecutor.writeFile(resolvedConfPath, raw);
+    if (await this.hostExecutor.fileExists(HOST_RESOLVED_CONF)) {
+      const raw = await this.hostExecutor.readFile(HOST_RESOLVED_CONF);
+      await this.hostExecutor.writeFile(HOST_RESOLVED_CONF, withStubListenerDisabled(raw));
     }
     await this.hostExecutor.restartService('systemd-resolved').catch(() => {});
 
@@ -177,8 +180,8 @@ export class DnsMigrationUseCase {
     // replaces whatever directory entry is there (symlink or not) rather than
     // following it, so this safely swaps out the systemd-resolved symlink instead of
     // corrupting its stub file the way a naive open-and-truncate write would.
-    await this.hostExecutor.writeFile(resolvConfPath, 'nameserver 127.0.0.1\n');
-    details.push(`Fixed system resolver: /etc/resolv.conf was pointing at ${firstNameserver ?? '(unreadable)'}, now static "nameserver 127.0.0.1" with systemd-resolved's stub listener disabled`);
+    await this.hostExecutor.writeFile(HOST_RESOLV_CONF, RESOLV_CONF_USING_BIND);
+    details.push(`Fixed system resolver: /etc/resolv.conf was pointing at ${currentNameserver ?? '(unreadable)'}, now static "nameserver ${BIND_NAMESERVER}" with systemd-resolved's stub listener disabled`);
   }
 
   // ── Phase 1: dry-run diff, writes nothing ────────────────────────────────
