@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   fmtMs, fmtVal, fmtMsOrDash, fmtPct, fmtInt, fmtNum, fmtWhen, resolveRange, bucketLabeller,
-} from '../TwampPage';
+} from '../twamp-format';
 
 // Real measurements are routinely exactly 0 (jitter, loss). The formatters
 // must render those as values, not as the "no data" dash.
 
-describe('fmtMs (number | undefined)', () => {
+describe('fmtMs (number | null | undefined)', () => {
   it('formats a realistic RTT with two decimals and a unit', () => {
     expect(fmtMs(12.3456)).toBe('12.35 ms');
   });
@@ -16,8 +16,10 @@ describe('fmtMs (number | undefined)', () => {
   it('renders undefined as a dash', () => {
     expect(fmtMs(undefined)).toBe('—');
   });
-  it('does not guard null: it throws (types forbid null, callers must not pass it)', () => {
-    expect(() => fmtMs(null as unknown as number)).toThrow(TypeError);
+  it('renders null as a dash', () => {
+    // null is accepted (not just undefined): API payloads carry null for "no sample",
+    // and throwing a TypeError there would blank the whole table. Only a real 0 is a value.
+    expect(fmtMs(null)).toBe('—');
   });
   it('renders NaN as "NaN ms" (no NaN guard)', () => {
     expect(fmtMs(NaN)).toBe('NaN ms');
@@ -30,7 +32,7 @@ describe('fmtMs (number | undefined)', () => {
   });
 });
 
-describe('fmtVal (number | undefined, digits)', () => {
+describe('fmtVal (number | null | undefined, digits)', () => {
   it('uses 2 digits by default', () => {
     expect(fmtVal(3.14159)).toBe('3.14');
   });
@@ -42,6 +44,11 @@ describe('fmtVal (number | undefined, digits)', () => {
   });
   it('renders undefined as a dash', () => {
     expect(fmtVal(undefined)).toBe('—');
+  });
+  it('renders null as a dash', () => {
+    // null is accepted (not just undefined): API payloads carry null for "no sample",
+    // and throwing a TypeError there would blank the whole table. Only a real 0 is a value.
+    expect(fmtVal(null)).toBe('—');
   });
   it('renders NaN as "NaN" (no NaN guard)', () => {
     expect(fmtVal(NaN)).toBe('NaN');

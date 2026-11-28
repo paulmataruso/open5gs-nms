@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   validateArfcn, calcArfcnOptions, detectTddPattern, numOrUndef,
   computedPlmn, formatLastInform, getNRRfStatus,
-} from '../SercommNRTab';
+} from '../sercomm-nr-calc';
 
 // n48: freq = 3000 + 0.015 * (arfcn - 600000) MHz. 3550 MHz = 636666.67, so
 // the raster-valid even ARFCNs nearest the band edges are 636668 (3550.020)
@@ -81,31 +81,44 @@ describe('validateArfcn (n48)', () => {
 });
 
 describe('calcArfcnOptions', () => {
-  it('100 MHz in n48: eleven 5 MHz-spaced centres 3600..3650, concrete ARFCNs', () => {
+  it('100 MHz in n48: ten even-snapped centres 3600..3645 (3650 is dropped: its snapped upper edge exceeds 3700)', () => {
     const o = calcArfcnOptions(100, 48);
     expect(o.map(x => x.arfcn)).toEqual([
-      640000, 640333, 640667, 641000, 641333, 641667, 642000, 642333, 642667, 643000, 643333,
+      640000, 640334, 640668, 641000, 641334, 641668, 642000, 642334, 642668, 643000,
     ]);
-    expect(o.map(x => Math.round(x.centerMhz))).toEqual([3600, 3605, 3610, 3615, 3620, 3625, 3630, 3635, 3640, 3645, 3650]);
+    expect(o.map(x => Math.round(x.centerMhz))).toEqual([3600, 3605, 3610, 3615, 3620, 3625, 3630, 3635, 3640, 3645]);
   });
 
-  it('KNOWN QUIRK: the calculator emits ODD ARFCNs that validateArfcn rejects', () => {
-    // 5 MHz = 333.33 raster steps, so rounding lands on odd values. A user who
-    // copies one of these into the ARFCN field gets a raster error. Pinned so a
-    // fix is a conscious change.
-    const odd = calcArfcnOptions(100, 48).filter(x => x.arfcn % 2 !== 0);
-    expect(odd.length).toBeGreaterThan(0);
-    expect(validateArfcn(String(odd[0].arfcn), '100', '48').valid).toBe(false);
+  it('every suggested ARFCN is even (on the 30 kHz raster) and accepted by validateArfcn', () => {
+    for (const bw of [10, 20, 40, 100] as const) {
+      const o = calcArfcnOptions(bw, 48);
+      expect(o.length).toBeGreaterThan(0);
+      for (const x of o) {
+        expect(x.arfcn % 2).toBe(0);
+        expect(validateArfcn(String(x.arfcn), String(bw), '48').valid).toBe(true);
+      }
+    }
   });
 
-  it('40 MHz: first centre 3570 (ARFCN 638000), last 3680 (ARFCN 645333)', () => {
+  it('each option stays inside the band and no ARFCN is suggested twice', () => {
+    for (const bw of [10, 20, 40, 100] as const) {
+      const o = calcArfcnOptions(bw, 48);
+      for (const x of o) {
+        expect(x.lowerMhz).toBeGreaterThanOrEqual(3550 - 0.001);
+        expect(x.upperMhz).toBeLessThanOrEqual(3700 + 0.001);
+      }
+      expect(new Set(o.map(x => x.arfcn)).size).toBe(o.length);
+    }
+  });
+
+  it('40 MHz: first centre 3570 (ARFCN 638000), last 3675 (ARFCN 645000, since the snapped 3680 would overrun the band)', () => {
     const o = calcArfcnOptions(40, 48);
     expect(o[0].arfcn).toBe(638000);
     expect(o[0].lowerMhz).toBeCloseTo(3550, 6);
     expect(o[0].upperMhz).toBeCloseTo(3590, 6);
-    expect(o).toHaveLength(23);
+    expect(o).toHaveLength(22);
     const last = o[o.length - 1];
-    expect(Math.round(last.centerMhz)).toBe(3680);
+    expect(Math.round(last.centerMhz)).toBe(3675);
     expect(last.upperMhz).toBeLessThanOrEqual(3700.001);
   });
 

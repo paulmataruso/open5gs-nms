@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildSimlesslyJson, fromSubscriber, emptyForm, splitList } from '../EsimGeneratorModal';
+import { buildSimlesslyJson, fromSubscriber, emptyForm, splitList } from '../esim-payload';
 import type { Subscriber } from '../../../types';
 
 describe('splitList', () => {

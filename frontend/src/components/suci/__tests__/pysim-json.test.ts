@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildPysimJson } from '../PysimJsonModal';
+import { buildPysimJson } from '../pysim-json';
 import type { HnetKey } from '../../../types/suci';
 
 // Minimal HnetKey factory; only the fields buildPysimJson reads matter.

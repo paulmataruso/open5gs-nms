@@ -4,6 +4,7 @@ import type { AllConfigs } from '../../../types';
 import { LoggerSection, FunctionInfoBox } from './SharedComponents';
 import { TopologyModal } from './TopologyModal';
 import { firstAddress } from './address-field';
+import { isLoopback } from './remote-nf-yaml';
 
 interface Props {
   configs: AllConfigs;
@@ -11,9 +12,7 @@ interface Props {
   onEditSgwu?: (data: { pfcpAddress: string; gtpuAddress: string; tac: string; label: string }) => void;
 }
 
-function isLoopback(ip: string): boolean {
-  return ip.startsWith('127.') || ip === 'localhost' || ip === '::1';
-}
+
 
 // Routable addresses must come FIRST in the PFCP server list.
 // Open5GS binds its PFCP socket to the first address — if that's a loopback

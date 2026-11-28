@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { generateICCID, decodeICCID, randomHex, generateIMSI } from '../SubscriberPage';
+import { generateICCID, decodeICCID, randomHex, generateIMSI } from '../sim-identity';
 
 // Independent reference Luhn validator (the real rule: from the rightmost digit
 // of the FULL number, which is the check digit, double every second digit).

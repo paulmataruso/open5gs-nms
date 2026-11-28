@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
-  crossCheckGrant, validateMmePoolTable, nextFreeMmePoolIndex, formatLastInform,
-} from '../BaicellsAcsTab';
+  crossCheckGrant, mergeGrantRanges, validateMmePoolTable, nextFreeMmePoolIndex, formatLastInform,
+} from '../baicells-acs-helpers';
 
 type Radio = Parameters<typeof crossCheckGrant>[0];
 type Grant = Parameters<typeof crossCheckGrant>[1][number];
@@ -47,13 +47,14 @@ describe('crossCheckGrant', () => {
   it('disagreement: EARFCN in a different channel', () => {
     const r = crossCheckGrant(radio({ earfcn: earfcnFor(3680) }), [grant(3550, 3570)]);
     expect(r.status).toBe('mismatch');
-    expect(r.message).toMatch(/doesn't match the active grant/);
+    expect(r.message).toMatch(/not fully inside the authorised grant/);
   });
 
-  it('centre tolerance is 0.5 MHz: 0.4 off passes, 0.6 off fails', () => {
-    // Grant centre 3560; EARFCN steps are 0.1 MHz. 55240+104 -> 3560.4, +106 -> 3560.6.
-    expect(crossCheckGrant(radio({ earfcn: String(55240 + 104) }), [grant(3550, 3570)]).status).toBe('ok');
-    expect(crossCheckGrant(radio({ earfcn: String(55240 + 106) }), [grant(3550, 3570)]).status).toBe('mismatch');
+  it('containment, not centre tolerance: a 20 MHz cell exactly filling its grant is ok, 0.2 MHz off is not', () => {
+    // Grant 3550-3570. EARFCN steps are 0.1 MHz: 55240+100 -> 3560.0, +102 -> 3560.2.
+    const at = (e: number) => crossCheckGrant(radio({ earfcn: String(e), bandwidthMhz: '20' }), [grant(3550, 3570)]).status;
+    expect(at(55240 + 100)).toBe('ok');
+    expect(at(55240 + 102)).toBe('mismatch');
   });
 
   it('missing EARFCN (0/empty): the frequency check is skipped, so ok', () => {
@@ -72,16 +73,43 @@ describe('crossCheckGrant', () => {
     expect(r.status).toBe('mismatch');
   });
 
-  it('PARTIAL OVERLAP with a nearby centre IS flagged only beyond 0.5 MHz', () => {
+  it('PARTIAL OVERLAP: a 20 MHz cell centred 3 MHz off its grant sticks out of it and is flagged', () => {
     // Centre 3 MHz off: partially overlapping channel, still flagged.
-    expect(crossCheckGrant(radio({ earfcn: earfcnFor(3563) }), [grant(3550, 3570)]).status).toBe('mismatch');
+    expect(crossCheckGrant(radio({ earfcn: earfcnFor(3563), bandwidthMhz: '20' }), [grant(3550, 3570)]).status).toBe('mismatch');
   });
 
-  it('KNOWN GAP: bandwidth is never compared, only centre', () => {
-    // Same centre (3560) but the radio could be running 40 MHz against a 20 MHz
-    // grant; the helper cannot see that because it never reads bandwidthMhz.
+  it('a cell WIDER than its grant at the same centre is a mismatch', () => {
+    // Same centre (3560), 40 MHz cell inside a 20 MHz grant: occupies 3540-3580.
     const r = crossCheckGrant(radio({ earfcn: earfcnFor(3560), bandwidthMhz: '40' }), [grant(3550, 3570)]);
+    expect(r.status).toBe('mismatch');
+  });
+
+  it('a cell that fits its grant exactly is ok', () => {
+    const r = crossCheckGrant(radio({ earfcn: earfcnFor(3560), bandwidthMhz: '20' }), [grant(3550, 3570)]);
     expect(r.status).toBe('ok');
+  });
+
+  it('a cell fully inside a merged pair of ADJACENT grants is ok', () => {
+    // 40 MHz cell centred 3570 spans 3550-3590: neither 20 MHz grant holds it alone.
+    const r = crossCheckGrant(
+      radio({ earfcn: earfcnFor(3570), bandwidthMhz: '40' }),
+      [grant(3550, 3570), grant(3570, 3590)],
+    );
+    expect(r.status).toBe('ok');
+  });
+});
+
+describe('mergeGrantRanges', () => {
+  it('two overlapping grants merge into one run', () => {
+    expect(mergeGrantRanges([grant(3550, 3580), grant(3570, 3600)])).toEqual([{ low: 3550, high: 3600 }]);
+  });
+  it('two exactly-abutting grants merge into one run', () => {
+    expect(mergeGrantRanges([grant(3550, 3570), grant(3570, 3590)])).toEqual([{ low: 3550, high: 3590 }]);
+  });
+  it('two far-apart grants stay separate', () => {
+    expect(mergeGrantRanges([grant(3550, 3570), grant(3650, 3670)])).toEqual([
+      { low: 3550, high: 3570 }, { low: 3650, high: 3670 },
+    ]);
   });
 });
 

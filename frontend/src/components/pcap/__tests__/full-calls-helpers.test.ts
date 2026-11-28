@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { callDuration, outcome, fmtSpan } from '../FullCallsCard';
+import { callDuration, outcome, fmtSpan } from '../call-summary';
 import type { CallSummary } from '../../../api/sipTrace';
 
 const NOW = new Date('2026-01-01T12:00:00Z');

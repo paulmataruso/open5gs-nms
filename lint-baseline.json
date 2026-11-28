@@ -170,8 +170,8 @@
   "frontend": {
     "errors": 526,
     "warnings": 0,
-    "files": 216,
-    "filesWithFindings": 88,
+    "files": 295,
+    "filesWithFindings": 90,
     "fatals": 0
   }
 }

@@ -200,6 +200,20 @@ export interface SercommRadio {
   sasLocation:   string;
   sasUserId:     string;
   icgGroupId:    string;
+  // Read back from the device so the edit form can show what a radio is
+  // ACTUALLY set to. Optional because GenieACS only reports a parameter it has
+  // already read; an absent one leaves that single field at its default
+  // instead of silently reverting the radio (see radioToForm).
+  sasMethod?:             string;
+  sasServerUrl?:          string;
+  sasPeerCertVerify?:     string;
+  sasCategory?:           string;
+  sasChannelType?:        string;
+  sasManufacturerPrefix?: string;
+  sasHeightType?:         string;
+  sasCpiEnable?:          string;
+  sasInstallMethod?:      string;
+  sasGrantMethod?:        string;
   latitude:      string;
   longitude:     string;
   enable256QAM:  string;

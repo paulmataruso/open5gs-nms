@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseScrapeYaml, buildScrapeYaml, getMetrics, setMetrics } from '../MetricsPage';
+import { parseScrapeYaml, buildScrapeYaml, getMetrics, setMetrics } from '../scrape-config';
 import type { AllConfigs } from '../../../types';
 
 const cfg = (o: Record<string, unknown>): AllConfigs => o as unknown as AllConfigs;
@@ -54,11 +54,11 @@ describe('parseScrapeYaml', () => {
     expect(parseScrapeYaml(y)).toEqual({});
   });
 
-  it('BUG (pinned): a non-open5gs job after an NF job with no target steals that target', () => {
-    // Only "open5gs-<x>" job lines reset the current NF, so a foreign job's target is
-    // attributed to the previous NF. An unknown open5gs-<x> job does reset it (next case).
-    const y = ['  - job_name: open5gs-amf', '  - job_name: node-exporter', "      - targets: ['10.0.2.5:9100']"].join('\n');
-    expect(parseScrapeYaml(y)).toEqual({ amf: { address: '10.0.2.5', port: '9100' } });
+  it('a foreign job after an NF job whose own target did not parse does NOT inherit that NF', () => {
+    // Any job_name line ends the previous job's scope. An empty address emits ':9090',
+    // which does not parse, so the NF is left with no target; node-exporter's must not be stored for it.
+    const y = ['  - job_name: open5gs-amf', "      - targets: [':9090']", '  - job_name: node-exporter', "      - targets: ['10.0.2.5:9100']"].join('\n');
+    expect(parseScrapeYaml(y)).toEqual({});
   });
 
   it('an unknown open5gs-<x> job resets attribution, so its target is ignored', () => {
@@ -106,23 +106,34 @@ describe('getMetrics / setMetrics', () => {
       smf: { smf: { sbi: {} } },
     });
     const snapshot = JSON.parse(JSON.stringify(c));
-    const out = setMetrics(c, 'amf', '127.0.0.5', 9090) as any;
-    expect(out.amf.logger).toEqual({ file: { path: '/var/log/open5gs/amf.log' } });
-    expect(out.amf.amf.sbi.server[0].port).toBe(7777);
-    expect(out.amf.amf.plmn_support[0].plmn_id.mnc).toBe('01');
-    expect(out.amf.amf.metrics).toEqual({ server: [{ address: '127.0.0.5', port: 9090 }] });
+    const out = setMetrics(c, 'amf', '127.0.0.5', 9090);
+    // toMatchObject rather than deep property access: every level of a real
+    // AllConfigs is optional, so `out.amf.amf.sbi` cannot be dereferenced under
+    // strict null checks, and casting it away would defeat the point of typing
+    // the fixture at all. Arrays still have to match in LENGTH here, which is
+    // what keeps the sbi/plmn_support assertions strict.
+    expect(out.amf).toMatchObject({
+      logger: { file: { path: '/var/log/open5gs/amf.log' } },
+      amf: {
+        sbi:          { server: [{ address: '127.0.0.5', port: 7777 }] },
+        plmn_support: [{ plmn_id: { mcc: '001', mnc: '01' } }],
+        metrics:      { server: [{ address: '127.0.0.5', port: 9090 }] },
+      },
+    });
     expect(out.smf).toEqual(c.smf);
     expect(c).toEqual(snapshot);
   });
 
   it('setMetrics REPLACES the whole server list (a second hand-added metrics server is dropped)', () => {
     const c = cfg({ upf: { upf: { metrics: { server: [{ address: '127.0.0.7', port: 9090 }, { address: '10.0.2.5', port: 9091 }] } } } });
-    const out = setMetrics(c, 'upf', '127.0.0.7', 9090) as any;
-    expect(out.upf.upf.metrics.server).toHaveLength(1);
+    const out = setMetrics(c, 'upf', '127.0.0.7', 9090);
+    // The array length IS the assertion: toMatchObject requires arrays to match
+    // in length, so a surviving second server would fail this.
+    expect(out.upf).toMatchObject({ upf: { metrics: { server: [{ address: '127.0.0.7', port: 9090 }] } } });
   });
 
   it('setMetrics creates the section when the NF config is missing', () => {
-    const out = setMetrics(cfg({}), 'hss', '127.0.0.8', 9090) as any;
-    expect(out.hss.hss.metrics.server[0]).toEqual({ address: '127.0.0.8', port: 9090 });
+    const out = setMetrics(cfg({}), 'hss', '127.0.0.8', 9090);
+    expect(out.hss).toMatchObject({ hss: { metrics: { server: [{ address: '127.0.0.8', port: 9090 }] } } });
   });
 });

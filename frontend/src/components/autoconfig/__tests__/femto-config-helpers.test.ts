@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { radioToForm, formToInput, formatLastInform } from '../FemtoConfigTab';
+import { radioToForm, formToInput, formatLastInform } from '../femto-config-map';
 import type { SercommRadio } from '../../../api';
 
 const radio: SercommRadio = {
@@ -99,14 +99,14 @@ describe('formToInput round trip', () => {
     expect(i.sasEnable).toBe(true);
     expect(i.sasUserId).toBe('user1');
   });
-  it('DROPS: bandwidth 100 comes back as 20, and contiguousCC is forced false', () => {
+  it('bandwidth 100 comes back as 20, but contiguousCC now round-trips', () => {
     // radioToForm divides by 5 but formToInput does not multiply back, so the
     // radio's stored 100 is re-provisioned as 20 unless the unit is intended
-    // to differ between read and write. contiguousCC (radio '0'/'1') is not
-    // read from the radio at all.
+    // to differ between read and write. contiguousCC (radio '0'/'1') IS read
+    // back from the radio and survives the round trip.
     const i = formToInput(radioToForm({ ...radio, contiguousCC: '1' }));
     expect(i.bandwidth).toBe('20');
-    expect(i.contiguousCC).toBe(false);
+    expect(i.contiguousCC).toBe(true);
   });
   it('trims, joins single-carrier values, and blanks empty coordinates', () => {
     const f = { ...radioToForm({ ...radio, caEnable: '0' }), mcc: ' 001 ', latitude: '', longitude: '' };

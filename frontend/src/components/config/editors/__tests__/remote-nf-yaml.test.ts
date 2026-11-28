@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generateRemoteUpfYaml, isLoopback as upfIsLoopback } from '../UpfEditor';
-import { generateRemoteSgwuYaml, isLoopback as sgwuIsLoopback } from '../SgwuEditor';
+import { generateRemoteUpfYaml, generateRemoteSgwuYaml, isLoopback } from '../remote-nf-yaml';
 
 const upfForm = (o = {}) => ({
   label: 'Edge Site 1', pfcpAddress: '172.16.10.20', gtpuAddress: '172.16.10.21', logPath: '',
@@ -64,8 +63,8 @@ describe('generateRemoteSgwuYaml', () => {
   });
 
   it('GTP-U address falls back to the PFCP address, then to the default', () => {
-    expect(generateRemoteSgwuYaml(sgwuForm({ gtpuAddress: '' }), 'x')).toMatch(/gtpu:\n    server:\n      - address: 10\.0\.1\.158/);
-    expect(generateRemoteSgwuYaml(sgwuForm({ gtpuAddress: '', pfcpAddress: '' }), 'x')).toMatch(/gtpu:\n    server:\n      - address: 10\.0\.1\.158/);
+    expect(generateRemoteSgwuYaml(sgwuForm({ gtpuAddress: '' }), 'x')).toMatch(/gtpu:\n {4}server:\n {6}- address: 10\.0\.1\.158/);
+    expect(generateRemoteSgwuYaml(sgwuForm({ gtpuAddress: '', pfcpAddress: '' }), 'x')).toMatch(/gtpu:\n {4}server:\n {6}- address: 10\.0\.1\.158/);
   });
 
   it('does not emit tac/apn/eCellId -- they belong to the OTHER output path', () => {
@@ -80,17 +79,15 @@ describe('generateRemoteSgwuYaml', () => {
   });
 });
 
-describe('isLoopback (both editors)', () => {
+// UpfEditor and SgwuEditor used to each carry a byte-identical copy of isLoopback;
+// they were merged into one shared function, so a "do the copies agree" test is moot.
+describe('isLoopback', () => {
   const cases: Array<[string, boolean]> = [
     ['127.0.0.1', true], ['127.0.1.5', true], ['127.255.255.254', true], ['localhost', true],
     ['128.0.0.1', false], ['10.0.2.100', false], ['', false], ['not-an-ip', false],
     ['1127.0.0.1', false],
-    ['127.example.com', true], // prefix match only: a hostname beginning "127." is wrongly treated as loopback
-    ['::1', false],            // IPv6 loopback is NOT recognised
+    ['127.example.com', false], // a hostname beginning '127.' is NOT loopback: the check requires a digit
+    ['::1', true],            // IPv6 loopback IS recognised now that the four copies are merged
   ];
-  it.each(cases)('UPF isLoopback(%j) = %s', (ip, want) => expect(upfIsLoopback(ip)).toBe(want));
-  it.each(cases)('SGW-U isLoopback(%j) = %s', (ip, want) => expect(sgwuIsLoopback(ip)).toBe(want));
-  it('the two copies agree on every case', () => {
-    for (const [ip] of cases) expect(sgwuIsLoopback(ip)).toBe(upfIsLoopback(ip));
-  });
+  it.each(cases)('isLoopback(%j) = %s', (ip, want) => expect(isLoopback(ip)).toBe(want));
 });

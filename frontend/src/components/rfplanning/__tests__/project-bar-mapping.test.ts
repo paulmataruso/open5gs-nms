@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { siteToRadio, radioToSite } from '../ProjectBar';
+import { siteToRadio, radioToSite } from '../project-mapping';
 import type { RfPlanningSite } from '../../../api/rfPlanning';
 import type { PlanningRadio } from '../../../api/rfSimulation';
 

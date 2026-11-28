@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { generateNokiaPsk, nokiaPskError, generateRandomPsk, randChar, optionLabel } from '../SecGWPage';
+import { generateNokiaPsk, nokiaPskError, generateRandomPsk, randChar, optionLabel } from '../secgw-psk';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
