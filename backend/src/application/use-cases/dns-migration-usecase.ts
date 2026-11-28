@@ -15,6 +15,7 @@ import {
   resolverUsesBind,
   withStubListenerDisabled,
 } from '../../domain/services/resolver-conf';
+import { preservableZoneLines } from '../../domain/services/bind-zone-records';
 
 const OPEN5GS_DIR        = '/etc/open5gs';
 const FREEDIAMETER_DIR   = '/proc/1/root/etc/freeDiameter';
@@ -437,18 +438,18 @@ export class DnsMigrationUseCase {
       // Losing `ocs` breaks S-CSCF Ro charging outright, because cdp resolves
       // its <Peer FQDN> with a synchronous getaddrinfo() (CLAUDE.md pattern
       // #18), and nothing re-adds `secgw` at all.
+      // Widened 2026-11-28: this used to match only `<name> IN A <ip>` with a
+      // name character class that excluded dots, so a Phase A re-run silently
+      // dropped every non-A record AND every multi-label name -- an
+      // `_sip._udp IN SRV` or a hand-added TXT could not match at all. The
+      // rule is now the precise one: the generator emits an A record per name
+      // it owns, so that is the only thing it may replace. See
+      // preservableZoneLines() for the full reasoning and the one boundary it
+      // deliberately does not handle.
       const preservedFor = async (domain: string, planned: DnsEntry[]): Promise<string[]> => {
         let existing = '';
         try { existing = await this.hostExecutor.readFile(`${BIND_ZONES_DIR}/${domain}.zone`); } catch { return []; }
-        const ownedNames = new Set(planned.map(r => r.fqdn.replace(`.${domain}`, '')));
-        // ns1 is regenerated from the SOA block below, never carried forward.
-        ownedNames.add('ns1');
-        const kept: string[] = [];
-        for (const line of existing.split('\n')) {
-          const m = line.match(/^([a-zA-Z0-9_-]+)\s+IN\s+A\s+\S+/);
-          if (m && !ownedNames.has(m[1])) kept.push(line.trimEnd());
-        }
-        return kept;
+        return preservableZoneLines(existing, planned.map(r => r.fqdn.replace(`.${domain}`, '')));
       };
 
       const zoneFile = (domain: string, records: DnsEntry[], preserved: string[]): string => {

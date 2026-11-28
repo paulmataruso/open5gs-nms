@@ -1,4 +1,4 @@
-import { upsertZoneRecordLine, zoneARecordLine } from '../bind-zone-records';
+import { preservableZoneLines, upsertZoneRecordLine, zoneARecordLine } from '../bind-zone-records';
 
 /**
  * The epc.mnc<mnc>.mcc<mcc>.3gppnetwork.org zone file is shared. The DNS/FQDN
@@ -155,5 +155,132 @@ describe('a documented boundary', () => {
     const out = upsertZoneRecordLine(raw, 'aaa', '5.6.7.8');
     expect(out).toContain('aaa A 1.2.3.4');
     expect(out).toContain('aaa IN A 5.6.7.8');
+  });
+});
+
+describe('carrying records across a wholesale zone regeneration', () => {
+  // The DNS/FQDN Migration Wizard rebuilds the epc zone from its own fixed
+  // core-NF list. These are the names it owns in that zone.
+  const OWNED = ['hss', 'mme', 'smf', 'pcrf'];
+
+  it('keeps the three add-on modules\' records', () => {
+    // The whole point. Phase A is labelled "DNS only. Zero risk." in the UI,
+    // and it used to delete all three. Losing `ocs` breaks S-CSCF Ro charging
+    // outright, because cdp resolves its <Peer FQDN> with a synchronous
+    // getaddrinfo().
+    const kept = preservableZoneLines(LIVE, OWNED);
+    expect(kept).toContain('aaa IN A 127.0.0.11');
+    expect(kept).toContain('secgw IN A 10.0.1.195');
+    expect(kept).toContain('ocs IN A 127.0.1.10');
+  });
+
+  it('drops the A records the generator re-emits, so nothing duplicates', () => {
+    const kept = preservableZoneLines(LIVE, OWNED).join('\n');
+    for (const name of OWNED) {
+      expect(kept).not.toMatch(new RegExp(`^${name}\\s+IN\\s+A`, 'm'));
+    }
+    // ns1's A record comes back from the SOA block, so it must not be kept
+    // either -- a carried copy plus the regenerated one is a duplicate A
+    // record, which round-robins.
+    expect(kept).not.toMatch(/^ns1\s+IN\s+A/m);
+  });
+
+  it('drops the SOA and NS lines, which are regenerated', () => {
+    const kept = preservableZoneLines(LIVE, OWNED).join('\n');
+    expect(kept).not.toContain('IN SOA');
+    expect(kept).not.toContain('IN NS');
+  });
+
+  it('drops the $TTL/$ORIGIN header and comments', () => {
+    const kept = preservableZoneLines(
+      '$TTL 300\n$ORIGIN x.\n$INCLUDE other\n; a comment\n\nkeep IN A 1.2.3.4\n',
+      [],
+    );
+    expect(kept).toEqual(['keep IN A 1.2.3.4']);
+  });
+
+  it('keeps a record type the generator does not emit, even on a name it owns', () => {
+    // The precise rule: the generator owns each name's A RECORD, not the name.
+    // An operator's TXT on `mme` conflicts with nothing it writes, and
+    // dropping it was silent data loss in a file operators edit.
+    const kept = preservableZoneLines('mme IN A 1.1.1.1\nmme IN TXT "maintenance window"\n', OWNED);
+    expect(kept).toEqual(['mme IN TXT "maintenance window"']);
+  });
+
+  it('keeps a multi-label, underscored owner name — the old pattern could not', () => {
+    // `_sip._udp` is an ordinary SRV owner name. The previous character class
+    // excluded dots, so a record like this could not match at all and was
+    // dropped on every re-run.
+    const kept = preservableZoneLines('_sip._udp IN SRV 10 10 5060 pcscf\n', OWNED);
+    expect(kept).toEqual(['_sip._udp IN SRV 10 10 5060 pcscf']);
+  });
+
+  it('keeps the 3GPP service-discovery types and the common ones', () => {
+    const zone = [
+      'x IN AAAA 2001:db8::1',
+      'y IN CNAME hss',
+      'z IN NAPTR 10 50 "s" "x-3gpp-amf:x-n2" "" _n2._sctp',
+      'w IN MX 10 mail',
+      'v IN CAA 0 issue "letsencrypt.org"',
+    ].join('\n');
+    expect(preservableZoneLines(zone, OWNED)).toHaveLength(5);
+  });
+
+  it('treats owner names case-insensitively, as DNS does', () => {
+    // MME and mme are the same name; keeping an `MME IN A` beside the
+    // regenerated `mme IN A` would be a duplicate the resolver round-robins.
+    expect(preservableZoneLines('MME IN A 9.9.9.9\n', OWNED)).toEqual([]);
+  });
+
+  it('keeps a class-less record, which the upsert path does not recognise', () => {
+    // `aaa A 1.2.3.4` omits the IN class. It is valid zone syntax and is
+    // preserved here; note upsertZoneRecordLine above deliberately does NOT
+    // match that form, which is recorded as a boundary in its own test.
+    expect(preservableZoneLines('other A 1.2.3.4\n', OWNED)).toEqual(['other A 1.2.3.4']);
+    // ...but a class-less A on an OWNED name is still the generator's to
+    // re-emit, so it must not be carried forward as a duplicate.
+    expect(preservableZoneLines('mme A 1.2.3.4\n', OWNED)).toEqual([]);
+  });
+
+  it('ignores a line that is not a record at all', () => {
+    expect(preservableZoneLines('this is not a record\nnot-a-type QQQ 1\n', OWNED)).toEqual([]);
+  });
+
+  it('returns nothing for an empty or absent zone', () => {
+    expect(preservableZoneLines('', OWNED)).toEqual([]);
+  });
+
+  it('carries only the first line of a parenthesised multi-line record', () => {
+    // A documented boundary, not a behaviour to rely on. Only the SOA is
+    // conventionally wrapped this way and `@` is already excluded, so no
+    // writer in this project produces one. If that changes, this test is
+    // where it surfaces.
+    const kept = preservableZoneLines('rec IN TXT ( "part one"\n  "part two" )\n', OWNED);
+    expect(kept).toEqual(['rec IN TXT ( "part one"']);
+  });
+});
+
+describe('what happens at the zone apex', () => {
+  const OWNED = ['hss', 'mme', 'smf', 'pcrf'];
+
+  it('drops the apex NS, which is regenerated', () => {
+    expect(preservableZoneLines('@   IN NS    ns1\n', OWNED)).toEqual([]);
+  });
+
+  it('keeps a NON-apex NS, which is a real delegation', () => {
+    // A child-zone delegation is not this zone's own authority record and
+    // the generator never emits one, so deleting it would break the child.
+    expect(preservableZoneLines('sub IN NS ns.elsewhere.\n', OWNED))
+      .toEqual(['sub IN NS ns.elsewhere.']);
+  });
+
+  it('keeps an apex record the generator does not emit', () => {
+    expect(preservableZoneLines('@ IN TXT "owned by the NMS"\n', OWNED))
+      .toEqual(['@ IN TXT "owned by the NMS"']);
+  });
+
+  it('still drops the apex SOA, including its wrapped form', () => {
+    const soa = '@   IN SOA   ns1 hostmaster (1785697304 3600 1800 604800 300)\n';
+    expect(preservableZoneLines(soa, OWNED)).toEqual([]);
   });
 });
