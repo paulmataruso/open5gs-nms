@@ -197,7 +197,7 @@ export const createLogDownloadRouter = (
   }));
 
   // ── GET /api/logs/debug-bundle ───────────────────────────────────────────────
-  router.get('/debug-bundle', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/debug-bundle', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     const ts         = new Date().toISOString().slice(0, 16).replace('T', '-').replace(/:/g, '');
     const bundleName = `open5gs-debug-bundle-${ts}`;
     const tmpDir     = path.join(os.tmpdir(), bundleName);
@@ -323,7 +323,7 @@ export const createLogDownloadRouter = (
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
-  });
+  }));
 
   // Bounded read + grep, same rationale as LogStreamingUseCase.getGreppedLogs: grep must
   // scan sequentially from byte 0, which is fast only when the file is page-cached — on a
@@ -384,7 +384,7 @@ export const createLogDownloadRouter = (
   // by reconstructing its original MM/DD HH:MM:SS.mmm prefix + message text) and returns it
   // plus surrounding context lines, with the index of the matched line so the frontend can
   // highlight it.
-  router.get('/context', async (req: Request, res: Response) => {
+  router.get('/context', asyncRoute(async (req: Request, res: Response) => {
     try {
       const service = String(req.query.service || '');
       if (!(service in MAJOR_EVENT_GREP_PATTERNS)) {
@@ -425,7 +425,7 @@ export const createLogDownloadRouter = (
       logger.error({ err: String(err) }, 'Failed to get log context');
       res.status(500).json({ error: 'Failed to get log context' });
     }
-  });
+  }));
 
   // ── GET /api/logs/recent-radios?days=3 ───────────────────────────────────────
   // Radios actually seen (via a radio_connect/radio_disconnect event) in the last N days —
@@ -434,7 +434,7 @@ export const createLogDownloadRouter = (
   // approach as the Major Events view: scans mme.log/amf.log directly for the known
   // connect/disconnect line shapes rather than tailing a fixed line count (which would miss
   // low-traffic radios entirely on a chatty host).
-  router.get('/recent-radios', async (req: Request, res: Response) => {
+  router.get('/recent-radios', asyncRoute(async (req: Request, res: Response) => {
     try {
       const days = Math.max(1, Math.min(30, parseInt(req.query.days as string) || 3));
       const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
@@ -477,7 +477,7 @@ export const createLogDownloadRouter = (
       logger.error({ err: String(err) }, 'Failed to compute recent radios');
       res.status(500).json({ error: 'Failed to compute recent radios' });
     }
-  });
+  }));
 
   return router;
 };

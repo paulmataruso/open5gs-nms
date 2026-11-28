@@ -14,6 +14,7 @@ import { readPstnState, getPstnStaleness } from './pstn-controller';
 import { loadGsmState, getGsmStaleness } from './gsm-controller';
 import { readCurrentImsConfig, getImsStaleness } from './ims-controller';
 import { readMmsState, getMmsStaleness } from './mms-controller';
+import { asyncRoute } from './middleware/async-route';
 
 // Central "plan every static IP the system could need, up front" registry —
 // built 2026-09-19, redesigned 2026-09-20 after the first version turned out
@@ -203,7 +204,7 @@ export function createIpPlanRouter(
 
   // GET /api/ip-plan — every catalog entry with its live current value (read
   // fresh every call, never cached) plus whatever's in the small registry.
-  router.get('/', async (_req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const saved = loadSaved();
       const { values: current } = await readCurrentValues(configRepo);
@@ -213,11 +214,11 @@ export function createIpPlanRouter(
       logger.error({ err: String(err) }, 'ip-plan list error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/ip-plan/suggest — subnet-box pre-fill only now; the actual
   // per-entry suggestion logic lives in POST /propose below.
-  router.get('/suggest', async (_req: Request, res: Response) => {
+  router.get('/suggest', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const main = await detectMainInterface();
       res.json({ success: true, mainInterface: main });
@@ -225,13 +226,13 @@ export function createIpPlanRouter(
       logger.error({ err: String(err) }, 'ip-plan suggest error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ip-plan/propose — body: { subnet: "x.x.x.x/yy" }. Preview
   // only, nothing persisted. For every entry: already-real current value ->
   // proposed = current, defaultChecked false (nothing to apply). Otherwise a
   // fresh suggestion in `subnet`, defaultChecked true.
-  router.post('/propose', async (req: Request, res: Response) => {
+  router.post('/propose', asyncRoute(async (req: Request, res: Response) => {
     try {
       const { subnet } = req.body as { subnet?: string };
       if (!subnet || !/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2}$/.test(subnet)) {
@@ -290,7 +291,7 @@ export function createIpPlanRouter(
       logger.error({ err: String(err) }, 'ip-plan propose error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ip-plan/apply — body: { entries: [{service, ip}] } — only the
   // rows the operator left checked after reviewing a proposal. Starts an

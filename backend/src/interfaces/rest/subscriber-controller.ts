@@ -3,6 +3,7 @@ import { SubscriberManagementUseCase } from '../../application/use-cases/subscri
 import { AutoAssignIPsUseCase } from '../../application/use-cases/auto-assign-ips-usecase';
 import { requireAdmin } from './middleware/auth-middleware';
 import pino from 'pino';
+import { asyncRoute } from './middleware/async-route';
 
 // CSV column order
 const CSV_HEADERS = [
@@ -79,7 +80,7 @@ export function createSubscriberRouter(
 ): Router {
   const router = Router();
 
-  router.get('/', async (req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (req: Request, res: Response) => {
     try {
       const skip      = parseInt(req.query.skip  as string) || 0;
       const limit     = parseInt(req.query.limit as string) || 50;
@@ -96,10 +97,10 @@ export function createSubscriberRouter(
       logger.error({ err }, 'Failed to list subscribers');
       res.status(500).json({ error: 'Failed to list subscribers' });
     }
-  });
+  }));
 
   // GET /api/subscribers/export?format=csv
-  router.get('/export', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/export', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const format = (req.query.format as string) === 'tsv' ? 'tsv' : 'csv';
       const sep = format === 'tsv' ? '\t' : ',';
@@ -130,10 +131,10 @@ export function createSubscriberRouter(
       logger.error({ err }, 'Export failed');
       res.status(500).json({ error: 'Export failed' });
     }
-  });
+  }));
 
   // POST /api/subscribers/import (admin only)
-  router.post('/import', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/import', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const { csv, mode = 'skip' } = req.body;
       if (!csv || typeof csv !== 'string') {
@@ -166,10 +167,10 @@ export function createSubscriberRouter(
       logger.error({ err }, 'Import failed');
       res.status(500).json({ error: 'Import failed' });
     }
-  });
+  }));
 
   // Get IP assignments for all subscribers (MUST be before /:imsi route)
-  router.get('/ip-assignments', async (req: Request, res: Response) => {
+  router.get('/ip-assignments', asyncRoute(async (req: Request, res: Response) => {
     try {
       const assignments = await autoAssignIPsUC.getIPAssignments();
       res.json({
@@ -180,10 +181,10 @@ export function createSubscriberRouter(
       logger.error({ err }, 'Failed to get IP assignments');
       res.status(500).json({ success: false, error: 'Failed to get IP assignments' });
     }
-  });
+  }));
 
   // Framed Routes registry (MUST be before /:imsi route)
-  router.get('/framed-routes', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/framed-routes', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const routes = await subscriberUC.getFramedRoutes();
       res.json(routes);
@@ -191,9 +192,9 @@ export function createSubscriberRouter(
       const msg = err instanceof Error ? err.message : 'Failed';
       res.status(400).json({ error: msg });
     }
-  });
+  }));
 
-  router.get('/:imsi', async (req: Request, res: Response) => {
+  router.get('/:imsi', asyncRoute(async (req: Request, res: Response) => {
     try {
       const subscriber = await subscriberUC.getByImsi(req.params.imsi);
       if (!subscriber) { res.status(404).json({ error: 'Not found' }); return; }
@@ -202,9 +203,9 @@ export function createSubscriberRouter(
       logger.error({ err }, 'Failed to get subscriber');
       res.status(500).json({ error: 'Failed to get subscriber' });
     }
-  });
+  }));
 
-  router.post('/', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const { warnings } = await subscriberUC.create(req.body);
       res.status(201).json({ message: 'Created', warnings });
@@ -212,9 +213,9 @@ export function createSubscriberRouter(
       const msg = err instanceof Error ? err.message : 'Failed';
       res.status(400).json({ error: msg });
     }
-  });
+  }));
 
-  router.put('/:imsi', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/:imsi', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const { warnings } = await subscriberUC.update(req.params.imsi, req.body);
       res.json({ message: 'Updated', warnings });
@@ -222,9 +223,9 @@ export function createSubscriberRouter(
       const msg = err instanceof Error ? err.message : 'Failed';
       res.status(400).json({ error: msg });
     }
-  });
+  }));
 
-  router.delete('/:imsi', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/:imsi', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       await subscriberUC.delete(req.params.imsi);
       res.json({ message: 'Deleted' });
@@ -232,9 +233,9 @@ export function createSubscriberRouter(
       const msg = err instanceof Error ? err.message : 'Failed';
       res.status(400).json({ error: msg });
     }
-  });
+  }));
 
-  router.post('/bulk-add-apn', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/bulk-add-apn', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { sessions, overwrite = false, sst = 1, sd, imsis } = req.body as { sessions: any[]; overwrite?: boolean; sst?: number; sd?: string; imsis?: string[] };
     if (!sessions?.length) return res.status(400).json({ error: 'sessions array is required' });
@@ -245,9 +246,9 @@ export function createSubscriberRouter(
       const msg = err instanceof Error ? err.message : 'Bulk APN add failed';
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
-  router.post('/auto-assign-msisdn', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/auto-assign-msisdn', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { startingNumber, overwrite = false, imsis } = req.body as { startingNumber: string; overwrite?: boolean; imsis?: string[] };
     if (!startingNumber) return res.status(400).json({ error: 'startingNumber is required' });
@@ -258,9 +259,9 @@ export function createSubscriberRouter(
       const msg = err instanceof Error ? err.message : 'Failed to auto-assign MSISDNs';
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
-  router.get('/auto-assign-ips/pool', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/auto-assign-ips/pool', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const info = await autoAssignIPsUC.getPoolInfo();
       res.json({ success: true, data: info });
@@ -268,9 +269,9 @@ export function createSubscriberRouter(
       const msg = err instanceof Error ? err.message : 'Failed to load pool info';
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
-  router.post('/auto-assign-ips', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/auto-assign-ips', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const { startIp, endIp, overwrite, imsStartIp, imsEndIp, imsOverwrite, imsis } = req.body ?? {};
       logger.info({ scope: imsis?.length ? `selected(${imsis.length})` : 'all' }, 'Auto-assigning IPs');
@@ -281,7 +282,7 @@ export function createSubscriberRouter(
       const msg = err instanceof Error ? err.message : 'Failed to auto-assign IPs';
       res.status(500).json({ success: false, error: msg });
     }
-  });
+  }));
 
   return router;
 }

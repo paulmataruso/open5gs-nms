@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import pino from 'pino';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 const execFileAsync = promisify(execFile);
 
@@ -292,7 +293,7 @@ export function createChronyRouter(logger: pino.Logger, auditLogger: IAuditLogge
   const router = Router();
 
   // GET /api/chrony/status
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       // Check installed by looking for chronyc on the host filesystem
       const { stdout: whichOut } = await nsenter('which', ['chronyc']).catch(() => ({ stdout: '' }));
@@ -316,10 +317,10 @@ export function createChronyRouter(logger: pino.Logger, auditLogger: IAuditLogge
       logger.error({ err: String(err) }, 'chrony status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/chrony/config
-  router.get('/config', async (_req: Request, res: Response) => {
+  router.get('/config', asyncRoute(async (_req: Request, res: Response) => {
     try {
       if (!fs.existsSync(HOST_CHRONY_CONF)) {
         return res.json({ success: true, raw: '', config: null, exists: false });
@@ -330,10 +331,10 @@ export function createChronyRouter(logger: pino.Logger, auditLogger: IAuditLogge
       logger.error({ err: String(err) }, 'chrony config read error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // PUT /api/chrony/config
-  router.put('/config', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/config', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const cfg  = req.body as ChronyConfig;
     try {
@@ -357,7 +358,7 @@ export function createChronyRouter(logger: pino.Logger, auditLogger: IAuditLogge
       logger.error({ err: String(err) }, 'chrony config write error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/chrony/install — streams output
   router.post('/install', requireAdmin, (req: Request, res: Response) => {
@@ -380,7 +381,7 @@ export function createChronyRouter(logger: pino.Logger, auditLogger: IAuditLogge
   });
 
   // POST /api/chrony/restart
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['restart', 'chrony']);
@@ -389,10 +390,10 @@ export function createChronyRouter(logger: pino.Logger, auditLogger: IAuditLogge
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/chrony/start
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['start', 'chrony']);
@@ -401,20 +402,20 @@ export function createChronyRouter(logger: pino.Logger, auditLogger: IAuditLogge
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/chrony/clients
-  router.get('/clients', async (_req: Request, res: Response) => {
+  router.get('/clients', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const { stdout } = await nsenter('chronyc', ['clients']).catch(() => ({ stdout: '' }));
       res.json({ success: true, clients: parseClients(stdout) });
     } catch (err) {
       res.json({ success: true, clients: [] });
     }
-  });
+  }));
 
   // POST /api/chrony/stop
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['stop', 'chrony']);
@@ -423,7 +424,7 @@ export function createChronyRouter(logger: pino.Logger, auditLogger: IAuditLogge
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

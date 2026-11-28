@@ -1612,7 +1612,7 @@ export function createPstnRouter(
 ): Router {
   const router = Router();
 
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const { stdout: whichOut } = await nsenter('which', ['asterisk']).catch(() => ({ stdout: '', stderr: '' }));
       const installed = whichOut.trim().length > 0;
@@ -1690,7 +1690,7 @@ export function createPstnRouter(
       logger.error({ err: String(err) }, 'pstn status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/pstn/install — streaming apt install of Asterisk, matching the
   // PoC: verifies codec_amr.so actually loads afterward (Phase 0's gate
@@ -1726,7 +1726,7 @@ export function createPstnRouter(
   }));
 
   // GET /api/pstn/extensions — list mappings, joined with subscriber nickname/MSISDN
-  router.get('/extensions', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/extensions', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     try {
       const extensions = await withExtensions(mongoUri, col => col.find({}).sort({ extension: 1 }).toArray());
       const nicknames = await subscriberRepo.getNicknamesByImsi(extensions.map(e => e.subscriberImsi));
@@ -1744,7 +1744,7 @@ export function createPstnRouter(
       logger.error({ err: String(err) }, 'pstn extensions list error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/pstn/extensions — body: { extension, subscriberImsi, label? }
   router.post('/extensions', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
@@ -1793,7 +1793,7 @@ export function createPstnRouter(
   }));
 
   // DELETE /api/pstn/extensions/:extension
-  router.delete('/extensions/:extension', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/extensions/:extension', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const extension = decodeURIComponent(req.params.extension);
     try {
@@ -1805,13 +1805,13 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_extension_remove', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/pstn/did-mappings — list, joined with subscriber nickname/MSISDN/
   // gsmEnabled (mirrors GET /extensions exactly). Real DID→subscriber
   // inbound routing — see DidMapping's own comment for why this is a
   // separate collection/dialplan namespace, not a PstnExtension variant.
-  router.get('/did-mappings', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/did-mappings', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     try {
       const mappings = await withDidMappings(mongoUri, col => col.find({}).sort({ did: 1 }).toArray());
       const nicknames = await subscriberRepo.getNicknamesByImsi(mappings.map(m => m.subscriberImsi));
@@ -1831,10 +1831,10 @@ export function createPstnRouter(
       logger.error({ err: String(err) }, 'pstn did-mappings list error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/pstn/did-mappings — body: { did, subscriberImsi, label? }
-  router.post('/did-mappings', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/did-mappings', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { subscriberImsi, label } = req.body as { did?: string; subscriberImsi?: string; label?: string };
     const rawDid = req.body.did as string | undefined;
@@ -1862,14 +1862,14 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_did_mapping_add', user, details: String(err), success: false });
       res.status(400).json({ success: false, error: String((err as Error).message ?? err) });
     }
-  });
+  }));
 
   // PUT /api/pstn/did-mappings/:did — body: { did?, subscriberImsi, label? }.
   // Edits an existing row in place (:did in the URL identifies the CURRENT
   // row; body.did, if different, becomes its new value) — the UI's inline
   // editor uses this instead of delete+re-add, which would otherwise lose
   // the row's position/history for a simple value change.
-  router.put('/did-mappings/:did', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/did-mappings/:did', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const currentDid = decodeURIComponent(req.params.did);
     const rawDid = (req.body.did as string | undefined) ?? currentDid;
@@ -1902,10 +1902,10 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_did_mapping_edit', user, details: String(err), success: false });
       res.status(400).json({ success: false, error: String((err as Error).message ?? err) });
     }
-  });
+  }));
 
   // DELETE /api/pstn/did-mappings/:did
-  router.delete('/did-mappings/:did', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/did-mappings/:did', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const did = decodeURIComponent(req.params.did);
     try {
@@ -1917,12 +1917,12 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_did_mapping_remove', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/pstn/outbound-caller-ids — list, joined with subscriber
   // nickname/MSISDN (same shape as GET /did-mappings). See OutboundCallerId's
   // own comment for why this is a separate collection from did-mappings.
-  router.get('/outbound-caller-ids', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/outbound-caller-ids', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     try {
       const entries = await withOutboundCallerIds(mongoUri, col => col.find({}).sort({ subscriberImsi: 1 }).toArray());
       const nicknames = await subscriberRepo.getNicknamesByImsi(entries.map(e => e.subscriberImsi));
@@ -1940,14 +1940,14 @@ export function createPstnRouter(
       logger.error({ err: String(err) }, 'pstn outbound-caller-ids list error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/pstn/outbound-caller-ids — body: { subscriberImsi, callerId, label? }.
   // One active entry per subscriber (unlike did-mappings' many-per-subscriber) —
   // re-posting for a subscriber that already has one replaces it, rather than
   // erroring, since "change what this subscriber presents outbound" is the
   // expected edit path (there's no meaningful "second outbound caller ID").
-  router.post('/outbound-caller-ids', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/outbound-caller-ids', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { subscriberImsi, label } = req.body as { subscriberImsi?: string; label?: string };
     const rawCallerId = req.body.callerId as string | undefined;
@@ -1977,7 +1977,7 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_outbound_caller_id_set', user, details: String(err), success: false });
       res.status(400).json({ success: false, error: String((err as Error).message ?? err) });
     }
-  });
+  }));
 
   // PUT /api/pstn/outbound-caller-ids/:imsi — body: { subscriberImsi?, callerId,
   // label? }. Edits an existing entry in place (:imsi in the URL identifies
@@ -1986,7 +1986,7 @@ export function createPstnRouter(
   // did-mappings PUT above. Rejects moving onto a subscriber that already
   // has their own entry (1:1 by design — see OutboundCallerId's own
   // comment) rather than silently clobbering it.
-  router.put('/outbound-caller-ids/:imsi', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/outbound-caller-ids/:imsi', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const currentImsi = decodeURIComponent(req.params.imsi);
     const rawCallerId = req.body.callerId as string | undefined;
@@ -2020,10 +2020,10 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_outbound_caller_id_edit', user, details: String(err), success: false });
       res.status(400).json({ success: false, error: String((err as Error).message ?? err) });
     }
-  });
+  }));
 
   // DELETE /api/pstn/outbound-caller-ids/:imsi
-  router.delete('/outbound-caller-ids/:imsi', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/outbound-caller-ids/:imsi', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const subscriberImsi = decodeURIComponent(req.params.imsi);
     try {
@@ -2035,7 +2035,7 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_outbound_caller_id_remove', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/pstn/external-trunk/configure — body: { bindIp, bindPort?,
   // interfaceMode? ('dummy'|'existing', defaults 'dummy'), externalMediaAddress?,
@@ -2047,7 +2047,7 @@ export function createPstnRouter(
   // turn it on" flow rather than configurePstn()'s own single-step
   // configure-and-apply, matching the higher blast radius of opening a real
   // port to the outside world.
-  router.post('/external-trunk/configure', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/external-trunk/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const state = readPstnState();
     if (!state) {
@@ -2093,9 +2093,9 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_external_trunk_configure', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/external-trunk/enable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/external-trunk/enable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const state = readPstnState();
     if (!state?.externalTrunk) {
@@ -2110,9 +2110,9 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_external_trunk_enable', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/external-trunk/disable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/external-trunk/disable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const state = readPstnState();
     if (!state?.externalTrunk) {
@@ -2127,9 +2127,9 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_external_trunk_disable', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['start', 'asterisk']);
@@ -2146,9 +2146,9 @@ export function createPstnRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['stop', 'asterisk']);
@@ -2157,9 +2157,9 @@ export function createPstnRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await nsenter('systemctl', ['restart', 'asterisk']);
@@ -2171,7 +2171,7 @@ export function createPstnRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ─── Config file editor (mirrors gsm-controller.ts's /configs endpoints) ──
   router.get('/configs', (_req: Request, res: Response) => {
@@ -2179,7 +2179,7 @@ export function createPstnRouter(
     res.json({ success: true, files });
   });
 
-  router.get('/configs/content', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/configs/content', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const path = req.query.path as string;
     if (!PSTN_ALLOWED_PATHS.has(path)) { res.status(403).json({ success: false, error: 'path not allowed' }); return; }
     try {
@@ -2188,9 +2188,9 @@ export function createPstnRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.put('/configs/content', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/configs/content', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { path, content } = req.body as { path: string; content: string };
     if (!PSTN_ALLOWED_PATHS.has(path)) { res.status(403).json({ success: false, error: 'path not allowed' }); return; }
@@ -2202,9 +2202,9 @@ export function createPstnRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/configs/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configs/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const services = (req.body.services as string[]) || [];
     try {
@@ -2215,11 +2215,11 @@ export function createPstnRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/pstn/disable — remove the dispatcher entry (S-CSCF stops routing
   // PSTN-bound calls to Asterisk) without uninstalling Asterisk itself.
-  router.post('/disable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/disable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await clearDispatcherEntry();
@@ -2229,10 +2229,10 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_disable', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/pstn/enable — restore the dispatcher entry using the last-configured Asterisk IP
-  router.post('/enable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/enable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = readPstnState();
@@ -2244,7 +2244,7 @@ export function createPstnRouter(
       await auditLogger.log({ action: 'pstn_enable', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/pstn/cross-ran/enable, /disable — the Voice Gateway page's
   // Extensions-tab "Enable Cross-RAN Calling" toggle. Deliberately separate
@@ -2268,7 +2268,7 @@ export function createPstnRouter(
   }));
 
   // POST /api/pstn/uninstall
-  router.post('/uninstall', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/uninstall', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
@@ -2351,7 +2351,7 @@ export function createPstnRouter(
       write(`\n❌ Uninstall error: ${String(err)}`);
       res.end();
     }
-  });
+  }));
 
   return router;
 }

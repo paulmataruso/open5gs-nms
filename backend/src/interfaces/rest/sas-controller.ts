@@ -604,7 +604,7 @@ export function createSasRouter(
   // What is installed, and whether upstream has moved on. Safe to poll: it
   // only refreshes upstream refs when they are older than FETCH_TTL_MS, or
   // when asked with ?refresh=1 (what the UI's "Check for updates" sends).
-  router.get('/version', async (req, res) => {
+  router.get('/version', asyncRoute(async (req, res) => {
     const forced = req.query.refresh === '1' || req.query.refresh === 'true';
     const sinceFetch = Date.now() - lastFetchAt;
     const doFetch = sinceFetch > FETCH_TTL_MS || (forced && sinceFetch > MIN_FETCH_INTERVAL_MS);
@@ -619,7 +619,7 @@ export function createSasRouter(
       logger.error({ err }, 'Reading the SASBench version failed');
       res.status(500).json({ managed: false, dir: cfg.dir, reason: String((err as { message?: unknown }).message ?? err) });
     }
-  });
+  }));
 
 
   return router;

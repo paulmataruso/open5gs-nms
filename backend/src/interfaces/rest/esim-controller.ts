@@ -3,6 +3,7 @@ import pino from 'pino';
 import { EsimGeneratorUseCase } from '../../application/use-cases/esim-generator';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 export function createEsimRouter(
   esimGeneratorUseCase: EsimGeneratorUseCase,
@@ -14,7 +15,7 @@ export function createEsimRouter(
   // POST /api/esim/generate — Simlessly Single Generate AC.
   // Creates a real, likely billable eSIM activation code on the user's
   // Simlessly account — admin-only, always audit logged.
-  router.post('/generate', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/generate', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { iccid, imsi } = req.body ?? {};
 
@@ -42,7 +43,7 @@ export function createEsimRouter(
 
       res.status(500).json({ success: false, error: errMsg });
     }
-  });
+  }));
 
   return router;
 }

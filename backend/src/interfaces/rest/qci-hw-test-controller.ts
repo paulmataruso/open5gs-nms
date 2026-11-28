@@ -156,7 +156,7 @@ export const createQciHwTestRouter = (
   // Which real UEs are currently attached to the given radio — the guard the operator
   // picks their own phone from, and the same data the backend re-checks server-side
   // before /run actually starts (never trust the client's own selection alone).
-  router.get('/attached-ues', async (req: Request, res: Response) => {
+  router.get('/attached-ues', asyncRoute(async (req: Request, res: Response) => {
     const radioIp = String(req.query.radioIp || '');
     if (!radioIp) {
       res.status(400).json({ error: 'radioIp query param is required' });
@@ -170,9 +170,9 @@ export const createQciHwTestRouter = (
       logger.error({ err: String(err) }, 'Failed to get attached UEs');
       res.status(500).json({ error: 'Failed to get attached UEs' });
     }
-  });
+  }));
 
-  router.post('/run', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/run', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const radioIp = String(req.body?.radioIp || '');
     const qci = Number(req.body?.qci);
@@ -258,7 +258,7 @@ export const createQciHwTestRouter = (
       testRunning = false;
       res.end();
     }
-  });
+  }));
 
   return router;
 };

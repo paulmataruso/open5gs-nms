@@ -81,6 +81,15 @@ interface Finding { file: string; line: number; method: string; route: string; w
  * unguarded helper is missed, and that limit is stated rather than papered
  * over.
  */
+/**
+ * Every helper that makes a rejection reach express's error handler, as a
+ * regex alternation. There are two because the codebase has two -- see
+ * middleware/async-route.ts and middleware/async-handler.ts -- and each of
+ * the three regexes below has to know about both or it stops seeing wrapped
+ * handlers entirely.
+ */
+const WRAPPERS = 'asyncHandler|asyncRoute';
+
 function unguardedHelpers(src: string): Map<string, string> {
   const risky = new RegExp(String.raw`\b${RISKY}\b`, 'g');
   const decl = new RegExp(
@@ -109,13 +118,24 @@ function findingsIn(file: string): Finding[] {
   const src = stripComments(fs.readFileSync(path.join(REST_DIR, file), 'utf-8'));
   const helpers = unguardedHelpers(src);
   const risky = new RegExp(String.raw`\b${RISKY}\b`, 'g');
-  // The `asyncHandler(` alternative is not optional decoration: once a
-  // handler is wrapped, the text between the path and `async` is
-  // `, asyncHandler(`, and a regex demanding `,\s*async` stops matching it.
+  // The wrapper alternative is not optional decoration: once a handler is
+  // wrapped, the text between the path and `async` is `, asyncRoute(` (or
+  // `, asyncHandler(`), and a regex demanding `,\s*async` stops matching it.
   // Measured: every one of the 15 handlers this test exists for disappeared
   // from the analysis the moment they were fixed, which would have made the
   // assertion below pass for the wrong reason forever.
-  const routes = /router\.(get|post|put|patch|delete)\(\s*'([^']*)'[^\n]*?,\s*(?:asyncHandler\(\s*)?async\s*[(<]/g;
+  //
+  // BOTH wrappers must be listed, and this is the SECOND time that bill came
+  // due. The note above was written for `asyncHandler`; `asyncRoute` does the
+  // same `.catch(next)` job and is the more widely used of the two, and
+  // because it was missing here the analysis silently skipped every handler
+  // wrapped in it. Adding one more wrapper to this codebase without adding it
+  // to this alternation makes the assertion below vacuous again -- so if a
+  // third ever appears, it belongs in `WRAPPERS` and nowhere else.
+  const routes = new RegExp(
+    String.raw`router\.(get|post|put|patch|delete)\(\s*'([^']*)'[^\n]*?,\s*(?:(?:${WRAPPERS})\(\s*)?async\s*[(<]`,
+    'g',
+  );
   const out: Finding[] = [];
   for (const m of src.matchAll(routes)) {
     const open = src.indexOf('{', m.index + m[0].length - 1);
@@ -153,7 +173,7 @@ function controllerFiles(): string[] {
 function isWrapped(file: string, method: string, route: string): boolean {
   const src = stripComments(fs.readFileSync(path.join(REST_DIR, file), 'utf-8'));
   const re = new RegExp(
-    String.raw`router\.${method.toLowerCase()}\(\s*'${route.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'[^\n]*?asyncHandler\(`,
+    String.raw`router\.${method.toLowerCase()}\(\s*'${route.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'[^\n]*?(?:${WRAPPERS})\(`,
   );
   return re.test(src);
 }
@@ -168,7 +188,10 @@ describe('async handlers that can throw are wrapped', () => {
     expect(files.length).toBeGreaterThan(50);
     const asyncHandlers = files
       .map((f) => stripComments(fs.readFileSync(path.join(REST_DIR, f), 'utf-8')))
-      .reduce((n, src) => n + (src.match(/router\.(get|post|put|patch|delete)\(\s*'[^']*'[^\n]*?,\s*(?:asyncHandler\(\s*)?async\s*[(<]/g)?.length ?? 0), 0);
+      .reduce((n, src) => n + (src.match(new RegExp(
+        String.raw`router\.(get|post|put|patch|delete)\(\s*'[^']*'[^\n]*?,\s*(?:(?:${WRAPPERS})\(\s*)?async\s*[(<]`,
+        'g',
+      ))?.length ?? 0), 0);
     expect(asyncHandlers).toBeGreaterThan(400);
     // And the analysis must still be able to SEE unguarded work, or the
     // assertion below becomes vacuous the moment the risky regex breaks.

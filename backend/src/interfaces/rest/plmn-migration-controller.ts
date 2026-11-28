@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import * as fs from 'fs';
 import { PlmnMigrationUseCase } from '../../application/use-cases/plmn-migration-usecase';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 // Backups live under the SAME directory DnsMigrationUseCase already uses —
 // PlmnMigrationUseCase.createMigrationBackup() delegates to
@@ -23,7 +24,7 @@ export function createPlmnMigrationRouter(plmnMigrationUseCase: PlmnMigrationUse
   };
 
   // GET /api/plmn-migration/status — has a migration ever been applied on this host?
-  router.get('/status', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/status', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     try {
       const exists = fs.existsSync(MIGRATION_BACKUP_ROOT) &&
         fs.readdirSync(MIGRATION_BACKUP_ROOT).some(name => /^\d+$/.test(name));
@@ -31,10 +32,10 @@ export function createPlmnMigrationRouter(plmnMigrationUseCase: PlmnMigrationUse
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   // GET /api/plmn-migration/plan?mcc=999&mnc=070 — dry-run diff, writes nothing
-  router.get('/plan', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/plan', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const target = parsePlmn(req);
     if (!target) return res.status(400).json({ success: false, error: 'mcc and mnc query params are required' });
     try {
@@ -43,10 +44,10 @@ export function createPlmnMigrationRouter(plmnMigrationUseCase: PlmnMigrationUse
     } catch (err) {
       res.status(400).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   // GET /api/plmn-migration/backups — list backup ids for the rollback UI
-  router.get('/backups', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/backups', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     try {
       const exists = fs.existsSync(MIGRATION_BACKUP_ROOT);
       const backups = exists
@@ -59,12 +60,12 @@ export function createPlmnMigrationRouter(plmnMigrationUseCase: PlmnMigrationUse
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   // POST /api/plmn-migration/backup — body: { mcc, mnc } — recomputes the plan
   // server-side, then creates a supplementary backup + persists old/new PLMN
   // state for the later phases (esp. Phase D) to recover.
-  router.post('/backup', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/backup', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const target = parsePlmn(req);
     if (!target) return res.status(400).json({ success: false, error: 'mcc and mnc are required' });
     try {
@@ -74,13 +75,13 @@ export function createPlmnMigrationRouter(plmnMigrationUseCase: PlmnMigrationUse
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   // POST /api/plmn-migration/apply/:phase — phase is 'a' | 'b' | 'c' | 'd' | 'e'
   // Recomputes the plan fresh server-side each time rather than trusting a
   // client-supplied plan, same convention as /api/dns-migration/apply/:phase —
   // this writes live config/DNS/Diameter/application state.
-  router.post('/apply/:phase', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/apply/:phase', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const phase = (req.params.phase || '').toLowerCase() as Phase;
     if (!PHASES.includes(phase)) {
       return res.status(400).json({ success: false, error: "phase must be 'a', 'b', 'c', 'd', or 'e'" });
@@ -98,17 +99,17 @@ export function createPlmnMigrationRouter(plmnMigrationUseCase: PlmnMigrationUse
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   // POST /api/plmn-migration/rollback/:backupId
-  router.post('/rollback/:backupId', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/rollback/:backupId', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const result = await plmnMigrationUseCase.rollbackMigration(req.params.backupId);
       res.json({ success: result.success, result });
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   return router;
 }

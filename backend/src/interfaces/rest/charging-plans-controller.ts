@@ -649,7 +649,7 @@ export function createChargingPlansRouter(
   const col = () => db.collection<ChargingPlanDoc>('nms_charging_plans');
 
 
-  router.get('/', async (_req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const plans = await col().find({}).sort({ createdAt: 1 }).toArray();
       res.json({ success: true, data: plans });
@@ -657,7 +657,7 @@ export function createChargingPlansRouter(
       logger.error({ err }, 'Failed to list charging plans');
       res.status(500).json({ success: false, error: 'Failed to list plans' });
     }
-  });
+  }));
 
   router.post('/', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
@@ -685,7 +685,7 @@ export function createChargingPlansRouter(
     res.json({ success: true, data: doc });
   }));
 
-  router.put('/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     let id: ObjectId;
     try { id = new ObjectId(req.params.id); } catch { return res.status(400).json({ success: false, error: 'Invalid id' }); }
@@ -707,9 +707,9 @@ export function createChargingPlansRouter(
     await col().updateOne({ _id: id }, { $set: update });
     await auditLogger.log({ action: 'charging_plan_update', user, details: `id=${req.params.id}`, success: true });
     res.json({ success: true });
-  });
+  }));
 
-  router.delete('/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     let id: ObjectId;
     try { id = new ObjectId(req.params.id); } catch { return res.status(400).json({ success: false, error: 'Invalid id' }); }
@@ -722,13 +722,13 @@ export function createChargingPlansRouter(
     await col().deleteOne({ _id: id });
     await auditLogger.log({ action: 'charging_plan_delete', user, details: `name=${plan.name}`, success: true });
     res.json({ success: true });
-  });
+  }));
 
   // Bulk-assign — mirrors subscriber-groups' merge-into-array update, plus
   // the OCS-side reassignment work and removing these imsis from whichever
   // other plan they may have been on (a subscriber is on exactly one plan
   // at a time, matching OCS's own service.product being a single reference).
-  router.post('/:id/assign', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/:id/assign', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     let id: ObjectId;
     try { id = new ObjectId(req.params.id); } catch { return res.status(400).json({ success: false, error: 'Invalid id' }); }
@@ -773,10 +773,10 @@ export function createChargingPlansRouter(
     const conflictNote = result.conflicted > 0 ? ` conflicted=${result.conflicted} (${result.conflictedImsis.join(',')})` : '';
     await auditLogger.log({ action: 'charging_plan_assign', user, details: `plan=${plan.name} assigned=${result.assigned} failed=${result.failed}${conflictNote}`, success: true });
     res.json({ success: true, assigned: result.assigned, failed: result.failed, conflicted: result.conflicted, conflictedImsis: result.conflictedImsis });
-  });
+  }));
 
   // One bulk usage call for every subscriber on this plan.
-  router.get('/:id/usage', async (req: Request, res: Response) => {
+  router.get('/:id/usage', asyncRoute(async (req: Request, res: Response) => {
     let id: ObjectId;
     try { id = new ObjectId(req.params.id); } catch { return res.status(400).json({ success: false, error: 'Invalid id' }); }
     const plan = await col().findOne({ _id: id });
@@ -788,7 +788,7 @@ export function createChargingPlansRouter(
       logger.error({ err }, 'Failed to get plan usage');
       res.status(500).json({ success: false, error: 'Failed to get usage' });
     }
-  });
+  }));
 
   return router;
 }

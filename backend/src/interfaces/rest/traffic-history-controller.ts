@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import pino from 'pino';
 import { ISubscriberRepository } from '../../domain/interfaces/subscriber-repository';
+import { asyncRoute } from './middleware/async-route';
 
 type Resolution = '5m' | '15m' | '1h';
 type Generation = '2g' | '4g' | '5g';
@@ -85,7 +86,7 @@ export const createTrafficHistoryRouter = (
   const router = Router();
 
   // ── GET / — time series points for charting, proxied from Prometheus ────────
-  router.get('/', async (req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (req: Request, res: Response) => {
     try {
       const scope = (req.query.scope as string) === 'subscriber' ? 'subscriber' : 'aggregate';
       const resolution = ((req.query.resolution as string) ?? '5m') as Resolution;
@@ -218,7 +219,7 @@ export const createTrafficHistoryRouter = (
       logger.error({ err: msg }, 'Failed to query traffic history from Prometheus');
       res.status(500).json({ error: msg });
     }
-  });
+  }));
 
   // ── GET /period-summary — total data volume per day/week/month, for the
   // per-UE "usage over time" view. Uses PromQL increase() (total counter
@@ -230,7 +231,7 @@ export const createTrafficHistoryRouter = (
   // 30 days anyway (see CLAUDE.md), so a precise calendar month rarely
   // matters in practice. query_range's own step==window-size gives
   // non-overlapping buckets, one point per period.
-  router.get('/period-summary', async (req: Request, res: Response) => {
+  router.get('/period-summary', asyncRoute(async (req: Request, res: Response) => {
     try {
       const imsi = req.query.imsi as string | undefined;
       if (!imsi) {
@@ -276,7 +277,7 @@ export const createTrafficHistoryRouter = (
       logger.error({ err: msg }, 'Failed to query period summary from Prometheus');
       res.status(500).json({ error: msg });
     }
-  });
+  }));
 
   // ── GET /subscribers — IMSIs currently tracked, for the filter dropdown ─────
   // Known, pre-existing limitation (unrelated to this feature, not fixed
@@ -285,7 +286,7 @@ export const createTrafficHistoryRouter = (
   // ones — a decommissioned subscriber can linger in this dropdown for up
   // to 30 days. Left as-is; the new /radios endpoint below deliberately
   // does NOT repeat this by bounding its own query window instead.
-  router.get('/subscribers', async (_req: Request, res: Response) => {
+  router.get('/subscribers', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const fetchImsis = async (metric: string): Promise<string[]> => {
         const url = new URL('/api/v1/label/imsi/values', prometheusUrl);
@@ -310,13 +311,13 @@ export const createTrafficHistoryRouter = (
       logger.error({ err: msg }, 'Failed to list subscribers with traffic history');
       res.status(500).json({ error: msg });
     }
-  });
+  }));
 
   // ── GET /radios — radios currently seen in traffic data, for the filter
   // dropdown. Bounded to the last 24h (unlike /subscribers above) so a
   // decommissioned/renamed radio doesn't linger for the full 30-day
   // retention window.
-  router.get('/radios', async (_req: Request, res: Response) => {
+  router.get('/radios', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const endSec = Math.floor(Date.now() / 1000);
       const startSec = endSec - 24 * 3600;
@@ -333,7 +334,7 @@ export const createTrafficHistoryRouter = (
       logger.error({ err: msg }, 'Failed to list radios with traffic history');
       res.status(500).json({ error: msg });
     }
-  });
+  }));
 
   return router;
 };

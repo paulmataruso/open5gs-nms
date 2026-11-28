@@ -13,6 +13,7 @@ import {
   buildKamailioSourceScript, restoreKamailioFromSnapshot, verifyKamailioBuild,
 } from '../../application/use-cases/kamailio-source-build';
 import { KAMAILIO_PATCH_REV } from '../../application/use-cases/kamailio-ims-modules-build';
+import { asyncRoute } from './middleware/async-route';
 
 // Same overall shape as frr-source-build-controller.ts (this project's own proven pattern
 // for a long-running, detached, host-side source build with a snapshot-based rollback) —
@@ -326,7 +327,7 @@ export function createKamailioSourceBuildRouter(logger: pino.Logger, auditLogger
     tail.on('close', () => res.end());
   });
 
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const targetTag = (req.body?.targetTag && String(req.body.targetTag).trim()) || DEFAULT_KAMAILIO_TAG;
     if (!isValidKamailioTag(targetTag)) {
@@ -400,9 +401,9 @@ export function createKamailioSourceBuildRouter(logger: pino.Logger, auditLogger
       await auditLogger.log({ action: 'kamailio_source_build_start', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/rollback', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/rollback', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
@@ -420,7 +421,7 @@ export function createKamailioSourceBuildRouter(logger: pino.Logger, auditLogger
       await auditLogger.log({ action: 'kamailio_source_build_rollback', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/state/reset', requireAdmin, (req: Request, res: Response) => {
     const state = loadState();

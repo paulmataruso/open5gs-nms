@@ -944,7 +944,7 @@ export function createSmsRouter(
   const router = Router();
 
   // GET /api/sms/status
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const { stdout: whichOut } = await nsenter('which', ['osmo-msc']).catch(() => ({ stdout: '', stderr: '' }));
       const installed = whichOut.trim().length > 0;
@@ -1013,7 +1013,7 @@ export function createSmsRouter(
       logger.error({ err: String(err) }, 'sms status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/sms/install — streaming apt install
   router.post('/install', requireAdmin, (req: Request, res: Response) => {
@@ -1039,7 +1039,7 @@ export function createSmsRouter(
   //   mscBindIp  — IP OsmoMSC binds SGs on; MME connects here     (default: 127.0.0.2)
   //   hlrBindIp  — IP OsmoHLR binds GSUP on; OsmoMSC connects here (default: 127.0.0.1)
   //   mmeLocalIp — MME's local SCTP bind for the SGs link           (default: '' = OS picks)
-  router.post('/configure', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const mscBindIp  = (req.body.mscBindIp  as string) || '127.0.0.2';
@@ -1059,10 +1059,10 @@ export function createSmsRouter(
       logger.error({ err: String(err) }, 'sms configure error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/sms/sync-subscribers
-  router.post('/sync-subscribers', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sync-subscribers', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const result = await syncHlrSubscribers(subscriberRepo, logger);
@@ -1072,13 +1072,13 @@ export function createSmsRouter(
       logger.error({ err: String(err) }, 'sms sync-subscribers error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/sms/send-test — sends a CLI-originated SMS via the osmo-msc VTY,
   // per the osmo-msc reference manual: `subscriber msisdn <to> sms sender msisdn
   // <from> send <text>`. Useful for testing the SMS-over-SGs path without a real
   // handset — the message is injected directly at the MSC, not sent from a UE.
-  router.post('/send-test', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/send-test', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { to, from, text } = req.body as { to?: string; from?: string; text?: string };
 
@@ -1124,10 +1124,10 @@ export function createSmsRouter(
       logger.error({ err: String(err) }, 'sms send-test error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/sms/start
-  router.post('/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       // `enable --now`, not plain `start` — same boot-persistence gap found in
@@ -1144,10 +1144,10 @@ export function createSmsRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/sms/stop
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       // Counterpart to /start's `enable --now`: a plain stop on an enabled unit
@@ -1160,10 +1160,10 @@ export function createSmsRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/sms/disable — save sgsap block, remove from MME, stop Osmocom services
-  router.post('/disable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/disable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       if (fs.existsSync(HOST_MME_YAML)) {
@@ -1183,10 +1183,10 @@ export function createSmsRouter(
       await auditLogger.log({ action: 'sms_disable', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/sms/enable — restore saved sgsap block, start Osmocom services
-  router.post('/enable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/enable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       if (!fs.existsSync(HOST_SGSAP_BAK)) {
@@ -1208,13 +1208,13 @@ export function createSmsRouter(
       await auditLogger.log({ action: 'sms_enable', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/sms/uninstall — completely removes SMS-over-SGs: stops+disables osmo-stp/
   // osmo-hlr/osmo-msc, removes the sgsap block from mme.yaml (restarting MME), deletes
   // Osmocom config files and the HLR database, and purges the osmo-* packages (not
   // sqlite3 — a generic system utility, not SMS-specific, left alone on purpose).
-  router.post('/uninstall', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/uninstall', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
@@ -1308,10 +1308,10 @@ export function createSmsRouter(
       write(`\n❌ Uninstall error: ${String(err)}`);
       res.end();
     }
-  });
+  }));
 
   // POST /api/sms/restart
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       for (const svc of ['osmo-stp', 'osmo-hlr', 'osmo-msc']) {
@@ -1322,7 +1322,7 @@ export function createSmsRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/sms/configs — list of editable config files
   router.get('/configs', requireAdmin, (_req: Request, res: Response) => {
@@ -1351,7 +1351,7 @@ export function createSmsRouter(
   }));
 
   // POST /api/sms/configs/restart
-  router.post('/configs/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configs/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { services } = req.body as { services: string[] };
     const results: string[] = [];
@@ -1365,7 +1365,7 @@ export function createSmsRouter(
     }
     await auditLogger.log({ action: 'sms_config_restart', user, details: services.join(', '), success: true });
     res.json({ success: true, results });
-  });
+  }));
 
   return router;
 }

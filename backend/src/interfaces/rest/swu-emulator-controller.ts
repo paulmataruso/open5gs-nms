@@ -11,6 +11,7 @@ import { requireAdmin } from './middleware/auth-middleware';
 import { nsenter } from '../../infrastructure/network/dummy-interface';
 import { ipToNum, numToIp, cidrRange } from '../../domain/services/ip-utils';
 import { readEpdgListenAddr } from './vowifi-controller';
+import { asyncRoute } from './middleware/async-route';
 
 // ─── Host paths / constants ─────────────────────────────────────────────────
 const SWU_DIR           = '/opt/swu-emulator';
@@ -267,7 +268,7 @@ export function createSwuEmulatorRouter(
 ): Router {
   const router = Router();
 
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     const state = loadSwuState();
     const installed = fs.existsSync(`${HOST_SWU_DIR}/.venv/bin/python3`) && fs.existsSync(`${HOST_SWU_DIR}/swu_emulator.py`);
     let tunnelEstablished = false;
@@ -282,7 +283,7 @@ export function createSwuEmulatorRouter(
       success: true, installed, epdgIp: readVowifiEpdgIp(),
       tunnelEstablished, assignedIp, ...state,
     });
-  });
+  }));
 
   router.get('/log', (_req: Request, res: Response) => {
     res.type('text/plain').send(tailLog(100000));
@@ -307,7 +308,7 @@ export function createSwuEmulatorRouter(
   });
 
   // POST /install — streamed, synchronous (clone + venv + pip install, no compilation, ~1-2 min)
-  router.post('/install', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/install', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
@@ -345,10 +346,10 @@ export function createSwuEmulatorRouter(
       await auditLogger.log({ action: 'swu_emulator_install', user, details: String(err), success: false });
       res.end();
     }
-  });
+  }));
 
   // POST /run — starts (or restarts) a single test tunnel against the configured VoWiFi ePDG
-  router.post('/run', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/run', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { imsi, k, opc, staticIp } = req.body as { imsi?: string; k?: string; opc?: string; staticIp?: string };
@@ -363,9 +364,9 @@ export function createSwuEmulatorRouter(
       await auditLogger.log({ action: 'swu_emulator_run', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await stopSwuTestTunnel(subscriberRepo, logger);
@@ -375,7 +376,7 @@ export function createSwuEmulatorRouter(
       await auditLogger.log({ action: 'swu_emulator_stop', user, details: String(err), success: false });
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

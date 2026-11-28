@@ -3,6 +3,7 @@ import pino from 'pino';
 import { ApnProfileUseCase, ApnProfileInput } from '../../application/use-cases/apn-profile-usecase';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 // Unlike rf-planning-projects-controller.ts (pure NMS-only data, no requireAdmin/audit
 // log), saving/deleting an APN profile writes to live smf.yaml/upf.yaml (create/update)
@@ -13,7 +14,7 @@ import { requireAdmin } from './middleware/auth-middleware';
 export function createApnProfileRouter(useCase: ApnProfileUseCase, logger: pino.Logger, auditLogger: IAuditLogger): Router {
   const router = Router();
 
-  router.get('/', async (_req: Request, res: Response) => {
+  router.get('/', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const profiles = await useCase.list();
       res.json({ success: true, profiles });
@@ -21,9 +22,9 @@ export function createApnProfileRouter(useCase: ApnProfileUseCase, logger: pino.
       logger.error({ err: String(err) }, 'apn-profiles: list failed');
       res.status(500).json({ success: false, error: 'Failed to list APN profiles' });
     }
-  });
+  }));
 
-  router.post('/', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const input = req.body as ApnProfileInput;
@@ -35,7 +36,7 @@ export function createApnProfileRouter(useCase: ApnProfileUseCase, logger: pino.
       await auditLogger.log({ action: 'apn_profile_create', user, details: message, success: false });
       res.status(400).json({ success: false, error: message });
     }
-  });
+  }));
 
   // ── IPv6 pool (#30 follow-up) ────────────────────────────────────────────
   // Registered BEFORE the /:id routes below — Express matches in
@@ -47,7 +48,7 @@ export function createApnProfileRouter(useCase: ApnProfileUseCase, logger: pino.
   // requireAdmin + an audit entry since it changes what future profiles
   // auto-allocate into.
 
-  router.get('/ipv6-settings', async (_req: Request, res: Response) => {
+  router.get('/ipv6-settings', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const parentPrefix = await useCase.getIPv6ParentPrefix();
       res.json({ success: true, parentPrefix });
@@ -55,9 +56,9 @@ export function createApnProfileRouter(useCase: ApnProfileUseCase, logger: pino.
       logger.error({ err: String(err) }, 'apn-profiles: get ipv6 settings failed');
       res.status(500).json({ success: false, error: 'Failed to load IPv6 pool settings' });
     }
-  });
+  }));
 
-  router.put('/ipv6-settings', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/ipv6-settings', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { parentPrefix } = req.body as { parentPrefix?: string | null };
@@ -69,13 +70,13 @@ export function createApnProfileRouter(useCase: ApnProfileUseCase, logger: pino.
       await auditLogger.log({ action: 'apn_profile_ipv6_settings_update', user, details: message, success: false });
       res.status(400).json({ success: false, error: message });
     }
-  });
+  }));
 
   // Preview-only — does NOT reserve/persist anything (see
   // allocateNextIPv6Subnet()'s own comment for why: it's derived live from
   // existing profiles every call, so there's nothing to "release" if the
   // operator previews but doesn't actually save a profile).
-  router.get('/ipv6-preview', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/ipv6-preview', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     try {
       const next = await useCase.allocateNextIPv6Subnet();
       res.json({ success: true, next });
@@ -83,9 +84,9 @@ export function createApnProfileRouter(useCase: ApnProfileUseCase, logger: pino.
       const message = err instanceof Error ? err.message : String(err);
       res.status(400).json({ success: false, error: message });
     }
-  });
+  }));
 
-  router.put('/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const input = req.body as ApnProfileInput;
@@ -97,9 +98,9 @@ export function createApnProfileRouter(useCase: ApnProfileUseCase, logger: pino.
       await auditLogger.log({ action: 'apn_profile_update', user, details: message, success: false });
       res.status(400).json({ success: false, error: message });
     }
-  });
+  }));
 
-  router.delete('/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await useCase.delete(req.params.id);
@@ -110,12 +111,12 @@ export function createApnProfileRouter(useCase: ApnProfileUseCase, logger: pino.
       await auditLogger.log({ action: 'apn_profile_delete', user, details: message, success: false });
       res.status(500).json({ success: false, error: message });
     }
-  });
+  }));
 
   // Promotes a derived (config-only) DNN into a real, persisted profile —
   // see ApnProfileUseCase.createFromDerived()'s comment for why this is
   // Mongo-only (no smf.yaml/upf.yaml write needed).
-  router.post('/:dnn/promote', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/:dnn/promote', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const profile = await useCase.createFromDerived(req.params.dnn);
@@ -126,7 +127,7 @@ export function createApnProfileRouter(useCase: ApnProfileUseCase, logger: pino.
       await auditLogger.log({ action: 'apn_profile_promote', user, details: message, success: false });
       res.status(400).json({ success: false, error: message });
     }
-  });
+  }));
 
   return router;
 }

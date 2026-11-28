@@ -5293,7 +5293,7 @@ export function createImsRouter(
   });
 
   // GET /api/ims/status
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const [whichRes, pcscfRes, icscfRes, scscfRes, smscRes, rtpRes, dnsRes, mariaRes,
              pyhssDiamRes, pyhssHssRes, pyhssApiRes, redisRes] =
@@ -5492,11 +5492,11 @@ export function createImsRouter(
       logger.error({ err: String(err) }, 'ims status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ims/sms-delivery-mode — body: { mode: 'sgs' | 'ims' | 'vectorcore' }.
   // Toggle shown on the SMS/MMS page (SMS tab) — see setSmsDeliveryMode() above.
-  router.post('/sms-delivery-mode', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sms-delivery-mode', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { mode } = req.body as { mode?: string };
     if (mode !== 'sgs' && mode !== 'ims' && mode !== 'vectorcore') {
@@ -5511,13 +5511,13 @@ export function createImsRouter(
       logger.error({ err: String(err) }, 'ims sms-delivery-mode error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ims/voice-charging — body: { enabled: boolean }.
   // Toggle for voice/airtime charging (Diameter Ro) — see
   // setVoiceChargingEnabled() above. Enabling requires SigScale OCS to
   // already be configured; disabling always succeeds.
-  router.post('/voice-charging', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/voice-charging', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { enabled } = req.body as { enabled?: boolean };
     if (typeof enabled !== 'boolean') {
@@ -5532,12 +5532,12 @@ export function createImsRouter(
       logger.error({ err: String(err) }, 'ims voice-charging error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ims/sms-worker-interval — body: { seconds: number (1-300) }.
   // Controls how often kamailio-smsc's store-and-forward queue is polled —
   // see setSmsWorkerInterval() above.
-  router.post('/sms-worker-interval', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sms-worker-interval', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { seconds } = req.body as { seconds?: number };
     if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 1 || seconds > 300) {
@@ -5552,14 +5552,14 @@ export function createImsRouter(
       logger.error({ err: String(err) }, 'ims sms-worker-interval error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ims/natping-interval — body: { seconds: number (5-300) }.
   // How often P-CSCF pings each registered contact (route[NATPING]). The
   // interval is an rtimer modparam, so applying it restarts kamailio-pcscf,
   // which drops every registered UE's IPsec SA — stated in the UI, and the
   // reason this is a considered setting rather than a live control.
-  router.post('/natping-interval', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/natping-interval', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { seconds } = req.body as { seconds?: number };
     if (typeof seconds !== 'number' || !Number.isInteger(seconds)
@@ -5578,7 +5578,7 @@ export function createImsRouter(
       logger.error({ err: String(err) }, 'ims natping-interval error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/ims/live — real-time IPsec SA / registration / active-call
   // view for the IMS page's "Live Status" tab. Every field here is read
@@ -5592,7 +5592,7 @@ export function createImsRouter(
   // (e.g. S-CSCF not running) shouldn't blank out the other two, so each
   // is caught and defaulted separately rather than failing the whole
   // request.
-  router.get('/live', async (_req: Request, res: Response) => {
+  router.get('/live', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const [ipsecRes, snapshotRes, dlgRes] = await Promise.allSettled([
         nsenter('ip', ['-s', 'xfrm', 'state']),
@@ -5666,7 +5666,7 @@ export function createImsRouter(
       logger.error({ err: String(err) }, 'ims live status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ims/live/deregister — manual, operator-triggered force-deregister for
   // one row on the Live Status table. Same underlying regscscf.dereg_impu RPC
@@ -5777,7 +5777,7 @@ export function createImsRouter(
   }));
 
   // POST /api/ims/configure
-  router.post('/configure', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       // NMS fix (2026-08-05): dnsIp used to default to pcscfIp — a
@@ -5836,10 +5836,10 @@ export function createImsRouter(
       logger.error({ err: String(err) }, 'ims configure error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ims/sync-subscribers — Open5GS MongoDB → PyHSS REST API
-  router.post('/sync-subscribers', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/sync-subscribers', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const result = await syncImsSubscribers(subscriberRepo, logger);
@@ -5852,10 +5852,10 @@ export function createImsRouter(
       logger.error({ err: String(err) }, 'ims sync-subscribers error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/ims/dns-records
-  router.get('/dns-records', async (_req: Request, res: Response) => {
+  router.get('/dns-records', asyncRoute(async (_req: Request, res: Response) => {
     try {
       if (!fs.existsSync(HOST_IMS_STATE)) return res.json({ success: true, records: [] });
       const stateData = JSON.parse(fs.readFileSync(HOST_IMS_STATE, 'utf-8')) as ImsState;
@@ -5884,10 +5884,10 @@ export function createImsRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ims/validate
-  router.post('/validate', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/validate', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     type Check = { name: string; pass: boolean; detail: string; remediation?: string };
     const checks: Check[] = [];
@@ -5992,10 +5992,10 @@ export function createImsRouter(
       logger.error({ err: String(err) }, 'ims validate error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ims/enable
-  router.post('/enable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/enable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const svcs = ['bind9', 'mariadb', 'redis-server', 'pyhss-diameter', 'pyhss-hss', 'pyhss-api', 'pyhss-metrics', 'rtpengine-daemon', 'kamailio-icscf', 'kamailio-scscf', 'kamailio-pcscf', 'kamailio-smsc'];
@@ -6015,10 +6015,10 @@ export function createImsRouter(
       await auditLogger.log({ action: 'ims_enable', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ims/disable
-  router.post('/disable', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/disable', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       if (fs.existsSync(HOST_SMF_YAML)) {
@@ -6040,7 +6040,7 @@ export function createImsRouter(
       await auditLogger.log({ action: 'ims_disable', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ims/remove — full teardown, as if IMS was never installed
   router.post('/remove', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
@@ -6229,7 +6229,7 @@ export function createImsRouter(
   }));
 
   // POST /api/ims/restart
-  router.post('/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const restartSvcs = ['bind9', 'mariadb', 'redis-server', 'pyhss-diameter', 'pyhss-hss', 'pyhss-api', 'pyhss-metrics',
@@ -6246,7 +6246,7 @@ export function createImsRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/ims/configs
   router.get('/configs', requireAdmin, (_req: Request, res: Response) => {
@@ -6275,7 +6275,7 @@ export function createImsRouter(
   });
 
   // PUT /api/ims/configs/content
-  router.put('/configs/content', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/configs/content', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { path: filePath, content } = req.body as { path: string; content: string };
     if (!filePath || !isAllowedConfigPath(filePath)) {
@@ -6294,10 +6294,10 @@ export function createImsRouter(
       await auditLogger.log({ action: 'ims_configure', user, details: `config-edit failed: ${filePath}: ${String(err)}`, success: false });
       res.status(500).json({ error: String(err) });
     }
-  });
+  }));
 
   // POST /api/ims/configs/restart
-  router.post('/configs/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/configs/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const { services } = req.body as { services: string[] };
     if (!Array.isArray(services) || services.length === 0) {
       return res.status(400).json({ error: 'services must be a non-empty array' });
@@ -6329,7 +6329,7 @@ export function createImsRouter(
     } catch (err) {
       res.status(500).json({ error: String(err), results });
     }
-  });
+  }));
 
   return router;
 }

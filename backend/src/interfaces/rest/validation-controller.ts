@@ -25,6 +25,7 @@ import { createDummyInterface, deleteDummyInterface, nsenter, dummyNetdevPath, d
 import { ipToNum, numToIp, cidrRange } from '../../domain/services/ip-utils';
 import { killStrayQciHwTestProcesses } from '../../application/use-cases/ran/qci-hw-test-runner';
 import { resetQciHwTestRunningFlag } from './qci-hw-test-controller';
+import { asyncRoute } from './middleware/async-route';
 
 const moduleLogger = pino({ name: 'validation-controller' });
 
@@ -1745,7 +1746,7 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
   // not, since 10.45.0.0/24 is MASQUERADEd on any other egress and nothing
   // outside this host has a route to it. This proves the session is alive
   // end-to-end without needing any change to routing/NAT.
-  router.post('/ping/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/ping/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const session = sessions.get(req.params.id);
     if (!session) return void res.status(404).json({ ok: false, error: 'Session not found' });
 
@@ -1776,9 +1777,9 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
       const out = (err as { stdout?: string } | null)?.stdout;
       res.json({ ok: true, reachable: false, lossPct: 100, raw: String(out ?? err) });
     }
-  });
+  }));
 
-  router.post('/stop/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const session = sessions.get(req.params.id);
     if (!session) return void res.status(404).json({ ok: false, error: 'Session not found' });
 
@@ -1790,10 +1791,10 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
       logger.error({ err }, 'Stop session failed');
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/validation/stop-all — stop all sessions
-  router.post('/stop-all', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/stop-all', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       for (const session of sessions.values()) {
         await stopSession(session, subscriberRepo, logger);
@@ -1803,7 +1804,7 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
     } catch (err) {
       res.status(500).json({ ok: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/validation/status/:id — snapshot status (polled by frontend every second)
   router.get('/status/:id', (req: Request, res: Response) => {
@@ -1840,7 +1841,7 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
 
   // POST /api/validation/force-cleanup — nuke all VAL-TEST-* subscribers and ue-val-* containers
   // Works even after a backend restart (no session state required).
-  router.post('/force-cleanup', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/force-cleanup', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const results: string[] = [];
     try {
       // Kill all ue-val-* containers
@@ -1906,7 +1907,7 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
       logger.error({ err }, 'Force cleanup failed');
       res.status(500).json({ ok: false, error: String(err), results });
     }
-  });
+  }));
 
   reconcileOrphanedSessions(subscriberRepo, logger).catch(err =>
     logger.error({ err: String(err) }, 'Validation session reconciliation failed'));

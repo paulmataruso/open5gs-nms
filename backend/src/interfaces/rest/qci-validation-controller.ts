@@ -24,6 +24,7 @@ import {
   ensureLinphoneInstalled, startLinphoneSession, LinphoneSession, linphonerc,
   randomTestImsi,
 } from './volte-validation-controller';
+import { asyncRoute } from './middleware/async-route';
 
 const execFileAsync = promisify(execFile);
 const moduleLogger = pino({ name: 'qci-validation-controller' });
@@ -632,7 +633,7 @@ export function createQciValidationRouter(
 
   // POST /api/validation/qci/run — streamed: one line per step as it completes, same
   // ndjson-over-chunked-transfer pattern as /api/validation/volte/run.
-  router.post('/run', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/run', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     if (testRunning) {
       return res.status(409).json({ success: false, error: 'A QCI/dedicated-bearer validation test is already running.' });
@@ -662,7 +663,7 @@ export function createQciValidationRouter(
       testRunning = false;
       res.end();
     }
-  });
+  }));
 
   return router;
 }

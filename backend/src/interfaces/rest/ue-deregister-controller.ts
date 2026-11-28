@@ -3,6 +3,7 @@ import pino from 'pino';
 import { UeDeregisterUseCase } from '../../application/use-cases/ran/ue-deregister';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 const IMSI_RE = /^\d{6,15}$/;
 
@@ -24,7 +25,7 @@ export const createUeDeregisterRouter = (
 ): Router => {
   const router = Router();
 
-  router.post('/:imsi/deregister', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/:imsi/deregister', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const imsi = decodeURIComponent(req.params.imsi);
     const user = req.user?.username ?? 'unknown';
     if (!IMSI_RE.test(imsi)) {
@@ -56,7 +57,7 @@ export const createUeDeregisterRouter = (
       });
       res.status(500).json({ error: 'Failed to deregister UE' });
     }
-  });
+  }));
 
   return router;
 };

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { AutoConfigUseCase, AutoConfigInput } from '../../application/use-cases/auto-config';
 import { requireAdmin } from './middleware/auth-middleware';
+import { asyncRoute } from './middleware/async-route';
 
 // Each card's fields are only required if that card's own apply toggle is on
 // (all toggles default to true, matching today's "apply everything" behavior
@@ -39,7 +40,7 @@ export function createAutoConfigRouter(autoConfigUseCase: AutoConfigUseCase): Ro
   const router = Router();
 
   // POST /api/auto-config/preview - Preview auto-configuration changes (YAML diff)
-  router.post('/preview', requireAdmin, async (req, res) => {
+  router.post('/preview', requireAdmin, asyncRoute(async (req, res) => {
     try {
       const input: AutoConfigInput = req.body;
       const validationError = validateInput(input);
@@ -56,10 +57,10 @@ export function createAutoConfigRouter(autoConfigUseCase: AutoConfigUseCase): Ro
         diffs: {},
       });
     }
-  });
+  }));
 
   // POST /api/auto-config/apply - Apply auto-configuration
-  router.post('/apply', requireAdmin, async (req, res) => {
+  router.post('/apply', requireAdmin, asyncRoute(async (req, res) => {
     try {
       const input: AutoConfigInput = req.body;
       const validationError = validateInput(input);
@@ -82,7 +83,7 @@ export function createAutoConfigRouter(autoConfigUseCase: AutoConfigUseCase): Ro
         errors: [err instanceof Error ? err.message : 'Unknown error'],
       });
     }
-  });
+  }));
 
   return router;
 }

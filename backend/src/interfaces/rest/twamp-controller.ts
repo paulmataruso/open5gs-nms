@@ -363,7 +363,7 @@ export function createTwampRouter(
   ensureReflectorHistoryIndexes(db, bootRetentionDays)
     .catch(err => logger.error({ err: String(err) }, 'failed to ensure twamp reflector history indexes'));
 
-  router.get('/status', async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const installed = isTwampInstalled();
       const state = readTwampState();
@@ -384,7 +384,7 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'twamp status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // POST /api/twamp/install — streamed: Go toolchain + our own go.mod
   // pulling in github.com/ncode/twamp, vendored + patched for bind-IP
@@ -403,7 +403,7 @@ export function createTwampRouter(
     res.end();
   }));
 
-  router.post('/uninstall', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/uninstall', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       if (isTwampServerInstalled() || fs.existsSync(`${HOST_ROOT}${TWAMP_SERVER_UNIT_PATH}`)) {
@@ -419,11 +419,11 @@ export function createTwampRouter(
       await auditLogger.log({ action: 'twamp_uninstall', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── Targets (client side) ───────────────────────────────────────────────
 
-  router.get('/targets', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/targets', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     try {
       const targets = await col().find({}).sort({ createdAt: 1 }).toArray();
       const latest = await twampMonitor.getLatestResults();
@@ -434,9 +434,9 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'Failed to list twamp targets');
       res.status(500).json({ success: false, error: 'Failed to list targets' });
     }
-  });
+  }));
 
-  router.post('/targets', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/targets', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { name, host, port, protocol, mode, sharedSecret, keyId, packetCount, pollIntervalSeconds, enabled, bindIp } = req.body;
     if (!name || typeof name !== 'string' || !host || typeof host !== 'string') {
@@ -467,9 +467,9 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'Failed to create twamp target');
       res.status(500).json({ success: false, error: 'Failed to create target' });
     }
-  });
+  }));
 
-  router.put('/targets/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/targets/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     let id: ObjectId;
     try { id = new ObjectId(req.params.id); } catch { return res.status(400).json({ success: false, error: 'Invalid id' }); }
@@ -510,9 +510,9 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'Failed to update twamp target');
       res.status(500).json({ success: false, error: 'Failed to update target' });
     }
-  });
+  }));
 
-  router.delete('/targets/:id', requireAdmin, async (req: Request, res: Response) => {
+  router.delete('/targets/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     let id: ObjectId;
     try { id = new ObjectId(req.params.id); } catch { return res.status(400).json({ success: false, error: 'Invalid id' }); }
@@ -534,12 +534,12 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'Failed to delete twamp target');
       res.status(500).json({ success: false, error: 'Failed to delete target' });
     }
-  });
+  }));
 
   // POST /api/twamp/targets/:id/test — on-demand, synchronous (a 10-packet
   // test is ~10-12s, well inside a normal request timeout — no need for the
   // streamed/chunked pattern every install endpoint uses).
-  router.post('/targets/:id/test', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/targets/:id/test', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     if (!isTwampInstalled()) {
       return res.status(400).json({ success: false, error: 'twamp-client is not installed yet — install it above first.' });
@@ -562,7 +562,7 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'twamp on-demand test error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── History (long-term, all targets) ────────────────────────────────────
 
@@ -571,7 +571,7 @@ export function createTwampRouter(
     res.json({ success: true, retentionDays });
   });
 
-  router.put('/history/settings', requireAdmin, async (req: Request, res: Response) => {
+  router.put('/history/settings', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     const { retentionDays } = req.body as { retentionDays?: number };
     if (!Number.isFinite(retentionDays) || retentionDays! < MIN_RETENTION_DAYS || retentionDays! > MAX_RETENTION_DAYS) {
@@ -588,9 +588,9 @@ export function createTwampRouter(
       await auditLogger.log({ action: 'twamp_history_settings_update', user, details: String(err), success: false });
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.get('/history/summary', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/history/summary', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const toMs = req.query.toMs ? Number(req.query.toMs) : Date.now();
       const fromMs = req.query.fromMs ? Number(req.query.fromMs) : toMs - 24 * 60 * 60 * 1000;
@@ -600,9 +600,9 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'Failed to query twamp history summary');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.get('/history/series', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/history/series', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const targetId = req.query.targetId as string | undefined;
       if (!targetId) return res.status(400).json({ success: false, error: 'targetId is required' });
@@ -615,14 +615,14 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'Failed to query twamp history series');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── Server (reflector) ──────────────────────────────────────────────────
   // Gated on "installed" (isTwampServerInstalled), never on "configured" —
   // see CLAUDE.md's UI convention note on this exact gotcha (a real bug
   // elsewhere in this project came from getting this backwards).
 
-  router.get('/server/status', async (_req: Request, res: Response) => {
+  router.get('/server/status', asyncRoute(async (_req: Request, res: Response) => {
     try {
       const installed = isTwampServerInstalled();
       const serviceActiveRes = await hostExecutor.executeCommand('systemctl', ['is-active', TWAMP_SERVER_UNIT]).catch(() => null);
@@ -658,7 +658,7 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'twamp server status error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   router.post('/server/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
@@ -672,7 +672,7 @@ export function createTwampRouter(
     res.json({ success: true });
   }));
 
-  router.post('/server/start', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/server/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await systemctlOrThrow(hostExecutor, ['start', TWAMP_SERVER_UNIT]);
@@ -681,9 +681,9 @@ export function createTwampRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/server/stop', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/server/stop', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await systemctlOrThrow(hostExecutor, ['stop', TWAMP_SERVER_UNIT]);
@@ -692,9 +692,9 @@ export function createTwampRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
-  router.post('/server/restart', requireAdmin, async (req: Request, res: Response) => {
+  router.post('/server/restart', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
       await systemctlOrThrow(hostExecutor, ['restart', TWAMP_SERVER_UNIT]);
@@ -703,14 +703,14 @@ export function createTwampRouter(
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/twamp/server/connections — merges real TCP peers (full
   // protocol, via `ss`) with recently-seen UDP senders (TWAMP-Light, via
   // twamp-server.go's own in-process tracking) — see getFullConnections()/
   // getLightPeers()'s own comments for why these need two entirely
   // different data sources.
-  router.get('/server/connections', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/server/connections', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     try {
       const state = readTwampState();
       const port = state?.server?.listenPort;
@@ -724,7 +724,7 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'twamp server connections error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // GET /api/twamp/server/metrics — proxies the reflector's own internal,
   // loopback-only Prometheus endpoint (twamp-server.go's -metrics-addr) —
@@ -733,7 +733,7 @@ export function createTwampRouter(
   // ourselves. Not merged into this backend's own /metrics — deliberately
   // kept separate since these are the reflector's OWN process metrics, for
   // the Info & Stats page's human-readable table, not a Grafana time series.
-  router.get('/server/metrics', requireAdmin, async (_req: Request, res: Response) => {
+  router.get('/server/metrics', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
     try {
       const { available, data } = await getReflectorMetrics(hostExecutor);
       res.json({ success: true, available, data });
@@ -741,7 +741,7 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'twamp server metrics error');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // ── Reflector history ───────────────────────────────────────────────────
   // The reverse direction's own history: which devices tested against this
@@ -750,7 +750,7 @@ export function createTwampRouter(
   // is no event here for the app to hang a sample off. Same time-range
   // contract and the same shared retention as /history/* above.
 
-  router.get('/server/history/summary', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/server/history/summary', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const toMs = req.query.toMs ? Number(req.query.toMs) : Date.now();
       const fromMs = req.query.fromMs ? Number(req.query.fromMs) : toMs - 24 * 60 * 60 * 1000;
@@ -760,13 +760,13 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'Failed to query twamp reflector history summary');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   // peerIp is optional: without it this is the aggregate (connected
   // clients / total reflected throughput) series, with it the drill-down
   // for one device. Two shapes, one route, because the caller asks the same
   // question of the same store over the same range.
-  router.get('/server/history/series', requireAdmin, async (req: Request, res: Response) => {
+  router.get('/server/history/series', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       const peerIp = typeof req.query.peerIp === 'string' && req.query.peerIp.trim() ? req.query.peerIp.trim() : null;
       const toMs = req.query.toMs ? Number(req.query.toMs) : Date.now();
@@ -780,7 +780,7 @@ export function createTwampRouter(
       logger.error({ err: String(err) }, 'Failed to query twamp reflector history series');
       res.status(500).json({ success: false, error: String(err) });
     }
-  });
+  }));
 
   return router;
 }

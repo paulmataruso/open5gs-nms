@@ -26,6 +26,7 @@ import { resolveBuildingHeightM } from '../../domain/rf/building-index';
 import PDFDocument from 'pdfkit';
 import { writeSimulationReport, isPng, type ReportInput } from './rf-simulation-report';
 import type { RayTraceModelOptions } from '../../domain/rf/ray-trace';
+import { asyncRoute } from './middleware/async-route';
 
 // REST surface for the simulate-driven RF planning workflow.
 //
@@ -516,7 +517,7 @@ export function createRfSimulationRouter(logger: pino.Logger): Router {
   });
 
   /** POST /buildings/import — real OSM footprints for a bounding box. */
-  router.post('/buildings/import', async (req: Request, res: Response) => {
+  router.post('/buildings/import', asyncRoute(async (req: Request, res: Response) => {
     try {
       const body = (req.body ?? {}) as Record<string, number>;
       const bounds: [number, number, number, number] = [
@@ -570,7 +571,7 @@ export function createRfSimulationRouter(logger: pino.Logger): Router {
       logger.error({ err: String(err) }, 'rf-planning: building import failed');
       res.status(502).json({ ok: false, error: { reason: String(err), missingInputs: [] } });
     }
-  });
+  }));
 
   /** POST /building-entry — O2I entry loss at the facade. */
   router.post('/building-entry', (req: Request, res: Response) => {
