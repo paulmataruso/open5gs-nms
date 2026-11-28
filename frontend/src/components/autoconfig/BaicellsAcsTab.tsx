@@ -4,26 +4,19 @@ import {
   AlertCircle, Clock, ExternalLink, RotateCw, Wifi, WifiOff,
   Satellite, Users, Signal, Copy, Check, Network, Plus, Trash2, Save, AlertTriangle,
 } from 'lucide-react';
-import { genieacsApi, radioTagsApi, BaicellsRadio, ProvisionInput, NbiTask, NeighborFreqEntry, NeighborCellEntry, MmePoolEntry, MmePoolConfig } from '../../api';
+import { genieacsApi, radioTagsApi, BaicellsRadio, NbiTask, NeighborFreqEntry, NeighborCellEntry, MmePoolEntry, MmePoolConfig } from '../../api';
 import { sasApi, type SasGrant } from '../../api/sas';
 import { useTopologyStore } from '../../stores';
 import { ProvisionConfirmModal } from './ProvisionConfirmModal';
 import { useCopyToClipboard } from '../../hooks/useCopyToClipboard';
 import toast from 'react-hot-toast';
 import { clsx } from 'clsx';
+import {
+  crossCheckGrant, validateMmePoolTable, nextFreeMmePoolIndex, radioToForm, formToInput, formatLastInform,
+} from './baicells-acs-helpers';
+import type { RadioForm } from './baicells-acs-helpers';
 
 const POLL_INTERVAL_MS = 30_000;
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-function formatLastInform(ts: string | null): string {
-  if (!ts) return 'Never';
-  const d    = new Date(ts);
-  const diff = Math.floor((Date.now() - d.getTime()) / 1000);
-  if (diff < 60)    return `${diff}s ago`;
-  if (diff < 3600)  return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  return d.toLocaleDateString();
-}
 
 // ─── Copy button ──────────────────────────────────────────────────────────────
 function CopyBtn({ text }: { text: string }) {
@@ -43,73 +36,6 @@ function CopyBtn({ text }: { text: string }) {
   );
 }
 
-// ─── SAS grant cross-check ───────────────────────────────────────────────────
-// GenieACS's cached sasEnableMode is only as reliable as the radio's own
-// self-report — Baicells firmware has been observed to keep operating on a
-// previously-granted channel even after enableMode is toggled off (no
-// relinquish/reboot forces re-sync). Cross-checking against our own SAS
-// server's grant records catches that kind of drift independently of what
-// the radio itself claims.
-interface GrantCrossCheck {
-  status: 'ok' | 'mismatch';
-  message: string;
-}
-
-// Grants come from SASBench, which denormalises the owning CBSD's serial and
-// FCC ID onto each grant — so the radio is matched on the grant itself and
-// there is no CBSD lookup to do first. `low`/`high` are Hz and
-// `grantExpireTime` is epoch milliseconds (SASBench stores every timestamp
-// that way), unlike the ISO string the NMS's own former SAS returned.
-function crossCheckGrant(radio: BaicellsRadio, grants: SasGrant[]): GrantCrossCheck {
-  const activeGrants = grants.filter(
-    g => g.serial === radio.serial
-      && (!radio.sasFccId || g.fccId === radio.sasFccId)
-      && (g.state === 'GRANTED' || g.state === 'AUTHORIZED'),
-  );
-  // No record at all for this radio: the cross-check has nothing to say.
-  // Distinct from "registered with no live grant", which IS reportable below.
-  if (!grants.some(g => g.serial === radio.serial)) return { status: 'ok', message: '' };
-
-  const isSasMode = radio.sasEnableMode === '2';
-
-  if (isSasMode && activeGrants.length === 0) {
-    return {
-      status: 'mismatch',
-      message: 'Radio reports SAS mode 2, but no active grant is on file for this CBSD in the SAS server.',
-    };
-  }
-
-  if (!isSasMode && activeGrants.length > 0) {
-    const g       = activeGrants[0];
-    const lowMhz  = g.low / 1e6;
-    const highMhz = g.high / 1e6;
-    const expiry  = new Date(g.grantExpireTime).toLocaleString();
-    return {
-      status: 'mismatch',
-      message: `Radio reports SAS enableMode ${radio.sasEnableMode} (not mode 2), but the SAS server has an active grant on ${lowMhz}–${highMhz} MHz (expires ${expiry}). The radio is likely still operating on that grant — the enableMode flag is stale. Push Config with SAS mode 2 to resync it.`,
-    };
-  }
-
-  if (isSasMode && activeGrants.length > 0) {
-    const g          = activeGrants[0];
-    const lowMhz     = g.low / 1e6;
-    const highMhz    = g.high / 1e6;
-    const grantCenter = (lowMhz + highMhz) / 2;
-    const liveEarfcn  = parseFloat(radio.earfcn || '0');
-    if (liveEarfcn > 0) {
-      const liveFreq = 3550 + 0.1 * (liveEarfcn - 55240);
-      if (Math.abs(liveFreq - grantCenter) > 0.5) {
-        return {
-          status: 'mismatch',
-          message: `Live EARFCN ${radio.earfcn} (${liveFreq.toFixed(1)} MHz) doesn't match the active grant's channel (${lowMhz}–${highMhz} MHz, center ${grantCenter.toFixed(1)} MHz).`,
-        };
-      }
-    }
-  }
-
-  return { status: 'ok', message: '' };
-}
-
 function RfDot({ status }: { status: BaicellsRadio['rfStatus'] }) {
   return (
     <span
@@ -122,86 +48,6 @@ function RfDot({ status }: { status: BaicellsRadio['rfStatus'] }) {
       )}
     />
   );
-}
-
-// ─── Editable form state ──────────────────────────────────────────────────────
-interface RadioForm {
-  mcc: string; mnc: string; tac: string; mmeIp: string;
-  bandwidthMhz: string; earfcn: string; cellId: string; pci: string; band: string;
-  txPower: string;
-  // SAS fields
-  sasEnableMode: string;        // '0'=off '1'=OMC DP '2'=direct SAS
-  sasServerUrl: string;
-  sasUserId: string;
-  sasFccId: string;
-  sasCallSign: string;
-  sasGroupType: string;
-  sasGroupId: string;
-  sasLegacyMode: boolean;
-  sasRegistrationType: string;
-  sasReqLowFrequency: string;   // MHz 3550-3700
-  sasReqHighFrequency: string;  // MHz 3550-3700
-  sasPreferredFrequency: string; // MHz
-  sasPreferredBandwidth: string; // n25/n50/n75/n100
-  sasPreferredPower: string;     // 17-43 dBm
-  sasFrequencySelectionLogic: string;
-  sasMaxEIRP: string;            // 0-37 dBm/MHz
-  sasEirpCapability: string;     // dBm/10MHz
-}
-
-function radioToForm(r: BaicellsRadio): RadioForm {
-  return {
-    mcc: r.mcc, mnc: r.mnc, tac: r.tac, mmeIp: r.mmeIp,
-    bandwidthMhz: r.bandwidthMhz, earfcn: r.earfcn, cellId: r.cellId, pci: r.pci, band: r.band,
-    txPower: r.txPower,
-    sasEnableMode:              r.sasEnableMode || '2',
-    sasServerUrl:               r.sasServerUrl  || `http://${window.location.hostname}:8888/sas/v1.2/`,
-    sasUserId:                  r.sasUserId     || '256000',
-    sasFccId:                   r.sasFccId      || '2AG32PBS3101S',
-    sasCallSign:                r.sasCallSign   || '',
-    sasGroupType:               r.sasGroupType  || 'INTERFERENCE_COORDINATION',
-    sasGroupId:                 r.sasGroupId    || 'baicells',
-    sasLegacyMode:              r.sasLegacyMode === 'true' || r.sasLegacyMode === '1',
-    sasRegistrationType:        r.sasRegistrationType        || 'Single-step',
-    // Normalize reqLow/HighFrequency — radio may have old bad Hz values (3550000000)
-    // Data model says MHz range 3550-3700, so if value > 10000 it's been set incorrectly in Hz
-    sasReqLowFrequency:  (() => { const v = parseFloat(r.sasReqLowFrequency || '3560'); return String(v > 10000 ? Math.round(v / 1e6) : v); })(),
-    sasReqHighFrequency: (() => { const v = parseFloat(r.sasReqHighFrequency || '3580'); return String(v > 10000 ? Math.round(v / 1e6) : v); })(),
-    // PreferredFrequency format is 'pvalue:svalue' e.g. '3590:3590' (primary:secondary cell)
-    sasPreferredFrequency: r.sasPreferredFrequency || '3570:3570',
-    sasPreferredBandwidth:      r.sasPreferredBandwidth      || 'n100',
-    sasPreferredPower:          r.sasPreferredPower          || '20',
-    sasFrequencySelectionLogic: r.sasFrequencySelectionLogic || 'Frequency,Bandwidth,Power',
-    sasMaxEIRP:                 r.sasMaxEIRP                 || '20',
-    sasEirpCapability:          r.sasEirpCapability          || '23',
-  };
-}
-
-function formToInput(f: RadioForm): ProvisionInput {
-  return {
-    mcc: f.mcc.trim(), mnc: f.mnc.trim(), mmeIp: f.mmeIp.trim(),
-    tac: parseInt(f.tac), bandwidthMhz: parseInt(f.bandwidthMhz),
-    earfcn: parseInt(f.earfcn), cellId: parseInt(f.cellId),
-    pci: parseInt(f.pci), band: parseInt(f.band),
-    txPower: parseInt(f.txPower),
-    sasEnableMode:              f.sasEnableMode,
-    sasServerUrl:               f.sasServerUrl.trim(),
-    sasUserId:                  f.sasUserId.trim(),
-    sasFccId:                   f.sasFccId.trim(),
-    sasCallSign:                f.sasCallSign.trim(),
-    sasGroupType:               f.sasGroupType.trim(),
-    sasGroupId:                 f.sasGroupId.trim(),
-    sasLegacyMode:              f.sasLegacyMode,
-    sasRegistrationType:        f.sasRegistrationType,
-    sasReqLowFrequency:         f.sasReqLowFrequency.trim(),
-    sasReqHighFrequency:        f.sasReqHighFrequency.trim(),
-    sasPreferredFrequency:      f.sasPreferredFrequency.trim(),
-    sasPreferredBandwidth:      f.sasPreferredBandwidth,
-    sasPreferredPower:          f.sasPreferredPower.trim(),
-    sasFrequencySelectionLogic: f.sasFrequencySelectionLogic,
-    sasMaxEIRP:                 f.sasMaxEIRP.trim(),
-    sasEirpCapability:          f.sasEirpCapability.trim(),
-  };
 }
 
 // ─── Band 48 EARFCN table (3GPP TS 36.101) ──────────────────────────────────
@@ -392,39 +238,6 @@ const NeighborCellTable: React.FC<{ rows: NeighborCellEntry[] }> = ({ rows }) =>
     )}
   </div>
 );
-
-// ─── MME Pool table — editable. Unlike the neighbor tables, live writes to
-// this object are confirmed working (2026-08-19, zero faults on real
-// hardware), so this one supports Add/Remove/Save. The one hard rule (user's
-// explicit requirement, 2026-08-19): the SAME PLMN + MME IP pair can never
-// appear in two rows — the same PLMN with a DIFFERENT MME IP is a legitimate
-// multi-MME pool and stays allowed. Enforced here for fast feedback and
-// again server-side as the real gate (never trust client-side validation
-// alone for a write that reaches real hardware).
-function nextFreeMmePoolIndex(rows: MmePoolEntry[]): number | null {
-  for (let i = 1; i <= 16; i++) if (!rows.some(r => r.index === i)) return i;
-  return null;
-}
-
-function validateMmePoolTable(rows: MmePoolEntry[]): string[] {
-  const errors: string[] = [];
-  const seen = new Map<string, number>();
-  for (const r of rows) {
-    const label = `Row #${r.index}`;
-    if (!/^\d{5,6}$/.test(r.plmn)) errors.push(`${label}: PLMN must be 5-6 digits`);
-    if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(r.mmeIp) || !r.mmeIp.split('.').every(o => Number(o) <= 255)) {
-      errors.push(`${label}: MME IP must be a valid IPv4 address`);
-    }
-    const combo = `${r.plmn}|${r.mmeIp}`;
-    const first = seen.get(combo);
-    if (first !== undefined) {
-      errors.push(`${label}: PLMN ${r.plmn} + MME IP ${r.mmeIp} already used in row #${first} — the same PLMN+MME-IP combination cannot be added twice`);
-    } else {
-      seen.set(combo, r.index);
-    }
-  }
-  return errors;
-}
 
 const MmePoolTable: React.FC<{ rows: MmePoolEntry[]; onChange: (rows: MmePoolEntry[]) => void }> = ({ rows, onChange }) => {
   const update = (index: number, field: 'plmn' | 'mmeIp', value: string) =>

@@ -18,6 +18,7 @@ import type {
 import { TimeRangePicker, type TimeRangeValue } from '../components/common/TimeRangePicker';
 import { useZoomableChartData } from '../hooks/useZoomableChartData';
 import { activateOnKey, useEscapeKey } from '../hooks/useKeyboardA11y';
+import { fmtMs, fmtVal, fmtMsOrDash, fmtPct, fmtInt, fmtNum, fmtWhen, resolveRange, bucketLabeller } from './twamp-format';
 
 function LogTerminal({ lines }: { lines: string }) {
   const ref = useRef<HTMLPreElement>(null);
@@ -29,9 +30,6 @@ function LogTerminal({ lines }: { lines: string }) {
   );
 }
 
-function fmtMs(v: number | undefined): string {
-  return v === undefined ? '—' : `${v.toFixed(2)} ms`;
-}
 
 const emptyForm: TwampTargetInput = {
   name: '', host: '', port: 862, protocol: 'full', mode: 'unauthenticated',
@@ -476,9 +474,6 @@ function ServerSection({ onInstall, installActing, installStreamLog }: {
   );
 }
 
-function fmtVal(v: number | undefined, digits = 2): string {
-  return v === undefined ? '—' : v.toFixed(digits);
-}
 
 // Full-detail table — every field on every configured target, plus its full
 // latest-result breakdown. The card view above is at-a-glance; this is the
@@ -690,50 +685,13 @@ function InfoStatsSection({ targets }: { targets: TwampTarget[] }) {
   );
 }
 
-function fmtMsOrDash(v: number | null | undefined): string {
-  return v === null || v === undefined ? '—' : `${v.toFixed(2)} ms`;
-}
-function fmtPct(v: number | null | undefined): string {
-  return v === null || v === undefined ? '—' : `${(v * 100).toFixed(2)}%`;
-}
 
 type HistorySortKey = 'name' | 'sampleCount' | 'avgRttMs' | 'minRttMs' | 'maxRttMs' | 'avgJitterMs' | 'avgPacketLossRatio' | 'lastTimestampMs';
 
 const DEFAULT_HISTORY_RANGE: TimeRangeValue = { type: 'relative', ms: 24 * 60 * 60 * 1000, label: 'Last 24 hours' };
 
-// Relative ranges re-anchor to "now" on every load; absolute ranges are fixed.
-function resolveRange(timeRange: TimeRangeValue): { from: number; to: number } {
-  if (timeRange.type === 'absolute') return { from: timeRange.from.getTime(), to: timeRange.to.getTime() };
-  const to = Date.now();
-  return { from: to - timeRange.ms, to };
-}
 
-// >= 24h, not "wider than ~1.5 days" — see the matching comment in
-// TrafficHistoryPage.tsx. Same latent bug here (a date-less "HH:MM" label
-// lets the first and last point of an exactly-24h window collide, breaking
-// the drag-to-zoom ReferenceArea) — this page's own default history range is
-// also exactly 24h. It happens not to have been hit yet only because the
-// server-side auto-bucketing here doesn't always land the first/last bucket
-// on the same wall-clock minute the way Traffic History's clean 15-minute-
-// aligned buckets do — that's luck, not a fix, so it gets the same threshold.
-function bucketLabeller(from: number, to: number): (ts: number) => string {
-  const showDate = to - from >= 24 * 60 * 60 * 1000;
-  return ts => new Date(ts).toLocaleString(undefined, showDate
-    ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
-    : { hour: '2-digit', minute: '2-digit' });
-}
 
-function fmtInt(v: number | null | undefined): string {
-  return v === null || v === undefined ? '—' : v.toLocaleString();
-}
-function fmtNum(v: number | null | undefined, digits = 2): string {
-  return v === null || v === undefined ? '—' : v.toFixed(digits);
-}
-function fmtWhen(ms: number | null | undefined): string {
-  return ms === null || ms === undefined
-    ? '—'
-    : new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
 
 // Shared chart furniture, so the reflector charts added alongside the
 // original target one can't drift from it on grid/tooltip/axis styling.

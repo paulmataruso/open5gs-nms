@@ -1118,6 +1118,23 @@ export function createGenieacsRouter(
           sasEnable:    getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.Enable`),
           sasLocation:  getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.Location`) || 'indoor',
           sasUserId:    getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.UserContactInformation`),
+          // Read back every SAS param Push Config writes. These used to be
+          // write-only: the form could not show a radio's real Category /
+          // ProtectionLevel / GrantMethod, so it fell back to hardcoded
+          // defaults and SUBMITTED them -- reverting a Cat B PAL radio to
+          // Cat A GAA on any unrelated edit. A param GenieACS has not read
+          // from the device yet is simply absent, and the form keeps its
+          // default for that one field only.
+          sasMethod:             getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.Method`),
+          sasServerUrl:          getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.Server`),
+          sasPeerCertVerify:     getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.PeerCertVerifyEnable`),
+          sasCategory:           getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.Category`),
+          sasChannelType:        getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.ProtectionLevel`),
+          sasManufacturerPrefix: getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.ManufacturerPrefixEnable`),
+          sasHeightType:         getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.HeightType`),
+          sasCpiEnable:          getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.CPIEnable`),
+          sasInstallMethod:      getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.CPIInstallParamSuppliedEnable`),
+          sasGrantMethod:        getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.ExtendFreqA.GrantMethod`),
           icgGroupId:   getParam(d, `${SERCOMM_FAP}FAPControl.LTE.X_000E8F_SAS.ICGGroupId`),
           latitude:     getParam(d, 'Device.FAP.GPS.LockedLatitude'),
           longitude:    getParam(d, 'Device.FAP.GPS.LockedLongitude'),
