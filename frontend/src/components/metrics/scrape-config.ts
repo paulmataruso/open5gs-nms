@@ -32,9 +32,15 @@ export const METRICS_NFS: MetricsRow[] = [
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+/** One NF's parsed YAML document, as loosely as this file needs to see it.
+ *  Every Open5GS file nests its own name once (`amf.yaml` -> `{ amf: {...} }`),
+ *  and only the metrics server list is read here, so the rest stays `unknown`
+ *  rather than being described wrongly. */
+type NfDocument = Record<string, { metrics?: { server?: { address?: string; port?: number }[] } } | undefined>;
+
 
 export function getMetrics(configs: AllConfigs, key: keyof AllConfigs): { address: string; port: number } {
-  const raw    = (configs[key] as any)?.[key as string];
+  const raw    = (configs[key] as NfDocument | undefined)?.[key];
   const server = raw?.metrics?.server?.[0];
   return {
     address: server?.address ?? '',
@@ -43,7 +49,7 @@ export function getMetrics(configs: AllConfigs, key: keyof AllConfigs): { addres
 }
 
 export function setMetrics(configs: AllConfigs, key: keyof AllConfigs, address: string, port: number): AllConfigs {
-  const fullYaml  = configs[key] as any;
+  const fullYaml  = configs[key] as NfDocument | undefined;
   const nfSection = fullYaml?.[key as string] ?? {};
   return {
     ...configs,

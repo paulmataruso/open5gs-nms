@@ -20,27 +20,63 @@ export interface ConnectionPair {
   description: string; group: '4G' | '5G' | 'Shared' | 'IMS';
 }
 
+// ── Raw YAML shapes ───────────────────────────────────────────────────────────
+// Each Open5GS file nests its own name once (configs.amf.amf, configs.sepp1.sepp).
+// Only the keys this file actually reads are described; everything is optional
+// because a hand-edited YAML may omit any of it.
+
+type TacList = string | number | Array<string | number>;
+
+interface YamlEndpoint {
+  address?: string; dev?: string; port?: number; uri?: string;
+  apn?: string; dnn?: string; tac?: TacList; e_cell_id?: TacList;
+  receiver?: string; n32f?: YamlEndpoint;
+}
+
+interface YamlNf {
+  sbi?: { server?: YamlEndpoint[]; client?: Record<string, YamlEndpoint[] | undefined> };
+  metrics?: { server?: YamlEndpoint[] };
+  ngap?: { server?: YamlEndpoint[] };
+  s1ap?: { server?: YamlEndpoint[] };
+  gtpc?: { server?: YamlEndpoint[] };
+  gtpu?: { server?: YamlEndpoint[] };
+  sgsap?: { server?: YamlEndpoint[] };
+  s6a?: { server?: YamlEndpoint[] };
+  s5c?: { server?: YamlEndpoint[] };
+  pfcp?: { server?: YamlEndpoint[]; client?: Record<string, YamlEndpoint[] | undefined> };
+  n32?: { server?: YamlEndpoint[]; client?: Record<string, YamlEndpoint[] | undefined> };
+  freeDiameter?: unknown;
+}
+
+/** Top level: file name -> { nfName -> YamlNf }, plus the `_module` status blobs. */
+export type RawConfigs = Record<string, unknown>;
+
+function nfOf(configs: RawConfigs | null | undefined, file: string, key: string): YamlNf | undefined {
+  const outer = configs?.[file] as Record<string, unknown> | null | undefined;
+  return outer?.[key] as YamlNf | undefined;
+}
+
 // ── buildIPTable ──────────────────────────────────────────────────────────────
 
-export function buildIPTable(configs: any): IPRow[] {
+export function buildIPTable(configs: RawConfigs | null | undefined): IPRow[] {
   const rows: IPRow[] = [];
   const add = (r: IPRow) => rows.push(r);
   const lo = (ip: string) => !ip || ip.startsWith('127.') || ip === 'localhost';
 
-  const sbiServers = (svc: any): string[] =>
-    (svc?.sbi?.server || []).map((s: any) => s.address).filter(Boolean);
+  const sbiServers = (svc: YamlNf | undefined): string[] =>
+    (svc?.sbi?.server || []).map((s: YamlEndpoint) => s.address).filter((a): a is string => !!a);
 
-  const sbiClients = (svc: any, key: string): string[] =>
-    (svc?.sbi?.client?.[key] || []).map((e: any) => {
+  const sbiClients = (svc: YamlNf | undefined, key: string): string[] =>
+    (svc?.sbi?.client?.[key] || []).map((e: YamlEndpoint) => {
       if (e.uri) try { return new URL(e.uri).hostname; } catch { return ''; }
       return e.address || '';
     }).filter(Boolean);
 
-  const metricsServers = (svc: any): string[] =>
-    (svc?.metrics?.server || []).map((s: any) => s.address).filter(Boolean).filter((a: string) => a !== '');
+  const metricsServers = (svc: YamlNf | undefined): string[] =>
+    (svc?.metrics?.server || []).map((s: YamlEndpoint) => s.address).filter((a): a is string => !!a).filter((a: string) => a !== '');
 
   // ── MME ──
-  const mme = configs?.mme?.mme;
+  const mme = nfOf(configs, 'mme', 'mme');
   if (mme) {
     const s1ap = mme?.s1ap?.server?.[0]?.address || mme?.s1ap?.server?.[0]?.dev || '127.0.0.2';
     add({ ip: s1ap, service: 'MME', interface: 'S1-MME (S1AP)', protocol: 'SCTP', port: '36412', direction: 'server', connects_to: 'eNodeB', description: 'eNodeBs dial this to register and control UE sessions — attach, detach, handover, paging', group: '4G', loopback: lo(s1ap) });
@@ -54,7 +90,7 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── HSS ──
-  const hss = configs?.hss?.hss;
+  const hss = nfOf(configs, 'hss', 'hss');
   if (hss) {
     const addr = hss?.freeDiameter ? '127.0.0.8' : (hss?.sbi?.server?.[0]?.address || '127.0.0.8');
     add({ ip: addr, service: 'HSS', interface: 'S6a Diameter', protocol: 'SCTP', port: '3868', direction: 'server', connects_to: 'MME', description: 'MME dials this to authenticate subscribers and download profiles (IMSI, keys, subscriptions)', group: '4G', loopback: lo(addr) });
@@ -62,7 +98,7 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── PCRF ──
-  const pcrf = configs?.pcrf?.pcrf;
+  const pcrf = nfOf(configs, 'pcrf', 'pcrf');
   if (pcrf) {
     const addr = pcrf?.freeDiameter ? '127.0.0.9' : (pcrf?.sbi?.server?.[0]?.address || '127.0.0.9');
     add({ ip: addr, service: 'PCRF', interface: 'Gx/Rx Diameter', protocol: 'SCTP', port: '3868', direction: 'server', connects_to: 'PGW/SMF', description: 'PGW/SMF dials this to get and install QoS policies per UE session', group: '4G', loopback: lo(addr) });
@@ -70,17 +106,17 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── SGW-C ──
-  const sgwc = configs?.sgwc?.sgwc;
+  const sgwc = nfOf(configs, 'sgwc', 'sgwc');
   if (sgwc) {
     const gtpc = sgwc?.gtpc?.server?.[0]?.address || '127.0.0.3';
     add({ ip: gtpc, service: 'SGW-C', interface: 'S11 GTPv2-C', protocol: 'UDP', port: '2123', direction: 'client', connects_to: 'MME', description: 'SGW-C dials MME to exchange bearer setup signaling', group: '4G', loopback: lo(gtpc) });
     const s5c = sgwc?.s5c?.server?.[0]?.address;
     if (s5c) add({ ip: s5c, service: 'SGW-C', interface: 'S5/S8 GTPv2-C', protocol: 'UDP', port: '2123', direction: 'client', connects_to: 'PGW/SMF', description: 'SGW-C dials PGW to create/modify/delete S5 bearers', group: '4G', loopback: lo(s5c) });
-    (sgwc?.pfcp?.server || []).forEach((s: any) => {
+    (sgwc?.pfcp?.server || []).forEach((s: YamlEndpoint) => {
       if (!s.address) return;
       add({ ip: s.address, service: 'SGW-C', interface: 'Gxc PFCP server', protocol: 'UDP', port: '8805', direction: 'server', connects_to: 'SGW-U', description: lo(s.address) ? 'Local SGW-U dials this on startup to register and receive session rules' : 'Remote SGW-U dials this over WAN — must be routable from the remote SGW-U host', group: '4G', loopback: lo(s.address) });
     });
-    (sgwc?.pfcp?.client?.sgwu || []).forEach((c: any) => {
+    (sgwc?.pfcp?.client?.sgwu || []).forEach((c: YamlEndpoint) => {
       if (!c.address) return;
       const tag = lo(c.address) ? 'local SGW-U' : `remote SGW-U${c.apn ? ` (APN: ${c.apn})` : c.tac ? ` (TAC: ${Array.isArray(c.tac) ? c.tac.join(',') : c.tac})` : c.e_cell_id ? ` (Cell: ${Array.isArray(c.e_cell_id) ? c.e_cell_id.join(',') : c.e_cell_id})` : ''}`;
       add({ ip: c.address, service: 'SGW-C', interface: 'Gxc PFCP client', protocol: 'UDP', port: '8805', direction: 'client', connects_to: tag, description: 'SGW-C programs this SGW-U with PDR/FAR session rules for each UE bearer', group: '4G', loopback: lo(c.address) });
@@ -88,7 +124,7 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── SGW-U ──
-  const sgwu = configs?.sgwu?.sgwu;
+  const sgwu = nfOf(configs, 'sgwu', 'sgwu');
   if (sgwu) {
     const pfcp = sgwu?.pfcp?.server?.[0]?.address || '127.0.0.6';
     add({ ip: pfcp, service: 'SGW-U', interface: 'Gxc PFCP server', protocol: 'UDP', port: '8805', direction: 'server', connects_to: 'SGW-C', description: 'SGW-C connects here to program GTP-U session rules for each UE bearer', group: '4G', loopback: lo(pfcp) });
@@ -99,9 +135,9 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── AMF ──
-  const amf = configs?.amf?.amf;
+  const amf = nfOf(configs, 'amf', 'amf');
   if (amf) {
-    (amf?.ngap?.server || []).forEach((s: any) => {
+    (amf?.ngap?.server || []).forEach((s: YamlEndpoint) => {
       const ip = s.address || s.dev || '127.0.0.5';
       add({ ip, service: 'AMF', interface: 'N2 NGAP', protocol: 'SCTP', port: '38412', direction: 'server', connects_to: 'gNodeB', description: 'gNodeBs dial this to register and control 5G UE sessions — registration, PDU session, handover, paging', group: '5G', loopback: lo(ip) });
     });
@@ -113,7 +149,7 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── SMF ──
-  const smf = configs?.smf?.smf;
+  const smf = nfOf(configs, 'smf', 'smf');
   if (smf) {
     sbiServers(smf).forEach(ip => add({ ip, service: 'SMF', interface: 'SBI server (N7/N10/N11)', protocol: 'HTTP/2', port: '7777', direction: 'server', connects_to: 'AMF, PCF, UDM, NRF', description: 'AMF calls SMF (N11) for PDU sessions; PCF calls SMF (N7) for policy; UDM calls SMF (N10) for session mgmt', group: '5G', loopback: lo(ip) }));
     sbiClients(smf, 'nrf').forEach(ip => add({ ip, service: 'SMF', interface: 'SBI client → NRF', protocol: 'HTTP/2', port: '7777', direction: 'client', connects_to: 'NRF', description: 'SMF registers with NRF and discovers UPF, UDM, PCF', group: '5G', loopback: lo(ip) }));
@@ -122,11 +158,11 @@ export function buildIPTable(configs: any): IPRow[] {
     add({ ip: smfGtpc, service: 'SMF/PGW-C', interface: 'S5/S8 GTPv2-C', protocol: 'UDP', port: '2123', direction: 'server', connects_to: 'SGW-C', description: 'SGW-C dials this to create 4G EPC bearers — SMF acts as PGW-C for combined 4G/5G deployments', group: '4G', loopback: lo(smfGtpc) });
     const smfGtpu = smf?.gtpu?.server?.[0]?.address || '127.0.0.4';
     add({ ip: smfGtpu, service: 'SMF/PGW-U', interface: 'S5/S8 GTP-U', protocol: 'UDP', port: '2152', direction: 'server', connects_to: 'SGW-U', description: 'SGW-U forwards S5/S8 GTP-U packets here — PGW-U function of the combined SMF/PGW', group: '4G', loopback: lo(smfGtpu) });
-    (smf?.pfcp?.server || []).forEach((s: any) => {
+    (smf?.pfcp?.server || []).forEach((s: YamlEndpoint) => {
       if (!s.address) return;
       add({ ip: s.address, service: 'SMF', interface: 'N4 PFCP server', protocol: 'UDP', port: '8805', direction: 'server', connects_to: 'UPF', description: lo(s.address) ? 'Local UPF registers here' : 'Remote UPF dials this over WAN — must be routable from the remote UPF host', group: '5G', loopback: lo(s.address) });
     });
-    (smf?.pfcp?.client?.upf || []).forEach((c: any) => {
+    (smf?.pfcp?.client?.upf || []).forEach((c: YamlEndpoint) => {
       if (!c.address) return;
       const tag = `${lo(c.address) ? 'local' : 'remote'} UPF${c.dnn ? ` (DNN: ${c.dnn})` : c.tac ? ` (TAC: ${Array.isArray(c.tac) ? c.tac.join(',') : c.tac})` : ''}`;
       add({ ip: c.address, service: 'SMF', interface: 'N4 PFCP client', protocol: 'UDP', port: '8805', direction: 'client', connects_to: tag, description: 'SMF programs this UPF with PDR/FAR/URR session rules for every UE PDU session', group: '5G', loopback: lo(c.address) });
@@ -135,13 +171,13 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── UPF ──
-  const upf = configs?.upf?.upf;
+  const upf = nfOf(configs, 'upf', 'upf');
   if (upf) {
     const pfcp = upf?.pfcp?.server?.[0]?.address || '127.0.0.7';
     add({ ip: pfcp, service: 'UPF', interface: 'N4 PFCP server', protocol: 'UDP', port: '8805', direction: 'server', connects_to: 'SMF', description: 'SMF connects here to install PDR/FAR/URR session rules — one PFCP association per SMF', group: '5G', loopback: lo(pfcp) });
     const smfClient = upf?.pfcp?.client?.smf?.[0]?.address;
     if (smfClient) add({ ip: smfClient, service: 'UPF', interface: 'N4 PFCP client', protocol: 'UDP', port: '8805', direction: 'client', connects_to: 'SMF', description: 'UPF proactively dials SMF on startup to establish PFCP association', group: '5G', loopback: lo(smfClient) });
-    (upf?.gtpu?.server || []).forEach((s: any) => {
+    (upf?.gtpu?.server || []).forEach((s: YamlEndpoint) => {
       const ip = s.address || ''; if (!ip) return;
       add({ ip, service: 'UPF', interface: 'N3/N9/S5 GTP-U server', protocol: 'UDP', port: '2152', direction: 'server', connects_to: 'gNodeB / SGW-U / UPF', description: 'gNodeBs send N3 user data here; SGW-Us send S5/S8 data here; other UPFs send N9 data here', group: 'Shared', loopback: lo(ip) });
     });
@@ -149,14 +185,14 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── NRF ──
-  const nrf = configs?.nrf?.nrf;
+  const nrf = nfOf(configs, 'nrf', 'nrf');
   if (nrf) {
     sbiServers(nrf).forEach(ip => add({ ip, service: 'NRF', interface: 'SBI server', protocol: 'HTTP/2', port: '7777', direction: 'server', connects_to: 'All 5G NFs', description: 'All 5G NFs register here on startup and query for NF discovery (AMF, SMF, UPF, AUSF, UDM, PCF, NSSF, BSF)', group: '5G', loopback: lo(ip) }));
     metricsServers(nrf).forEach(ip => add({ ip, service: 'NRF', interface: 'Metrics (Prometheus)', protocol: 'HTTP', port: '9090', direction: 'server', connects_to: 'Prometheus', description: 'Prometheus scrapes NRF metrics — registered NF instances', group: '5G', loopback: lo(ip) }));
   }
 
   // ── AUSF ──
-  const ausf = configs?.ausf?.ausf;
+  const ausf = nfOf(configs, 'ausf', 'ausf');
   if (ausf) {
     sbiServers(ausf).forEach(ip => add({ ip, service: 'AUSF', interface: 'SBI server (N12)', protocol: 'HTTP/2', port: '7777', direction: 'server', connects_to: 'AMF', description: 'AMF calls AUSF (N12) to authenticate 5G UEs using 5G-AKA or EAP-AKA', group: '5G', loopback: lo(ip) }));
     sbiClients(ausf, 'nrf').forEach(ip => add({ ip, service: 'AUSF', interface: 'SBI client → NRF', protocol: 'HTTP/2', port: '7777', direction: 'client', connects_to: 'NRF', description: 'AUSF registers with NRF', group: '5G', loopback: lo(ip) }));
@@ -165,7 +201,7 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── UDM ──
-  const udm = configs?.udm?.udm;
+  const udm = nfOf(configs, 'udm', 'udm');
   if (udm) {
     sbiServers(udm).forEach(ip => add({ ip, service: 'UDM', interface: 'SBI server (N8/N10/N13)', protocol: 'HTTP/2', port: '7777', direction: 'server', connects_to: 'AMF, SMF, AUSF', description: 'AMF calls UDM (N8) for subscriber data; SMF calls UDM (N10) for session data; AUSF calls UDM (N13) for auth vectors', group: '5G', loopback: lo(ip) }));
     sbiClients(udm, 'nrf').forEach(ip => add({ ip, service: 'UDM', interface: 'SBI client → NRF', protocol: 'HTTP/2', port: '7777', direction: 'client', connects_to: 'NRF', description: 'UDM registers with NRF', group: '5G', loopback: lo(ip) }));
@@ -174,7 +210,7 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── UDR ──
-  const udr = configs?.udr?.udr;
+  const udr = nfOf(configs, 'udr', 'udr');
   if (udr) {
     sbiServers(udr).forEach(ip => add({ ip, service: 'UDR', interface: 'SBI server (Nudr)', protocol: 'HTTP/2', port: '7777', direction: 'server', connects_to: 'UDM, PCF, AUSF', description: 'UDM/PCF/AUSF call UDR to read/write subscriber data and policies from the database', group: '5G', loopback: lo(ip) }));
     sbiClients(udr, 'nrf').forEach(ip => add({ ip, service: 'UDR', interface: 'SBI client → NRF', protocol: 'HTTP/2', port: '7777', direction: 'client', connects_to: 'NRF', description: 'UDR registers with NRF', group: '5G', loopback: lo(ip) }));
@@ -183,7 +219,7 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── PCF ──
-  const pcf = configs?.pcf?.pcf;
+  const pcf = nfOf(configs, 'pcf', 'pcf');
   if (pcf) {
     sbiServers(pcf).forEach(ip => add({ ip, service: 'PCF', interface: 'SBI server (N7/N15/N36)', protocol: 'HTTP/2', port: '7777', direction: 'server', connects_to: 'SMF, AMF, UDR', description: 'SMF calls PCF (N7) for QoS policy; AMF calls PCF (N15) for UE policy; PCF reads UDR (N36) for policy data', group: '5G', loopback: lo(ip) }));
     sbiClients(pcf, 'nrf').forEach(ip => add({ ip, service: 'PCF', interface: 'SBI client → NRF', protocol: 'HTTP/2', port: '7777', direction: 'client', connects_to: 'NRF', description: 'PCF registers with NRF', group: '5G', loopback: lo(ip) }));
@@ -192,7 +228,7 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── NSSF ──
-  const nssf = configs?.nssf?.nssf;
+  const nssf = nfOf(configs, 'nssf', 'nssf');
   if (nssf) {
     sbiServers(nssf).forEach(ip => add({ ip, service: 'NSSF', interface: 'SBI server (Nnssf)', protocol: 'HTTP/2', port: '7777', direction: 'server', connects_to: 'AMF', description: 'AMF calls NSSF to select the appropriate network slice for a UE based on requested NSSAI', group: '5G', loopback: lo(ip) }));
     sbiClients(nssf, 'nrf').forEach(ip => add({ ip, service: 'NSSF', interface: 'SBI client → NRF', protocol: 'HTTP/2', port: '7777', direction: 'client', connects_to: 'NRF', description: 'NSSF registers with NRF', group: '5G', loopback: lo(ip) }));
@@ -200,7 +236,7 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── BSF ──
-  const bsf = configs?.bsf?.bsf;
+  const bsf = nfOf(configs, 'bsf', 'bsf');
   if (bsf) {
     sbiServers(bsf).forEach(ip => add({ ip, service: 'BSF', interface: 'SBI server (Nbsf)', protocol: 'HTTP/2', port: '7777', direction: 'server', connects_to: 'PCF', description: 'PCF calls BSF to register and discover PCF bindings for UE sessions', group: '5G', loopback: lo(ip) }));
     sbiClients(bsf, 'nrf').forEach(ip => add({ ip, service: 'BSF', interface: 'SBI client → NRF', protocol: 'HTTP/2', port: '7777', direction: 'client', connects_to: 'NRF', description: 'BSF registers with NRF', group: '5G', loopback: lo(ip) }));
@@ -208,7 +244,7 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── SCP ──
-  const scp = configs?.scp?.scp;
+  const scp = nfOf(configs, 'scp', 'scp');
   if (scp) {
     sbiServers(scp).forEach(ip => add({ ip, service: 'SCP', interface: 'SBI server (Nscp)', protocol: 'HTTP/2', port: '7777', direction: 'server', connects_to: 'All NFs', description: 'All NFs route their SBI calls through SCP — handles load balancing, routing and discovery on their behalf', group: '5G', loopback: lo(ip) }));
     sbiClients(scp, 'nrf').forEach(ip => add({ ip, service: 'SCP', interface: 'SBI client → NRF', protocol: 'HTTP/2', port: '7777', direction: 'client', connects_to: 'NRF', description: 'SCP registers with NRF and discovers NFs on behalf of other NFs', group: '5G', loopback: lo(ip) }));
@@ -216,11 +252,11 @@ export function buildIPTable(configs: any): IPRow[] {
   }
 
   // ── SEPP (N32 roaming) ──
-  const sepp = configs?.sepp1?.sepp;
+  const sepp = nfOf(configs, 'sepp1', 'sepp');
   if (sepp) {
     sbiServers(sepp).forEach(ip => add({ ip, service: 'SEPP', interface: 'SBI server (Nsepp)', protocol: 'HTTP/2', port: '7777', direction: 'server', connects_to: 'Internal NFs', description: 'Internal SBI server used for SEPP\'s own NF registration/discovery', group: '5G', loopback: lo(ip) }));
     sbiClients(sepp, 'nrf').forEach(ip => add({ ip, service: 'SEPP', interface: 'SBI client → NRF', protocol: 'HTTP/2', port: '7777', direction: 'client', connects_to: 'NRF', description: 'SEPP registers with NRF', group: '5G', loopback: lo(ip) }));
-    (sepp?.n32?.server || []).forEach((s: any) => {
+    (sepp?.n32?.server || []).forEach((s: YamlEndpoint) => {
       if (!s.address) return;
       add({ ip: s.address, service: 'SEPP', interface: 'N32-c handshake server', protocol: 'HTTPS', port: String(s.port || 7777), direction: 'server', connects_to: 'Roaming partner SEPP', description: 'Partner SEPP dials this to negotiate the N32 security association (TLS or PRINS) before roaming signaling starts', group: '5G', loopback: lo(s.address) });
       const n32f = s.n32f;
@@ -228,7 +264,7 @@ export function buildIPTable(configs: any): IPRow[] {
         add({ ip: n32f.address, service: 'SEPP', interface: 'N32-f message forwarding', protocol: 'HTTPS', port: String(n32f.port || 7777), direction: 'server', connects_to: 'Roaming partner SEPP', description: 'Actual inter-PLMN SBI message forwarding once the N32-c handshake completes — roaming AMF/UDM/etc. traffic rides this connection', group: '5G', loopback: lo(n32f.address) });
       }
     });
-    (sepp?.n32?.client?.sepp || []).forEach((c: any) => {
+    (sepp?.n32?.client?.sepp || []).forEach((c: YamlEndpoint) => {
       if (!c.uri) return;
       let host = '';
       try { host = new URL(c.uri).hostname; } catch { host = c.uri; }
