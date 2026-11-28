@@ -704,7 +704,7 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     res.json({ success: true, files });
   });
 
-  router.get('/configs/content', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
+  router.get('/configs/content', requireAdmin, asyncRoute((req: Request, res: Response) => {
     const path = req.query.path as string;
     if (!HNBGW_ALLOWED_PATHS.has(path)) { res.status(403).json({ success: false, error: 'path not allowed' }); return; }
     try {

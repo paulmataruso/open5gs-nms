@@ -19,7 +19,11 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 // see CLAUDE.md pattern #5), and Express's own error handling knows to close
 // the connection in that case rather than trying to write a second status.
 export function asyncRoute(
-  handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>,
+  // `unknown`, not `Promise<unknown>`: Promise.resolve below already handles a
+  // handler that returns no promise at all. A genuinely synchronous handler --
+  // one doing only fs.existsSync/res.json work -- is then wrapped without being
+  // marked `async` just to satisfy the type, which `require-await` rightly flags.
+  handler: (req: Request, res: Response, next: NextFunction) => unknown,
 ): RequestHandler {
   return (req, res, next) => {
     try {

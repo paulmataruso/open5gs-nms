@@ -363,7 +363,7 @@ export function createTwampRouter(
   ensureReflectorHistoryIndexes(db, bootRetentionDays)
     .catch(err => logger.error({ err: String(err) }, 'failed to ensure twamp reflector history indexes'));
 
-  router.get('/status', asyncRoute(async (_req: Request, res: Response) => {
+  router.get('/status', asyncRoute((_req: Request, res: Response) => {
     try {
       const installed = isTwampInstalled();
       const state = readTwampState();

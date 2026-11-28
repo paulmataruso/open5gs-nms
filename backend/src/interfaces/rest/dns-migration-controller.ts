@@ -12,7 +12,7 @@ export function createDnsMigrationRouter(dnsMigrationUseCase: DnsMigrationUseCas
 
   // GET /api/dns-migration/status — has a migration ever been applied on this host?
   // Drives the frontend's choice between the summary table and the wizard landing.
-  router.get('/status', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
+  router.get('/status', requireAdmin, asyncRoute((_req: Request, res: Response) => {
     try {
       res.json({ success: true, migrated: fs.existsSync(MIGRATION_STATE_FILE) });
     } catch (err) {
@@ -31,7 +31,7 @@ export function createDnsMigrationRouter(dnsMigrationUseCase: DnsMigrationUseCas
   }));
 
   // GET /api/dns-migration/backups — list migration backup ids for the rollback UI
-  router.get('/backups', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
+  router.get('/backups', requireAdmin, asyncRoute((_req: Request, res: Response) => {
     try {
       const exists = fs.existsSync(MIGRATION_BACKUP_ROOT);
       const backups = exists

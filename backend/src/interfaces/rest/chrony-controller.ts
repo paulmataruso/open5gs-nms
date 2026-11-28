@@ -320,7 +320,7 @@ export function createChronyRouter(logger: pino.Logger, auditLogger: IAuditLogge
   }));
 
   // GET /api/chrony/config
-  router.get('/config', asyncRoute(async (_req: Request, res: Response) => {
+  router.get('/config', asyncRoute((_req: Request, res: Response) => {
     try {
       if (!fs.existsSync(HOST_CHRONY_CONF)) {
         return res.json({ success: true, raw: '', config: null, exists: false });

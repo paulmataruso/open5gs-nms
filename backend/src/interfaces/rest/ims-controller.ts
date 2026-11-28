@@ -5855,7 +5855,7 @@ export function createImsRouter(
   }));
 
   // GET /api/ims/dns-records
-  router.get('/dns-records', asyncRoute(async (_req: Request, res: Response) => {
+  router.get('/dns-records', asyncRoute((_req: Request, res: Response) => {
     try {
       if (!fs.existsSync(HOST_IMS_STATE)) return res.json({ success: true, records: [] });
       const stateData = JSON.parse(fs.readFileSync(HOST_IMS_STATE, 'utf-8')) as ImsState;

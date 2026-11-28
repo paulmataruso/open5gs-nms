@@ -24,7 +24,7 @@ export function createPlmnMigrationRouter(plmnMigrationUseCase: PlmnMigrationUse
   };
 
   // GET /api/plmn-migration/status — has a migration ever been applied on this host?
-  router.get('/status', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
+  router.get('/status', requireAdmin, asyncRoute((_req: Request, res: Response) => {
     try {
       const exists = fs.existsSync(MIGRATION_BACKUP_ROOT) &&
         fs.readdirSync(MIGRATION_BACKUP_ROOT).some(name => /^\d+$/.test(name));
@@ -47,7 +47,7 @@ export function createPlmnMigrationRouter(plmnMigrationUseCase: PlmnMigrationUse
   }));
 
   // GET /api/plmn-migration/backups — list backup ids for the rollback UI
-  router.get('/backups', requireAdmin, asyncRoute(async (_req: Request, res: Response) => {
+  router.get('/backups', requireAdmin, asyncRoute((_req: Request, res: Response) => {
     try {
       const exists = fs.existsSync(MIGRATION_BACKUP_ROOT);
       const backups = exists

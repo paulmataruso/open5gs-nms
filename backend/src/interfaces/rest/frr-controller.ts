@@ -1330,7 +1330,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
 
   // ── GET /api/frr/ue-subnets ──────────────────────────────────────────────────
   // Read UE subnets from the host's upf.yaml and return IPv4 session pools.
-  router.get('/ue-subnets', asyncRoute(async (_req: Request, res: Response) => {
+  router.get('/ue-subnets', asyncRoute((_req: Request, res: Response) => {
     try {
       if (!fs.existsSync(HOST_UPF_YAML)) {
         return res.json({ success: true, subnets: [], stored: loadState().ueSubnets ?? [] });

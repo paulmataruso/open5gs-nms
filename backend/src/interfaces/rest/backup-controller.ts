@@ -189,7 +189,7 @@ export function createBackupRouter(
   }));
 
   // GET /api/backup/settings - Get backup settings
-  router.get('/settings', asyncRoute(async (req, res) => {
+  router.get('/settings', asyncRoute((req, res) => {
     try {
       const settings: BackupSettingsDto = {
         configBackupsToKeep: 10,
@@ -403,7 +403,7 @@ export function createBackupRouter(
   // source builds), so — same reasoning as every other multi-minute
   // operation in this codebase — it was never reasonable to keep this
   // synchronous once it started actually restarting services too.
-  router.post('/full/restore', requireAdmin, asyncRoute(async (req, res) => {
+  router.post('/full/restore', requireAdmin, asyncRoute((req, res) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const { uploadId, categories, freshHostBootstrap, presentModules } = req.body || {};
