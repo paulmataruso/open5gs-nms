@@ -7,12 +7,38 @@ Engineering worklist, same voice as `TODO.md` — "we should" belongs here, not 
 **Goal:** every check green, zero errors, and `main` protected so it stays that
 way.
 
-**Status, 2026-11-21.** Phases 0-4 and the Dependabot half of 8 are done.
-Phases 5-6 — the boundary typing and the long tail — are the multi-week bulk and
-have not started; Phase 5 now carries a measured note on where to begin and
-which part is risky. Phase 7 is blocked on them by definition. Two items need
-the user rather than code: branch protection, and installing the PR-review app.
-Nothing is on `main` yet — this branch has not been pushed.
+**Status, 2026-11-28 (re-measured; supersedes the 2026-11-21 status).** Phases
+0-4 and the Dependabot half of 8 are done, and **CI now runs on `main`** — the
+sentence that used to stand here saying this branch had not been pushed is no
+longer true. Phase 5's concentrated work is **done**: backend errors are
+**2,301** (from 6,293), and the three files this plan named as carrying the bulk
+have collapsed — `ims-controller.ts` 328 -> below 31, `secgw-controller.ts` 302
+-> below 31, `auto-config.ts` 284 -> below 31. None is in the top ten any more.
+What remains of `no-unsafe-*` is **1,255 across 108 files, flat** (worst single
+file 69, and it is a *test* file; worst production file
+`sip-trace-store.ts` at 44) — i.e. the long tail, which is Phase 6, not Phase 5.
+Phase 7 is still blocked on 6. Two items still need the user rather than code:
+branch protection, and installing the PR-review app.
+
+**Re-prioritisation this measurement forces.** `no-unsafe-*` is now only 55% of
+the backend count, so the "type the boundary and 82% dies" framing below no
+longer describes the remaining work. The current rule distribution is:
+
+```
+575  no-unsafe-member-access
+426  no-misused-promises      <-- NOT a typing-boundary rule
+424  no-unsafe-assignment
+249  no-explicit-any
+142  require-await
+133  no-unsafe-argument
+```
+
+`no-misused-promises` is the second-largest group and is **bug-bearing rather
+than stylistic**: it fires on an async function passed where a void-returning
+one is expected, and on a floating promise in a request handler — the same class
+that produced the 58 request-hang defects already fixed on this branch. It
+deserves its own pass, ahead of the remaining long tail, and it is not currently
+described by any phase below.
 
 **Created:** 2026-11-21. Every number below was measured on this host on that
 date, not estimated — re-measure before trusting them after any dependency bump.
@@ -418,7 +444,13 @@ The 120 fatals in `lint-baseline.json` are exactly those files, so that number
 should go to **0** in the same change — and the ratchet checks fatals
 separately, so it will notice if it does not.
 
-### Phase 5 — boundary typing: the collapse · days, the bulk of the work · NOT STARTED
+### Phase 5 — boundary typing: the collapse · days, the bulk of the work · DONE for the concentrated files
+
+> **Measured 2026-11-28:** the three files named below as carrying the bulk have
+> each dropped from 300-ish findings to under 31, and none is in the top ten any
+> more. The per-file figures in this section are the 2026-11-21 snapshot and are
+> kept as the record of where the work started — re-measure before using them.
+> The remaining `no-unsafe-*` is flat across 108 files, which is Phase 6.
 
 Where 82% of the backend count actually dies. Type the boundary once, and every
 downstream `no-unsafe-*` resolves itself.
