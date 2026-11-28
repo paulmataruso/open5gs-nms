@@ -36,7 +36,7 @@ const METRICS_NFS: MetricsRow[] = [
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function getMetrics(configs: AllConfigs, key: keyof AllConfigs): { address: string; port: number } {
+export function getMetrics(configs: AllConfigs, key: keyof AllConfigs): { address: string; port: number } {
   const raw    = (configs[key] as any)?.[key as string];
   const server = raw?.metrics?.server?.[0];
   return {
@@ -45,7 +45,7 @@ function getMetrics(configs: AllConfigs, key: keyof AllConfigs): { address: stri
   };
 }
 
-function setMetrics(configs: AllConfigs, key: keyof AllConfigs, address: string, port: number): AllConfigs {
+export function setMetrics(configs: AllConfigs, key: keyof AllConfigs, address: string, port: number): AllConfigs {
   const fullYaml  = configs[key] as any;
   const nfSection = fullYaml?.[key as string] ?? {};
   return {
@@ -61,7 +61,7 @@ function setMetrics(configs: AllConfigs, key: keyof AllConfigs, address: string,
 }
 
 /** Build the editable scrape config YAML from current edits state */
-function buildScrapeYaml(edits: Partial<Record<keyof AllConfigs, EditState>>): string {
+export function buildScrapeYaml(edits: Partial<Record<keyof AllConfigs, EditState>>): string {
   const lines: string[] = ['scrape_configs:'];
   METRICS_NFS.forEach(({ key, label }) => {
     const e = edits[key];
@@ -83,7 +83,7 @@ function buildScrapeYaml(edits: Partial<Record<keyof AllConfigs, EditState>>): s
  * Looks for job_name lines matching open5gs-{nf} and extracts the target address:port.
  * Returns null if parsing fails (invalid YAML structure).
  */
-function parseScrapeYaml(yaml: string): Partial<Record<keyof AllConfigs, EditState>> | null {
+export function parseScrapeYaml(yaml: string): Partial<Record<keyof AllConfigs, EditState>> | null {
   try {
     const result: Partial<Record<keyof AllConfigs, EditState>> = {};
 

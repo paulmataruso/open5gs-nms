@@ -30,7 +30,7 @@ const OUTCOME: Record<number, string> = {
   603: 'Declined',
 };
 
-function outcome(c: CallSummary): { text: string; tone: 'ok' | 'warn' | 'bad' | 'dim' } {
+export function outcome(c: CallSummary): { text: string; tone: 'ok' | 'warn' | 'bad' | 'dim' } {
   // Answered with no BYE yet: the call is UP. This used to read "Answered"
   // beside a frozen 5-second duration, which described a call that had
   // already ended -- the opposite of what was happening.
@@ -44,7 +44,7 @@ function outcome(c: CallSummary): { text: string; tone: 'ok' | 'warn' | 'bad' | 
   return { text, tone: 'bad' };
 }
 
-function fmtSpan(ms: number): string {
+export function fmtSpan(ms: number): string {
   if (ms < 0) return '—';
   const s = Math.floor(ms / 1000);
   if (s < 60) return `${s}s`;
@@ -63,7 +63,7 @@ function fmtSpan(ms: number): string {
  * seconds. Talk time is measured from the ANSWER, not from the INVITE, so
  * however long it rang is not counted as conversation.
  */
-function callDuration(c: CallSummary): { text: string; live: boolean; title: string } {
+export function callDuration(c: CallSummary): { text: string; live: boolean; title: string } {
   if (c.answerTime) {
     const from = new Date(c.answerTime).getTime();
     if (c.terminatedAt) {

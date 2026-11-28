@@ -37,7 +37,7 @@ interface EsimFormState {
   smsp: string;
 }
 
-function emptyForm(): EsimFormState {
+export function emptyForm(): EsimFormState {
   return {
     iccid: '', imsi: '', ki: '', configName: '',
     opc: '', msisdn: '', hplmnList: '', ehplmnList: '', oplmnList: '', fplmnList: '',
@@ -47,7 +47,7 @@ function emptyForm(): EsimFormState {
   };
 }
 
-function fromSubscriber(sub: Subscriber): EsimFormState {
+export function fromSubscriber(sub: Subscriber): EsimFormState {
   return {
     ...emptyForm(),
     iccid: sub.iccid ?? '',
@@ -58,7 +58,7 @@ function fromSubscriber(sub: Subscriber): EsimFormState {
   };
 }
 
-function splitList(value: string): string[] {
+export function splitList(value: string): string[] {
   return value.split(',').map((s) => s.trim()).filter(Boolean);
 }
 
@@ -68,7 +68,7 @@ function splitList(value: string): string[] {
 // empty strings/arrays, matching the schema's "fully optional" semantics.
 // encryptionMode is intentionally never sent — Simlessly defaults to 1
 // (plaintext) when the field is omitted, which is always what we want.
-function buildSimlesslyJson(form: EsimFormState): Record<string, unknown> {
+export function buildSimlesslyJson(form: EsimFormState): Record<string, unknown> {
   const json: Record<string, unknown> = {
     iccid: form.iccid,
     imsi: form.imsi,

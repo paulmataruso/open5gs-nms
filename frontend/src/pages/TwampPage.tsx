@@ -29,7 +29,7 @@ function LogTerminal({ lines }: { lines: string }) {
   );
 }
 
-function fmtMs(v: number | undefined): string {
+export function fmtMs(v: number | undefined): string {
   return v === undefined ? '—' : `${v.toFixed(2)} ms`;
 }
 
@@ -476,7 +476,7 @@ function ServerSection({ onInstall, installActing, installStreamLog }: {
   );
 }
 
-function fmtVal(v: number | undefined, digits = 2): string {
+export function fmtVal(v: number | undefined, digits = 2): string {
   return v === undefined ? '—' : v.toFixed(digits);
 }
 
@@ -690,10 +690,10 @@ function InfoStatsSection({ targets }: { targets: TwampTarget[] }) {
   );
 }
 
-function fmtMsOrDash(v: number | null | undefined): string {
+export function fmtMsOrDash(v: number | null | undefined): string {
   return v === null || v === undefined ? '—' : `${v.toFixed(2)} ms`;
 }
-function fmtPct(v: number | null | undefined): string {
+export function fmtPct(v: number | null | undefined): string {
   return v === null || v === undefined ? '—' : `${(v * 100).toFixed(2)}%`;
 }
 
@@ -702,7 +702,7 @@ type HistorySortKey = 'name' | 'sampleCount' | 'avgRttMs' | 'minRttMs' | 'maxRtt
 const DEFAULT_HISTORY_RANGE: TimeRangeValue = { type: 'relative', ms: 24 * 60 * 60 * 1000, label: 'Last 24 hours' };
 
 // Relative ranges re-anchor to "now" on every load; absolute ranges are fixed.
-function resolveRange(timeRange: TimeRangeValue): { from: number; to: number } {
+export function resolveRange(timeRange: TimeRangeValue): { from: number; to: number } {
   if (timeRange.type === 'absolute') return { from: timeRange.from.getTime(), to: timeRange.to.getTime() };
   const to = Date.now();
   return { from: to - timeRange.ms, to };
@@ -716,20 +716,20 @@ function resolveRange(timeRange: TimeRangeValue): { from: number; to: number } {
 // server-side auto-bucketing here doesn't always land the first/last bucket
 // on the same wall-clock minute the way Traffic History's clean 15-minute-
 // aligned buckets do — that's luck, not a fix, so it gets the same threshold.
-function bucketLabeller(from: number, to: number): (ts: number) => string {
+export function bucketLabeller(from: number, to: number): (ts: number) => string {
   const showDate = to - from >= 24 * 60 * 60 * 1000;
   return ts => new Date(ts).toLocaleString(undefined, showDate
     ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
     : { hour: '2-digit', minute: '2-digit' });
 }
 
-function fmtInt(v: number | null | undefined): string {
+export function fmtInt(v: number | null | undefined): string {
   return v === null || v === undefined ? '—' : v.toLocaleString();
 }
-function fmtNum(v: number | null | undefined, digits = 2): string {
+export function fmtNum(v: number | null | undefined, digits = 2): string {
   return v === null || v === undefined ? '—' : v.toFixed(digits);
 }
-function fmtWhen(ms: number | null | undefined): string {
+export function fmtWhen(ms: number | null | undefined): string {
   return ms === null || ms === undefined
     ? '—'
     : new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });

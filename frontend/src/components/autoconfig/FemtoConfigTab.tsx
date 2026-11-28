@@ -18,7 +18,7 @@ import { firstAddress } from '../config/editors/address-field';
 const POLL_INTERVAL_MS = 30_000;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-function formatLastInform(ts: string | null): string {
+export function formatLastInform(ts: string | null): string {
   if (!ts) return 'Never';
   const d    = new Date(ts);
   const diff = Math.floor((Date.now() - d.getTime()) / 1000);
@@ -102,7 +102,7 @@ interface SercommForm {
   enable256QAM: boolean;
 }
 
-function radioToForm(r: SercommRadio, mmeIpFallback = ''): SercommForm {
+export function radioToForm(r: SercommRadio, mmeIpFallback = ''): SercommForm {
   // Convert microdegrees (×10⁶) back to decimal degrees for display
   const latRaw = r.latitude  ? parseFloat(r.latitude)  : null;
   const lonRaw = r.longitude ? parseFloat(r.longitude) : null;
@@ -160,7 +160,7 @@ function radioToForm(r: SercommRadio, mmeIpFallback = ''): SercommForm {
 // Default SAS URL for Sercomm — HTTPS on port 8443
 const DEFAULT_SERCOMM_SAS_URL = `https://${window.location.hostname}:8443/sas/v1.2`;
 
-function formToInput(f: SercommForm): SercommProvisionInput {
+export function formToInput(f: SercommForm): SercommProvisionInput {
   return {
     mcc: f.mcc.trim(), mnc: f.mnc.trim(), tac: f.tac.trim(), mmeIp: f.mmeIp.trim(), mmeCfgIdList: f.mmeCfgIdList.trim(),
     earfcn: f.earfcn.trim(), earfcn2: f.earfcn2.trim(),

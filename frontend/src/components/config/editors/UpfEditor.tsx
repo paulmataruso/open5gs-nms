@@ -26,7 +26,7 @@ interface RemoteUpfForm {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function isLoopback(ip: string): boolean {
+export function isLoopback(ip: string): boolean {
   return ip.startsWith('127.') || ip === 'localhost';
 }
 
@@ -66,7 +66,7 @@ function FieldRow({
 
 // ── YAML Generator ────────────────────────────────────────────────────────────
 
-function generateRemoteUpfYaml(form: RemoteUpfForm, smfDisplayAddress: string): string {
+export function generateRemoteUpfYaml(form: RemoteUpfForm, smfDisplayAddress: string): string {
   const lines: string[] = [];
 
   lines.push(`logger:`);

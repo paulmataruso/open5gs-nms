@@ -24,13 +24,13 @@ interface RemoteSgwuForm {
   logPath:     string;
 }
 
-function isLoopback(ip: string): boolean {
+export function isLoopback(ip: string): boolean {
   return ip.startsWith('127.') || ip === 'localhost';
 }
 
 // ── YAML Generator ────────────────────────────────────────────────────────────
 
-function generateRemoteSgwuYaml(form: RemoteSgwuForm, sgwcDisplayAddress: string): string {
+export function generateRemoteSgwuYaml(form: RemoteSgwuForm, sgwcDisplayAddress: string): string {
   const lines: string[] = [];
 
   lines.push(`logger:`);

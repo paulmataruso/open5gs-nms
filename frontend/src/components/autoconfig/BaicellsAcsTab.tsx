@@ -15,7 +15,7 @@ import { clsx } from 'clsx';
 const POLL_INTERVAL_MS = 30_000;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-function formatLastInform(ts: string | null): string {
+export function formatLastInform(ts: string | null): string {
   if (!ts) return 'Never';
   const d    = new Date(ts);
   const diff = Math.floor((Date.now() - d.getTime()) / 1000);
@@ -60,7 +60,7 @@ interface GrantCrossCheck {
 // there is no CBSD lookup to do first. `low`/`high` are Hz and
 // `grantExpireTime` is epoch milliseconds (SASBench stores every timestamp
 // that way), unlike the ISO string the NMS's own former SAS returned.
-function crossCheckGrant(radio: BaicellsRadio, grants: SasGrant[]): GrantCrossCheck {
+export function crossCheckGrant(radio: BaicellsRadio, grants: SasGrant[]): GrantCrossCheck {
   const activeGrants = grants.filter(
     g => g.serial === radio.serial
       && (!radio.sasFccId || g.fccId === radio.sasFccId)
@@ -401,12 +401,12 @@ const NeighborCellTable: React.FC<{ rows: NeighborCellEntry[] }> = ({ rows }) =>
 // multi-MME pool and stays allowed. Enforced here for fast feedback and
 // again server-side as the real gate (never trust client-side validation
 // alone for a write that reaches real hardware).
-function nextFreeMmePoolIndex(rows: MmePoolEntry[]): number | null {
+export function nextFreeMmePoolIndex(rows: MmePoolEntry[]): number | null {
   for (let i = 1; i <= 16; i++) if (!rows.some(r => r.index === i)) return i;
   return null;
 }
 
-function validateMmePoolTable(rows: MmePoolEntry[]): string[] {
+export function validateMmePoolTable(rows: MmePoolEntry[]): string[] {
   const errors: string[] = [];
   const seen = new Map<string, number>();
   for (const r of rows) {

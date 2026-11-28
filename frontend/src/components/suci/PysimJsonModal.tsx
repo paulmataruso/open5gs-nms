@@ -10,7 +10,7 @@ interface PysimJsonModalProps {
   onClose: () => void;
 }
 
-function buildPysimJson(keys: HnetKey[]) {
+export function buildPysimJson(keys: HnetKey[]) {
   // Only include keys that have a valid extracted public key
   const validKeys = keys.filter(k => k.publicKeyHex && k.fileExists);
 

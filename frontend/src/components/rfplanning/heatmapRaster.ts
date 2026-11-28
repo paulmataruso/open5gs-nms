@@ -52,7 +52,7 @@ export function colorForValue(value: number, legend: LegendStop[]): string {
   return legend[legend.length - 1].color;
 }
 
-function hexToRgb(hex: string): [number, number, number] {
+export function hexToRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
@@ -79,15 +79,15 @@ function hexToRgb(hex: string): [number, number, number] {
  * dirt on the map rather than a gradient. Oklab is perceptually uniform, so
  * the midpoint between two anchors looks like the midpoint.
  */
-function srgbToLinear(c: number): number {
+export function srgbToLinear(c: number): number {
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 }
 
-function linearToSrgb(c: number): number {
+export function linearToSrgb(c: number): number {
   return c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055;
 }
 
-function rgbToOklab([r, g, b]: [number, number, number]): [number, number, number] {
+export function rgbToOklab([r, g, b]: [number, number, number]): [number, number, number] {
   const lr = srgbToLinear(r / 255);
   const lg = srgbToLinear(g / 255);
   const lb = srgbToLinear(b / 255);
@@ -101,7 +101,7 @@ function rgbToOklab([r, g, b]: [number, number, number]): [number, number, numbe
   ];
 }
 
-function oklabToRgb([L, A, B]: [number, number, number]): [number, number, number] {
+export function oklabToRgb([L, A, B]: [number, number, number]): [number, number, number] {
   const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
   const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
   const s = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3;

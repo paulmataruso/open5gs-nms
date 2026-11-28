@@ -36,7 +36,7 @@ const TDD_PATTERNS = [
 
 type TddPatternKey = typeof TDD_PATTERNS[number]['key'];
 
-function detectTddPattern(
+export function detectTddPattern(
   dlSlot: string, ulSlot: string, dlSym: string, ulSym: string,
   np2: string, dlSlot2: string, ulSlot2: string, dlSym2: string, ulSym2: string,
 ): TddPatternKey {
@@ -52,7 +52,7 @@ function detectTddPattern(
 // Unlike `parseInt(x) || undefined`, this preserves an explicit "0" as a real value
 // instead of treating it as unset (0 is falsy, so `0 || undefined` silently becomes
 // undefined — a real bug for TDD fields where several verified presets need 0).
-function numOrUndef(s: string): number | undefined {
+export function numOrUndef(s: string): number | undefined {
   if (s === '') return undefined;
   const n = parseInt(s);
   return isNaN(n) ? undefined : n;
@@ -85,7 +85,7 @@ interface ArfcnOption {
   upperMhz:  number;
 }
 
-function calcArfcnOptions(bwMhz: CalcBw, band: number = 48): ArfcnOption[] {
+export function calcArfcnOptions(bwMhz: CalcBw, band: number = 48): ArfcnOption[] {
   const info = NR_BAND_INFO[band];
   if (!info) return [];
   const halfBw    = bwMhz / 2;
@@ -200,7 +200,7 @@ function ArfcnCalculator() {
   );
 }
 
-function validateArfcn(arfcnStr: string, bwMhzStr: string, bandStr: string): ArfcnCheck {
+export function validateArfcn(arfcnStr: string, bwMhzStr: string, bandStr: string): ArfcnCheck {
   if (!arfcnStr || arfcnStr === '0') return { valid: true };
   const arfcn = parseInt(arfcnStr);
   const bwMhz = parseInt(bwMhzStr) || 0;
@@ -257,7 +257,7 @@ function validateArfcn(arfcnStr: string, bwMhzStr: string, bandStr: string): Arf
 
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-function formatLastInform(ts: string | null): string {
+export function formatLastInform(ts: string | null): string {
   if (!ts) return 'Never';
   const d    = new Date(ts);
   const diff = Math.floor((Date.now() - d.getTime()) / 1000);
@@ -267,7 +267,7 @@ function formatLastInform(ts: string | null): string {
   return d.toLocaleDateString();
 }
 
-function getNRRfStatus(d: SercommNRDevice): 'on' | 'off' | 'offline' {
+export function getNRRfStatus(d: SercommNRDevice): 'on' | 'off' | 'offline' {
   const fiveMin = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   if (!d.lastInform || d.lastInform < fiveMin) return 'offline';
   return d.nrConfig.adminState === 'UNLOCKED' ? 'on' : 'off';
@@ -395,7 +395,7 @@ function defaultForm(d: SercommNRDevice): NRForm {
   };
 }
 
-function computedPlmn(mcc: string, mnc: string): string {
+export function computedPlmn(mcc: string, mnc: string): string {
   if (!mcc || !mnc) return '';
   return `${mcc}${mnc.padStart(mnc.length >= 3 ? 3 : 2, '0')}`;
 }

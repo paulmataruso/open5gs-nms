@@ -512,7 +512,7 @@ const COMMON_MCC_OPTIONS = [
 ];
 
 // Generate random hex string of specified length
-function randomHex(length: number): string {
+export function randomHex(length: number): string {
   const bytes = new Uint8Array(length / 2);
   crypto.getRandomValues(bytes);
   return Array.from(bytes).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join('');
@@ -521,7 +521,7 @@ function randomHex(length: number): string {
 // Generate ICCID (Integrated Circuit Card Identifier)
 // Format: 89 (Telecom) + CC (Country Code) + II (Issuer) + XXXXXXXXXXXX (Account) + C (Checksum)
 // Standard is 19-20 digits total
-function generateICCID(mcc: string, issuer: string, accountNumber?: string): string {
+export function generateICCID(mcc: string, issuer: string, accountNumber?: string): string {
   const mii = '89'; // Major Industry Identifier - Telecom
   
   // Country code from MCC
@@ -537,11 +537,16 @@ function generateICCID(mcc: string, issuer: string, accountNumber?: string): str
   
   const partial = mii + countryCode + issuer + account;
   
-  // Luhn checksum algorithm
+  // Luhn check-digit computation (ITU-T E.118). Double every SECOND digit
+  // counting from the rightmost PAYLOAD digit -- i.e. the rightmost payload
+  // digit IS doubled, because in the finished ICCID it sits one place left of
+  // the check digit. Using the other parity here (the rule for VALIDATING a
+  // number that already carries its check digit) yields a digit that fails a
+  // standard Luhn check: payload 7992739871 gave 4 where the real rule gives 3.
   let sum = 0;
   for (let i = partial.length - 1; i >= 0; i--) {
     let digit = parseInt(partial[i]);
-    if ((partial.length - i) % 2 === 0) {
+    if ((partial.length - i) % 2 === 1) {
       digit *= 2;
       if (digit > 9) digit -= 9;
     }
@@ -1347,7 +1352,7 @@ function GroupModal({
 }
 
 // Decode ICCID for display
-function decodeICCID(iccid: string): string {
+export function decodeICCID(iccid: string): string {
   if (iccid.length < 10) return 'Invalid ICCID';
   
   const mii = iccid.substring(0, 2);
@@ -1361,7 +1366,7 @@ function decodeICCID(iccid: string): string {
 
 // Generate IMSI (International Mobile Subscriber Identity)
 // Format: MCC (3 digits) + MNC (2-3 digits) + MSIN (9-10 digits)
-function generateIMSI(mcc: string, mnc: string): string {
+export function generateIMSI(mcc: string, mnc: string): string {
   const msinLength = 15 - mcc.length - mnc.length; // Total IMSI is 15 digits
   const msin = Array.from({ length: msinLength }, () => Math.floor(Math.random() * 10)).join('');
   return mcc + mnc + msin;

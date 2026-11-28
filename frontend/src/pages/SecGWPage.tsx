@@ -26,7 +26,7 @@ import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { ipPlanApi } from '../api/ip-plan';
 import { useEscapeKey } from '../hooks/useKeyboardA11y';
 
-function optionLabel<T extends string>(options: { label: string; value: T }[], value: T): string {
+export function optionLabel<T extends string>(options: { label: string; value: T }[], value: T): string {
   return options.find(o => o.value === value)?.label ?? value;
 }
 
@@ -514,13 +514,13 @@ function SetupTab({ status, refresh }: { status: SecGwStatus | null; refresh: ()
 
 // ── Add Radio modal ────────────────────────────────────────────────────────────
 
-function generateRandomPsk(): string {
+export function generateRandomPsk(): string {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 }
 
-const randChar = (set: string): string => set[crypto.getRandomValues(new Uint32Array(1))[0] % set.length];
+export const randChar = (set: string): string => set[crypto.getRandomValues(new Uint32Array(1))[0] % set.length];
 
 // Nokia's own IPsec page rejects a plain hex PSK — confirmed live (2026-08-14) via the
 // radio's own validation error: min 8/max 128 chars, >=2 digits, both upper and lower
@@ -530,7 +530,7 @@ const randChar = (set: string): string => set[crypto.getRandomValues(new Uint32A
 // Uses rejection sampling rather than constructing-then-patching a candidate — an earlier
 // version tried to fix up shuffled duplicates in place, which could silently overwrite one
 // of the two required digits and produce a PSK that still failed Nokia's own check.
-function generateNokiaPsk(): string {
+export function generateNokiaPsk(): string {
   const LOWER = 'abcdefghijkmnpqrstuvwxyz';
   const UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const DIGITS = '23456789';
@@ -548,7 +548,7 @@ function generateNokiaPsk(): string {
 
 // Mirrors Nokia's own validation rule (see generateNokiaPsk's comment) so a manually-typed
 // PSK gets caught here instead of only failing later when pasted into the radio's page.
-function nokiaPskError(psk: string): string | null {
+export function nokiaPskError(psk: string): string | null {
   if (psk.length < 8 || psk.length > 128) return 'PSK must be 8-128 characters';
   if (/[\s"']/.test(psk)) return 'PSK cannot contain spaces or quotation marks';
   if ((psk.match(/\d/g) ?? []).length < 2) return 'PSK needs at least 2 digits';
