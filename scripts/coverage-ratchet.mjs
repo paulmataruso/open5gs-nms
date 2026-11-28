@@ -25,6 +25,18 @@
 // first time a test reaches it. At 0.04% the file is nearly empty, and it
 // grows into the real record of the climb.
 //
+// A FLOOR IS MEASURED WHERE IT IS ENFORCED. Coverage is not identical across
+// environments: several backend tests mock `fs` for their own target path
+// while delegating every other path to the real one, so code under test that
+// probes /proc/1/root/... branches differently on a host running a live
+// Open5GS deployment than on a bare CI runner. The tests pass either way --
+// only which statements execute differs. Measured when this gate was added:
+// 9,340 covered backend statements here against 9,321 on CI, over six files,
+// with no file higher on CI. So the backend floor carries the CI figures and a
+// local run reports those six as "gained", which passes. Baselining the local
+// number instead makes CI fail on a tree nobody changed, which is why the
+// "gained" message below says not to raise a file you did not touch.
+//
 //   cd frontend && npm run -s test:coverage && node ../scripts/coverage-ratchet.mjs frontend
 //   cd backend  && npm run -s test:coverage && node ../scripts/coverage-ratchet.mjs backend
 //
@@ -207,7 +219,13 @@ if (lost.length) {
 const gained = Object.entries(covered).filter(([f, n]) => (prev[f] ?? 0) < n).length;
 if (gained) {
   console.log(`${label}\n${gained} file(s) gained coverage. Raise the floor in the same commit:\n` +
-    `  ${COVERAGE_CMD} && node ../scripts/coverage-ratchet.mjs ${workspace} --update`);
+    `  ${COVERAGE_CMD} && node ../scripts/coverage-ratchet.mjs ${workspace} --update\n` +
+    'If a file you did not touch reads as gained, do NOT raise it from a local\n' +
+    'run: coverage is environment-dependent where a test mocks fs for its own\n' +
+    'path but delegates others to the real one, so a host with a live Open5GS\n' +
+    'deployment covers MORE than CI and a locally-raised floor fails there on a\n' +
+    'tree nobody changed. The floor belongs at the CI figure — see\n' +
+    'coverage-baseline.json\'s own comment.');
   process.exit(0);
 }
 

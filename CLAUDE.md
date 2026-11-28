@@ -1756,6 +1756,19 @@ Full detail on any of these: `docs/features.md`.
   otherwise read the other workspace's report, find nothing lost, and PASS
   while checking the wrong tree. A baseline with no block for the workspace
   exits 2 rather than treating an absent floor as "nothing lost".
+  **The backend floor is measured on CI, not on this host, and six entries
+  deliberately carry a LOWER figure than a local run produces.** Coverage is
+  not identical across environments: several backend tests mock `fs` for their
+  own target path while delegating every other path to the real one, so code
+  under test that probes `/proc/1/root/...` branches differently on this host
+  (a live Open5GS deployment) than on a bare runner. The tests pass either way
+  — only which statements execute differs. Measured: 9,340 covered backend
+  statements here against 9,321 on CI, over `pcap.ts`,
+  `ran/qci-hw-test-runner.ts`, `tun-management.ts`, `ims-controller.ts`,
+  `pstn-controller.ts` and `sms-controller.ts`, with no file higher on CI. So a
+  local run reports those six as "gained", which passes. **Do not run
+  `--update` to clear that** — it raises the floor above what CI can reach and
+  fails it on a tree nobody changed. The script's own "gained" message says so.
   **Each `test:coverage` IS that workspace's test gate**, not an extra run —
   gating on a separate second run would pay for the suite twice to learn
   nothing new. On the backend that costs 218s against 130s for plain
