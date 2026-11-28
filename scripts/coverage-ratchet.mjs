@@ -1,8 +1,15 @@
 #!/usr/bin/env node
-// Coverage ratchet: a one-way floor on frontend test coverage, PER FILE.
+// Coverage ratchet: a one-way floor on test coverage, PER FILE, PER WORKSPACE.
 //
-// Sibling of lint-ratchet.mjs, and the mechanism vitest.config.ts's coverage
-// block says is "not built yet" while deliberately leaving `thresholds` unset.
+// Sibling of lint-ratchet.mjs, and takes a workspace argument the same way it
+// does: `coverage-ratchet.mjs <frontend|backend> [--update]`. The two
+// workspaces share this file and one baseline, with a block each, exactly as
+// lint-baseline.json carries one block per workspace.
+//
+// There is deliberately NO default workspace. Defaulting would mean a typo, or
+// a caller that forgot the argument, silently measures the other workspace --
+// and since each workspace's report lives at its own path, that reads as
+// "nothing lost" and PASSES while checking the wrong tree.
 //
 // Why per file rather than a global percentage. The honest starting number is
 // about 0.08%, and the goal is 100%, so the gate has to survive a long climb.
@@ -18,9 +25,10 @@
 // first time a test reaches it. At 0.04% the file is nearly empty, and it
 // grows into the real record of the climb.
 //
-//   cd frontend && npm run -s test:coverage && node ../scripts/coverage-ratchet.mjs
+//   cd frontend && npm run -s test:coverage && node ../scripts/coverage-ratchet.mjs frontend
+//   cd backend  && npm run -s test:coverage && node ../scripts/coverage-ratchet.mjs backend
 //
-// `--update` rewrites the baseline instead of checking it.
+// `--update` rewrites that workspace's block instead of checking it.
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -28,10 +36,22 @@ import { dirname, join, relative } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BASELINE = join(ROOT, 'coverage-baseline.json');
-const SUMMARY = join(ROOT, 'frontend', 'coverage', 'coverage-summary.json');
 
+const WORKSPACES = ['frontend', 'backend'];
 const args = process.argv.slice(2);
 const update = args.includes('--update');
+const workspace = args.find((a) => !a.startsWith('--'));
+
+if (!workspace || !WORKSPACES.includes(workspace)) {
+  console.error('usage: coverage-ratchet.mjs <frontend|backend> [--update]');
+  process.exit(2);
+}
+
+const SUMMARY = join(ROOT, workspace, 'coverage', 'coverage-summary.json');
+// Each workspace produces coverage through its own runner, so the command to
+// re-make a missing report differs. Naming the wrong one sends a reader to a
+// command that cannot produce the file they are missing.
+const COVERAGE_CMD = `cd ${workspace} && npm run -s test:coverage`;
 
 if (!existsSync(SUMMARY)) {
   // The same discipline as lint-ratchet's "no JSON on stdin": a missing
@@ -39,7 +59,7 @@ if (!existsSync(SUMMARY)) {
   // reporting that as a pass — or, with --update, writing a baseline of
   // nothing — is worse than failing.
   console.error(`coverage: no ${relative(ROOT, SUMMARY)} — the coverage run did not produce a report.`);
-  console.error('Run `cd frontend && npm run -s test:coverage` first.');
+  console.error(`Run \`${COVERAGE_CMD}\` first.`);
   process.exit(2);
 }
 
@@ -83,7 +103,9 @@ if (foreign.length) {
   process.exit(2);
 }
 
-// STATEMENTS and LINES only, deliberately. Measured on the first real run:
+// STATEMENTS and LINES only, deliberately -- for BOTH workspaces, though the
+// reason is sharpest on the frontend. Measured on the frontend's first real
+// run:
 // 210 files in the report, 2 with any coverage, and v8 synthesises statement
 // and line totals for a file it never loaded but NOT branch or function
 // totals. So the report read `branches 17.62%` and `functions 11.37%` while
@@ -91,6 +113,14 @@ if (foreign.length) {
 // two loaded files, not of the frontend, and they will keep LOOKING high and
 // drifting as the loaded set changes. Reporting them next to the real number
 // would invite exactly the wrong conclusion.
+//
+// The backend runs jest with the BABEL provider, where branch and function
+// totals are real rather than synthesised -- so this is a stricter rule than
+// that workspace needs. It is kept uniform on purpose: one shape, one
+// comparison, and no per-workspace exception for a future reader to have to
+// hold in mind. (The backend is on babel because v8 was measured at 3,144s
+// against babel's 634s there AND reported 97,967 lines against the real
+// 31,359, since with ts-jest it instruments transpiled output.)
 const shape = {
   files: Object.keys(covered).length,
   statements: total.covered,
@@ -104,13 +134,15 @@ const shape = {
 if (update) {
   const next = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, 'utf-8')) : {};
   next._comment = [
-    'Per-file covered-STATEMENT counts for the frontend. A one-way floor: a',
-    'file listed here may not come back with fewer covered statements than it',
-    'has now. A file absent from `perFile` has no coverage to protect and is',
-    'free to stay that way, so adding an untested page never fails this gate.',
+    'Per-file covered-STATEMENT counts, one block per workspace. A one-way',
+    'floor: a file listed here may not come back with fewer covered statements',
+    'than it has now. A file absent from `perFile` has no coverage to protect',
+    'and is free to stay that way, so adding an untested file never fails this',
+    'gate.',
     '',
-    'Written by scripts/coverage-ratchet.mjs --update. The `total` block is',
-    'reporting only — the gate is `perFile`.',
+    'Written by scripts/coverage-ratchet.mjs <workspace> --update, which',
+    'rewrites only that workspace\'s block. Each `total` is reporting only —',
+    'the gate is `perFile`.',
     '',
     'Only statements and lines are reported. v8 synthesises those totals for a',
     'file it never loaded, but not branch or function totals, so a branches or',
@@ -119,10 +151,12 @@ if (update) {
     'statements, which is a number that can only mislead.',
   ];
   next.measuredAt = new Date().toISOString().slice(0, 10);
-  next.total = shape;
-  next.perFile = Object.fromEntries(Object.entries(covered).sort(([a], [b]) => a.localeCompare(b)));
+  next[workspace] = {
+    total: shape,
+    perFile: Object.fromEntries(Object.entries(covered).sort(([a], [b]) => a.localeCompare(b))),
+  };
   writeFileSync(BASELINE, JSON.stringify(next, null, 2) + '\n');
-  console.log(`coverage: baseline updated -> ${shape.files} covered file(s), ` +
+  console.log(`coverage[${workspace}]: baseline updated -> ${shape.files} covered file(s), ` +
     `${shape.statements}/${shape.statementsTotal} statements (${shape.pct.statements}%)`);
   process.exit(0);
 }
@@ -132,11 +166,23 @@ if (!existsSync(BASELINE)) {
   process.exit(2);
 }
 const baseline = JSON.parse(readFileSync(BASELINE, 'utf-8'));
-const prev = baseline.perFile ?? {};
+const block = baseline[workspace];
+// A workspace with no block has nothing to compare against. Treating that as
+// an empty floor would PASS -- and pass loudest exactly when someone has just
+// added a workspace, or renamed one, and most needs to be told. The frontend
+// block also moved here from the top level, so a stale baseline in that older
+// shape must fail rather than silently protect nothing.
+if (!block?.perFile) {
+  console.error(`coverage[${workspace}]: no baseline block for this workspace in ` +
+    `${relative(ROOT, BASELINE)}.\nRun \`${COVERAGE_CMD}\` then ` +
+    `\`node scripts/coverage-ratchet.mjs ${workspace} --update\` to set one.`);
+  process.exit(2);
+}
+const prev = block.perFile;
 
-const label = `coverage: ${shape.files} covered file(s), ` +
+const label = `coverage[${workspace}]: ${shape.files} covered file(s), ` +
   `${shape.statements}/${shape.statementsTotal} statements (${shape.pct.statements}%) ` +
-  `— baseline ${baseline.total?.files ?? '?'} file(s), ${baseline.total?.statements ?? '?'} statements`;
+  `— baseline ${block.total?.files ?? '?'} file(s), ${block.total?.statements ?? '?'} statements`;
 
 const lost = [];
 for (const [file, was] of Object.entries(prev)) {
@@ -161,7 +207,7 @@ if (lost.length) {
 const gained = Object.entries(covered).filter(([f, n]) => (prev[f] ?? 0) < n).length;
 if (gained) {
   console.log(`${label}\n${gained} file(s) gained coverage. Raise the floor in the same commit:\n` +
-    '  cd frontend && npm run -s test:coverage && node ../scripts/coverage-ratchet.mjs --update');
+    `  ${COVERAGE_CMD} && node ../scripts/coverage-ratchet.mjs ${workspace} --update`);
   process.exit(0);
 }
 

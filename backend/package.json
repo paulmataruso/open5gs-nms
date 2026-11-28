@@ -14,7 +14,7 @@
     "format": "prettier --write 'src/**/*.ts'",
     "test": "jest --runInBand",
     "test:watch": "jest --watch",
-    "test:coverage": "jest --coverage"
+    "test:coverage": "jest --runInBand --coverage"
   },
   "jest": {
     "preset": "ts-jest",
@@ -26,6 +26,16 @@
       "ts",
       "js",
       "json"
+    ],
+    "coverageProvider": "babel",
+    "coverageReporters": [
+      "text-summary",
+      "json-summary"
+    ],
+    "collectCoverageFrom": [
+      "src/**/*.ts",
+      "!src/**/__tests__/**",
+      "!src/**/*.d.ts"
     ]
   },
   "dependencies": {

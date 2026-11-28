@@ -71,8 +71,27 @@ jobs:
       # --runInBand comes from the existing `npm test` script. Left serial
       # deliberately: the suite is ~71s, and serial removes any shared-state
       # surprise on a 2-core runner.
+      #
+      # `test:coverage` is that same --runInBand run with coverage on, so it is
+      # the test gate AND the input to the coverage floor below -- running the
+      # suite twice would pay for it twice to learn nothing new. It is the same
+      # arrangement the frontend job uses, and scripts/verify.sh mirrors both.
+      #
+      # This makes the job slower, and deliberately: measured locally at 130s
+      # plain against ~11min with coverage, because ts-jest re-transpiles under
+      # babel instrumentation. Do NOT reach for the v8 provider to win it back
+      # -- measured at 3,144s, worse than babel, and it reports a line total
+      # over 3x the real one because with ts-jest it instruments transpiled
+      # output.
       - name: Tests
-        run: npm test
+        run: npm run test:coverage
+
+      # Per file, like the frontend's: a new untested backend file never fails
+      # this job, only a file that had coverage and lost it. That is the whole
+      # point -- the backend holds every host-config write, so a test quietly
+      # disappearing from one matters more here than anywhere else.
+      - name: Coverage floor
+        run: node ../scripts/coverage-ratchet.mjs backend
 
   frontend:
     # This job NAME is load-bearing and must not be changed casually, despite
@@ -146,7 +165,7 @@ jobs:
         run: npm run test:coverage
 
       - name: Coverage floor
-        run: node ../scripts/coverage-ratchet.mjs
+        run: node ../scripts/coverage-ratchet.mjs frontend
 
   # Lint is NOT a pass/fail gate yet — the backend carries thousands of
   # pre-existing findings, and a permanently red check is a check everyone

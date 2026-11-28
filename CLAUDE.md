@@ -1742,12 +1742,28 @@ Full detail on any of these: `docs/features.md`.
 - **Run `scripts/verify.sh` before pushing, not a subset of the gates.** It
   runs exactly what CI runs, in CI's order, and like CI it runs every check
   before reporting a verdict rather than stopping at the first failure. There
-  are **nine** of them as of 2026-11-28: deps match lockfile, backend
+  are **ten** of them as of 2026-11-28: deps match lockfile, backend
   typecheck, backend tests, frontend build, frontend tests, ratchet backend,
-  ratchet frontend, coverage floor, changed lines. A full run takes roughly
-  12-15 minutes on this host, so start it in the background and wait on
+  ratchet frontend, coverage backend, coverage frontend, changed lines. A full
+  run takes roughly 14-17 minutes on this host, so start it in the background
+  and wait on
   `pgrep -f '^bash scripts/verify.sh'` — anchor that pattern, or the waiter
-  matches itself and returns immediately. Three
+  matches itself and returns immediately.
+  **Both coverage gates are PER FILE and take a mandatory workspace argument**
+  (`coverage-ratchet.mjs backend|frontend`), sharing one
+  `coverage-baseline.json` with a block each, exactly as `lint-baseline.json`
+  does. There is deliberately no default workspace: a forgotten argument would
+  otherwise read the other workspace's report, find nothing lost, and PASS
+  while checking the wrong tree. A baseline with no block for the workspace
+  exits 2 rather than treating an absent floor as "nothing lost".
+  **Each `test:coverage` IS that workspace's test gate**, not an extra run —
+  gating on a separate second run would pay for the suite twice to learn
+  nothing new. On the backend that costs 218s against 130s for plain
+  `npm test`, but the FIRST instrumented run after a dependency change pays a
+  cold ts-jest transform cache and was measured at 634s, which is not a hang.
+  Do not switch the backend to the v8 provider to win that back: measured at
+  3,144s (worse than babel) and it reported 97,967 lines against the real
+  31,359, because with ts-jest it instruments transpiled output. Three
   traps it exists to close, all hit repeatedly in one session: `npx tsc
   --noEmit -p backend/tsconfig.json` reports clean no matter what state a test
   file is in, because that config EXCLUDES `src/**/__tests__/**` and only
