@@ -16,18 +16,24 @@
   ],
   "measuredAt": "2026-11-28",
   "total": {
-    "files": 29,
-    "statements": 1062,
+    "files": 40,
+    "statements": 1915,
     "statementsTotal": 51462,
     "pct": {
-      "statements": 2.06,
-      "lines": 2.06
+      "statements": 3.72,
+      "lines": 3.72
     }
   },
   "perFile": {
+    "frontend/src/api/genieacs.ts": 85,
+    "frontend/src/api/gsm.ts": 114,
+    "frontend/src/api/index.ts": 159,
     "frontend/src/api/modules.ts": 7,
     "frontend/src/api/rfSimulation.ts": 150,
+    "frontend/src/api/secgw.ts": 132,
+    "frontend/src/api/sipTrace.ts": 78,
     "frontend/src/api/suci.ts": 8,
+    "frontend/src/api/validation.ts": 75,
     "frontend/src/App.tsx": 1,
     "frontend/src/components/common/navItems.ts": 1,
     "frontend/src/components/config/editors/address-field.ts": 22,
@@ -47,8 +53,13 @@
     "frontend/src/data/tooltips/smf.ts": 22,
     "frontend/src/data/tooltips/subscriber.ts": 25,
     "frontend/src/data/tooltips/suci.ts": 8,
+    "frontend/src/hooks/useCopyToClipboard.ts": 30,
+    "frontend/src/hooks/useIsMobile.ts": 22,
     "frontend/src/hooks/useKeyboardA11y.ts": 22,
+    "frontend/src/hooks/useLogStream.ts": 90,
     "frontend/src/hooks/useTabHistory.ts": 70,
+    "frontend/src/hooks/useWebSocket.ts": 35,
+    "frontend/src/hooks/useZoomableChartData.ts": 33,
     "frontend/src/mobile/format.ts": 24,
     "frontend/src/mobile/mobileNav.ts": 22,
     "frontend/src/stores/index.ts": 89,
