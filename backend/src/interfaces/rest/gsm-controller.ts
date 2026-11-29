@@ -2,7 +2,6 @@ import { Router, Request, Response } from 'express';
 import { spawn } from 'child_process';
 import { createSocket } from 'dgram';
 import * as fs from 'fs';
-import * as path from 'path';
 import { writeHostCfgGuarded } from '../../infrastructure/system/host-cfg-write';
 import { randomUUID } from 'crypto';
 import pino from 'pino';

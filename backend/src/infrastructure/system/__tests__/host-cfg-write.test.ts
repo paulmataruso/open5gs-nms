@@ -38,11 +38,23 @@ describe('writeHostCfgGuarded', () => {
     expect(backups()).toEqual([]);
   });
 
-  it('keeps only the newest N backups', () => {
+  it('never loses a backup to two writes in the same millisecond', () => {
+    // The stamp is millisecond-resolution. This loop runs well inside one, so
+    // before uniqueBackupPath() the later write overwrote the earlier name and
+    // five writes left four files -- silently discarding the OLDEST copy, which
+    // is the operator's actual pre-edit content.
     fs.writeFileSync(file, 'v0\n');
     for (let i = 1; i <= 5; i++) writeHostCfgGuarded(file, `v${i}\n`);
-    expect(backups()).toHaveLength(3 + 2);      // keep default is 10
-    for (let i = 6; i <= 14; i++) writeHostCfgGuarded(file, `v${i}\n`);
+    expect(backups()).toHaveLength(5);
+    expect(new Set(backups()).size).toBe(5);
+    // and the oldest content is still there
+    const all = backups().map(n => fs.readFileSync(path.join(dir, n), 'utf-8'));
+    expect(all).toContain('v0\n');
+  });
+
+  it('keeps only the newest N backups', () => {
+    fs.writeFileSync(file, 'v0\n');
+    for (let i = 1; i <= 14; i++) writeHostCfgGuarded(file, `v${i}\n`);
     expect(backups().length).toBeLessThanOrEqual(10);
   });
 

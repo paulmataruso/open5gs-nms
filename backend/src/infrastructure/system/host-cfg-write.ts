@@ -60,6 +60,29 @@ export function lostDirectives(
   return lost;
 }
 
+/**
+ * A `.pre-regen-<stamp>` path that does not already exist.
+ *
+ * The stamp is millisecond-resolution, so two regenerations of the same file
+ * inside one millisecond produced the SAME name and the second silently
+ * overwrote the first -- losing the older copy, which is the valuable one
+ * (it is the operator's pre-edit content; the newer is just a previous
+ * generated version). Measured, not theoretical: five successive writes in a
+ * test produced four backups. A suffix is appended rather than switching to a
+ * higher-resolution clock so the names stay sortable as plain strings, which
+ * is what the prune step relies on.
+ */
+function uniqueBackupPath(filePath: string): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const base = `${filePath}.pre-regen-${stamp}`;
+  if (!fs.existsSync(base)) return base;
+  for (let n = 1; n < 1000; n++) {
+    const candidate = `${base}-${String(n).padStart(3, '0')}`;
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+  return `${base}-${process.hrtime.bigint()}`;
+}
+
 export function writeHostCfgGuarded(
   filePath: string,
   content: string,
@@ -72,8 +95,7 @@ export function writeHostCfgGuarded(
       // Only on a real change: an idempotent Configure would otherwise push a
       // genuine pre-edit backup out of the keep window with identical copies.
       if (prev !== content) {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        fs.writeFileSync(`${filePath}.pre-regen-${stamp}`, prev, 'utf-8');
+        fs.writeFileSync(uniqueBackupPath(filePath), prev, 'utf-8');
         if (opts.unmodelledDirectives?.length && opts.onLoss) {
           const lost = lostDirectives(prev, content, opts.unmodelledDirectives);
           if (lost.length > 0) opts.onLoss(lost);
