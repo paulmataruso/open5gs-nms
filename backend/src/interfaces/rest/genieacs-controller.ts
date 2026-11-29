@@ -325,9 +325,17 @@ export function buildSercommTasks(taskUrl: string, input: SercommProvisionInput,
 
     // ── SAS ExtendFreqA (CA mode — auto-select channel and bandwidth per carrier) ─
     // Must always be True for the radio to work correctly, regardless of CA setting
+    // NOTE: ExtendFreqA.GrantMethod is deliberately NOT in this batch -- it is
+    // sent as its own task at the end of the list. No radio in this deployment
+    // exposes that child (verified by refreshObject on the whole _SAS subtree of
+    // both live P27-SCE4255W units and the SCE5164: ExtendFreqA exists, with
+    // Enable + AutoSelectChannelAndBandwidth, but no GrantMethod). A TR-069
+    // SetParameterValues naming an unknown parameter faults the WHOLE request,
+    // so leaving it here would let one unsupported vendor param discard ~100
+    // good ones -- and a partially-provisioned radio is the failure this builder
+    // exists to avoid.
     [`${SFAP}FAPControl.LTE.X_000E8F_SAS.ExtendFreqA.Enable`,                  'True',                            'xsd:boolean'],
     [`${SFAP}FAPControl.LTE.X_000E8F_SAS.ExtendFreqA.AutoSelectChannelAndBandwidth`, 'True',                       'xsd:boolean'],
-    [`${SFAP}FAPControl.LTE.X_000E8F_SAS.ExtendFreqA.GrantMethod`,             input.sasGrantMethod || 'FREQ_GRANT_BY_CARRIER', 'xsd:string'],
 
     // ── SAS (SASParameters) ─────────────────────────────────────────────
     // SAS_ENABLE → xsd:boolean (Sercomm uses True/False not 1/0)
@@ -406,6 +414,12 @@ export function buildSercommTasks(taskUrl: string, input: SercommProvisionInput,
     { url: taskUrl, body: { name: 'setParameterValues', parameterValues: postRebootParams } },
     // Task 3 — force GenieACS to re-walk RRMConfig so cache reflects new CA_Enable value
     { url: taskUrl, body: { name: 'refreshObject', objectName: `${SFAP}FAPControl.LTE.X_000E8F_RRMConfig` } },
+    // Task 4 — GrantMethod on its own, LAST on purpose. Firmware that lacks this
+    // vendor param faults this one request instead of the main batch, and placing
+    // it last means a faulted task cannot stall the queue ahead of Tasks 1-3.
+    { url: taskUrl, body: { name: 'setParameterValues', parameterValues: [
+      [`${SFAP}FAPControl.LTE.X_000E8F_SAS.ExtendFreqA.GrantMethod`, input.sasGrantMethod || 'FREQ_GRANT_BY_CARRIER', 'xsd:string'],
+    ] as Array<[string, string, string]> } },
   ];
 }
 
