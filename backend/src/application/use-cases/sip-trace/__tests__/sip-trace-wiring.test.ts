@@ -101,15 +101,42 @@ describe('SIP tracing config wiring', () => {
    * So the requirement is restated: the builder must set every flag, and a
    * call site must either use the builder or pass the flags itself.
    */
-  const SCSCF_FLAGS = ['sipTracing', 'cdrAccounting', 'voiceCharging'] as const;
+  /**
+   * The generator's OPTIONAL fields ARE its feature flags, read from the
+   * interface declaration itself.
+   *
+   * This replaces a hardcoded ['sipTracing','cdrAccounting','voiceCharging'].
+   * That list could not fail for a NEW flag -- which is the single case this
+   * suite exists to catch. Every field of ScscfIncludeParams is optional, so
+   * adding a 12th flag, wiring it in configureIms() and forgetting
+   * scscfParamsFromState() compiles cleanly, and then any setter-triggered
+   * regeneration silently rewrites scscf.cfg with that feature off. That is
+   * not hypothetical: it is exactly how sipTracing behaved before this suite
+   * existed. Deriving the list means the guard grows with the generator
+   * instead of needing an edit nobody remembers to make.
+   *
+   * Required fields (scscfIp, scscfPort, imsDomain, mcc, mnc) are identity
+   * rather than features, so `?` is the right discriminator.
+   */
+  function declaredScscfFlags(): string[] {
+    const m = /interface ScscfIncludeParams\s*\{([\s\S]*?)\n\}/.exec(IMS_CODE);
+    expect(m).not.toBeNull();
+    const flags = [...m![1].matchAll(/^\s*(\w+)\?\s*:/gm)].map(x => x[1]);
+    // A regex that matched nothing would make every assertion below vacuous.
+    expect(flags).toEqual(expect.arrayContaining(['sipTracing', 'cdrAccounting', 'voiceCharging']));
+    expect(flags.length).toBeGreaterThanOrEqual(6);
+    return flags;
+  }
 
-  it('the shared builder sets every scscf.cfg feature flag', () => {
+  it('the shared builder sets every scscf.cfg feature flag the generator declares', () => {
     const start = IMS_CODE.indexOf('function scscfParamsFromState(');
     expect(start).toBeGreaterThan(-1);
     const body = IMS_CODE.slice(start, IMS_CODE.indexOf('\n}', start));
-    for (const flag of SCSCF_FLAGS) expect(body).toMatch(new RegExp(`${flag}:`));
-    // The SMS mode drives two mutually exclusive fields; either proves it.
-    expect(body).toMatch(/blockImsSms:|routeSmsToVectorcore:/);
+    // Anchored on an assignment, so prose mentioning a flag cannot vouch for it
+    // -- the builder is comment-stripped here, but the anchor matters anyway.
+    for (const flag of declaredScscfFlags()) {
+      expect(body).toMatch(new RegExp(`\\b${flag}\\s*:`));
+    }
   });
 
   it('every scscfIncludeCfg call site supplies the flags, directly or via the builder', () => {

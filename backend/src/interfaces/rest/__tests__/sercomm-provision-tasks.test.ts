@@ -22,7 +22,7 @@ function input(over: Partial<SercommProvisionInput> = {}): SercommProvisionInput
 type Spv = { name: string; parameterValues?: Array<[string, string, string]> };
 const paramsOf = (t: { body: unknown }): Array<[string, string, string]> =>
   (t.body as Spv).parameterValues ?? [];
-const names = (t: { body: unknown }) => paramsOf(t).map(p => p[0]);
+const names = (t: { body: unknown }): string[] => paramsOf(t).map(p => p[0]);
 
 describe('buildSercommTasks — GrantMethod isolation', () => {
   // No radio in this deployment exposes ExtendFreqA.GrantMethod (verified by
