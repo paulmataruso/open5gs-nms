@@ -54,10 +54,35 @@ describe('writeYamlGuarded — never write invalid YAML', () => {
     expect(read()).toBe(before);   // the critical property: untouched
   });
 
-  it('names the backup so the operator can actually recover', () => {
+  // The intent here is unchanged -- the message must be ACTIONABLE -- but it
+  // used to be satisfied by a hardcoded /etc/open5gs/.ims-smf.bak, emitted for
+  // every file the guard protects. So a upf.yaml failure told the operator to
+  // restore the SMF backup, and an hss.yaml failure named a backup that was
+  // never taken. Naming the wrong file is worse than naming none: this message
+  // is read at the one moment something has already gone wrong, and acting on
+  // it means restoring the wrong file over a working one.
+  it('names the backup it was given, so the operator can actually recover', () => {
+    fs.writeFileSync(file, CORRUPT);
+    expect(() => writeYamlGuarded(file, (raw: string) => raw, 'test', [], '/proc/1/root/etc/open5gs/.ims-hss.bak'))
+      .toThrow(/\/etc\/open5gs\/\.ims-hss\.bak/);
+  });
+
+  it('does not name some other file’s backup', () => {
+    fs.writeFileSync(file, CORRUPT);
+    expect(() => writeYamlGuarded(file, (raw: string) => raw, 'test', [], '/proc/1/root/etc/open5gs/.ims-upf.bak'))
+      .not.toThrow(/ims-smf\.bak/);
+  });
+
+  it('admits there is no backup rather than inventing one', () => {
     fs.writeFileSync(file, CORRUPT);
     expect(() => writeYamlGuarded(file, (raw: string) => raw, 'test'))
-      .toThrow(/\.ims-smf\.bak/);
+      .toThrow(/no automatic backup/);
+  });
+
+  it('names the backup on the not-a-mapping path too', () => {
+    fs.writeFileSync(file, '42\n');
+    expect(() => writeYamlGuarded(file, (raw: string) => raw, 'test', [], '/proc/1/root/etc/open5gs/.ims-upf.bak'))
+      .toThrow(/not a mapping[\s\S]*ims-upf\.bak/);
   });
 
   it('refuses a file that parses to something other than a mapping', () => {

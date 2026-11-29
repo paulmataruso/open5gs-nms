@@ -96,6 +96,12 @@ export function getSmsDeliveryMode(): 'sgs' | 'ims' | 'vectorcore' {
 const HOST_IMS_INSTALL_STATE   = '/proc/1/root/etc/open5gs/.ims-install.json';
 const HOST_IMS_SMF_BAK         = '/proc/1/root/etc/open5gs/.ims-smf.bak';
 const HOST_IMS_UPF_BAK         = '/proc/1/root/etc/open5gs/.ims-upf.bak';
+// hss.yaml and pcrf.conf are edited by Configure exactly like smf.yaml and
+// upf.yaml, and had no backup. hss.yaml is one of the four DB-backed NFs, so a
+// bad one takes 4G S6a down; pcrf.conf carries the P-CSCF Rx peer, so losing it
+// costs dedicated QCI=1 voice bearers. Both now get the same one-time copy.
+const HOST_IMS_HSS_BAK         = '/proc/1/root/etc/open5gs/.ims-hss.bak';
+const HOST_IMS_PCRF_BAK        = '/proc/1/root/etc/freeDiameter/.ims-pcrf.bak';
 const HOST_KAMAILIO_PCSCF_DIR  = '/proc/1/root/etc/kamailio_pcscf';
 const HOST_KAMAILIO_SMSC_DIR   = '/proc/1/root/etc/kamailio_smsc';
 const HOST_HSS_YAML            = '/proc/1/root/etc/open5gs/hss.yaml';
@@ -1839,6 +1845,17 @@ export function writeYamlGuarded(
    * against this deployment's own smf.yaml, not by review.
    */
   ownedTopLevelKeys: readonly string[] = [],
+  /**
+   * The one-time backup OF THIS FILE, for the failure message.
+   *
+   * It used to name `/etc/open5gs/.ims-smf.bak` unconditionally, for all three
+   * files this guards. So a upf.yaml failure pointed at the SMF backup and an
+   * hss.yaml failure pointed at a backup that was never taken -- advice given
+   * at the one moment something has already gone wrong, and following it means
+   * restoring the wrong file over a working one. Omit it and the message says
+   * there is no automatic backup rather than inventing one.
+   */
+  backupPath?: string,
 ): void {
   const raw = fs.readFileSync(filePath, 'utf-8');
 
@@ -1851,7 +1868,9 @@ export function writeYamlGuarded(
       `Refusing to ${what}: ${filePath.replace('/proc/1/root', '')} is not valid YAML, so it cannot be edited safely ` +
       `(${String(err).split('\n')[0]}). This deployment was almost certainly hit by the ` +
       `pre-2026-10-11 session-matching bug. Restore it first — a copy from before IMS first ` +
-      `configured it is at /etc/open5gs/.ims-smf.bak — then retry.`,
+      `${backupPath
+        ? `configured it is at ${backupPath.replace('/proc/1/root', '')} — then retry.`
+        : 'there is no automatic backup of this file — then retry.'}`,
     );
   }
   const isMapping = (v: unknown): v is Record<string, unknown> =>
@@ -1863,7 +1882,9 @@ export function writeYamlGuarded(
     throw new Error(
       `Refusing to ${what}: ${filePath.replace('/proc/1/root', '')} parsed to ` +
       `${before === null || before === undefined ? 'nothing' : Array.isArray(before) ? 'a list' : typeof before}, ` +
-      `not a mapping. Restore it (see /etc/open5gs/.ims-smf.bak) and retry.`,
+      `not a mapping. Restore it${backupPath
+        ? ` (see ${backupPath.replace('/proc/1/root', '')})`
+        : ' (no automatic backup of this file exists)'} and retry.`,
     );
   }
 
@@ -3500,11 +3521,12 @@ export async function configureIms(
   // 11. Update SMF yaml
   if (fs.existsSync(HOST_SMF_YAML)) {
     if (!fs.existsSync(HOST_IMS_SMF_BAK)) fs.copyFileSync(HOST_SMF_YAML, HOST_IMS_SMF_BAK);
-    writeYamlGuarded(HOST_SMF_YAML, raw => updateSmfImsSession(raw, pcscfIp, dnsIp), 'add the IMS session to smf.yaml', IMS_OWNED_SMF_TOP_KEYS);
+    writeYamlGuarded(HOST_SMF_YAML, raw => updateSmfImsSession(raw, pcscfIp, dnsIp), 'add the IMS session to smf.yaml', IMS_OWNED_SMF_TOP_KEYS, HOST_IMS_SMF_BAK);
   }
 
   // 11b. HSS yaml — sms_over_ims capability for 4G subscribers
   if (fs.existsSync(HOST_HSS_YAML)) {
+    if (!fs.existsSync(HOST_IMS_HSS_BAK)) fs.copyFileSync(HOST_HSS_YAML, HOST_IMS_HSS_BAK);
     const smscUri = `sip:smsc.${imsDomain}:7090;transport=tcp`;
     const probe = upsertHssSmsOverIms(fs.readFileSync(HOST_HSS_YAML, 'utf-8'), smscUri);
     if (probe.changed) {
@@ -3516,6 +3538,8 @@ export async function configureIms(
         HOST_HSS_YAML,
         raw => upsertHssSmsOverIms(raw, smscUri).yaml,
         'set sms_over_ims in hss.yaml',
+        [],
+        HOST_IMS_HSS_BAK,
       );
     } else if (probe.reason === 'no-hss-block') {
       // Say so rather than writing the file back untouched: HSS would come up
@@ -3530,6 +3554,12 @@ export async function configureIms(
 
   // 12. PCRF — add P-CSCF as Diameter peer for Rx interface
   if (fs.existsSync(HOST_PCRF_FD_CONF)) {
+    // One-time backup, like smf.yaml/upf.yaml/hss.yaml above. This is not YAML
+    // so writeYamlGuarded does not apply, and upsertPcrfPcscfPeer is a scoped
+    // text edit rather than a rebuild -- but this was still the only one of the
+    // four Configure-edited host configs with nothing to restore from, and
+    // losing PCRF's Rx peer costs every dedicated QCI=1 voice bearer.
+    if (!fs.existsSync(HOST_IMS_PCRF_BAK)) fs.copyFileSync(HOST_PCRF_FD_CONF, HOST_IMS_PCRF_BAK);
     const pcrfRaw   = fs.readFileSync(HOST_PCRF_FD_CONF, 'utf-8');
     const pcscfFqdn = `pcscf.${imsDomain}`;
     fs.writeFileSync(HOST_PCRF_FD_CONF, upsertPcrfPcscfPeer(pcrfRaw, pcscfFqdn, pcscfIp, 3871), 'utf-8');
@@ -3551,7 +3581,7 @@ export async function configureIms(
   if (fs.existsSync(HOST_UPF_YAML)) {
     if (!fs.existsSync(HOST_IMS_UPF_BAK)) fs.copyFileSync(HOST_UPF_YAML, HOST_IMS_UPF_BAK);
     const upfRaw = fs.readFileSync(HOST_UPF_YAML, 'utf-8');
-    writeYamlGuarded(HOST_UPF_YAML, updateUpfImsSession, 'add the IMS session to upf.yaml');
+    writeYamlGuarded(HOST_UPF_YAML, updateUpfImsSession, 'add the IMS session to upf.yaml', [], HOST_IMS_UPF_BAK);
   }
 
   // 14. Save state. configuredWithVersion is deliberately NOT set to the current build
@@ -6005,7 +6035,7 @@ export function createImsRouter(
       if (fs.existsSync(HOST_IMS_SMF_BAK) && fs.existsSync(HOST_IMS_STATE)) {
         const { config } = JSON.parse(fs.readFileSync(HOST_IMS_STATE, 'utf-8')) as ImsState;
         if (fs.existsSync(HOST_SMF_YAML) && config) {
-          writeYamlGuarded(HOST_SMF_YAML, raw => updateSmfImsSession(raw, config.pcscfIp, config.dnsIp), 're-add the IMS session to smf.yaml', IMS_OWNED_SMF_TOP_KEYS);
+          writeYamlGuarded(HOST_SMF_YAML, raw => updateSmfImsSession(raw, config.pcscfIp, config.dnsIp), 're-add the IMS session to smf.yaml', IMS_OWNED_SMF_TOP_KEYS, HOST_IMS_SMF_BAK);
           await nsenter('systemctl', ['restart', 'open5gs-smfd']).catch(() => {});
         }
       }
@@ -6022,12 +6052,12 @@ export function createImsRouter(
     const user = req.user?.username ?? 'unknown';
     try {
       if (fs.existsSync(HOST_SMF_YAML)) {
-        writeYamlGuarded(HOST_SMF_YAML, removeSmfImsSession, 'remove the IMS session from smf.yaml', IMS_OWNED_SMF_TOP_KEYS);
+        writeYamlGuarded(HOST_SMF_YAML, removeSmfImsSession, 'remove the IMS session from smf.yaml', IMS_OWNED_SMF_TOP_KEYS, HOST_IMS_SMF_BAK);
         await nsenter('systemctl', ['restart', 'open5gs-smfd']).catch(() => {});
       }
       if (fs.existsSync(HOST_UPF_YAML)) {
         const upfRaw = fs.readFileSync(HOST_UPF_YAML, 'utf-8');
-        writeYamlGuarded(HOST_UPF_YAML, removeUpfImsSession, 'remove the IMS session from upf.yaml');
+        writeYamlGuarded(HOST_UPF_YAML, removeUpfImsSession, 'remove the IMS session from upf.yaml', [], HOST_IMS_UPF_BAK);
         await nsenter('systemctl', ['restart', 'open5gs-upfd']).catch(() => {});
       }
       const stopSvcs = ['kamailio-smsc', 'kamailio-scscf', 'kamailio-icscf', 'kamailio-pcscf', 'rtpengine-daemon', 'pyhss-api', 'pyhss-hss', 'pyhss-diameter', 'pyhss-metrics'];
@@ -6076,7 +6106,7 @@ export function createImsRouter(
     // 2. Remove IMS DNN and p-cscf from SMF YAML, restart SMF
     write('\n=== Removing IMS APN from SMF config ===\n');
     if (fs.existsSync(HOST_SMF_YAML)) {
-      writeYamlGuarded(HOST_SMF_YAML, removeSmfImsSession, 'remove the IMS session from smf.yaml', IMS_OWNED_SMF_TOP_KEYS);
+      writeYamlGuarded(HOST_SMF_YAML, removeSmfImsSession, 'remove the IMS session from smf.yaml', IMS_OWNED_SMF_TOP_KEYS, HOST_IMS_SMF_BAK);
       await nsenter('systemctl', ['restart', 'open5gs-smfd']).catch(() => {});
       write('  p-cscf + dnn:ims removed from smf.yaml, open5gs-smfd restarted.\n');
     } else {
@@ -6087,7 +6117,7 @@ export function createImsRouter(
     write('\n=== Removing IMS session from UPF config ===\n');
     if (fs.existsSync(HOST_UPF_YAML)) {
       const upfRaw = fs.readFileSync(HOST_UPF_YAML, 'utf-8');
-      writeYamlGuarded(HOST_UPF_YAML, removeUpfImsSession, 'remove the IMS session from upf.yaml');
+      writeYamlGuarded(HOST_UPF_YAML, removeUpfImsSession, 'remove the IMS session from upf.yaml', [], HOST_IMS_UPF_BAK);
       await nsenter('systemctl', ['restart', 'open5gs-upfd']).catch(() => {});
       write('  dnn:ims removed from upf.yaml, open5gs-upfd restarted.\n');
     } else {
