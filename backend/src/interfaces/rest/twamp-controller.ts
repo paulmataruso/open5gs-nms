@@ -258,7 +258,11 @@ export async function configureTwampServer(
       }
 
       fs.writeFileSync(`${HOST_ROOT}${TWAMP_SERVER_UNIT_PATH}`, serverSystemdUnit(execArgsParts.join(' ')), 'utf-8');
-      await hostExecutor.executeCommand('systemctl', ['daemon-reload']);
+      // Checked, like the two calls below it: the whole point of this reload
+      // is to pick up the unit just written, so if it fails the restart that
+      // follows silently runs the STALE ExecStart -- reporting success for a
+      // reflector listening with the previous bind IP, port or modes.
+      await systemctlOrThrow(hostExecutor, ['daemon-reload']);
       await systemctlOrThrow(hostExecutor, ['enable', '--now', TWAMP_SERVER_UNIT]);
       // Config is baked into ExecStart, not hot-reloadable — a Configure
       // re-run always restarts to pick up the new args, same reasoning as

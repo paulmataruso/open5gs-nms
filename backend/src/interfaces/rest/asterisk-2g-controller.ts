@@ -5,6 +5,11 @@ import { promisify } from 'util';
 import * as fs from 'fs';
 import { Collection, MongoClient } from 'mongodb';
 import pino from 'pino';
+import { writeHostCfgGuarded } from '../../infrastructure/system/host-cfg-write';
+
+// Module-scoped: the guarded writes below sit in module-level functions, while
+// the router's own logger is a parameter. Mirrors gsm-controller's cfgLogger.
+const cfg2gLogger = pino({ name: 'asterisk2g-cfg' });
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { ISubscriberRepository } from '../../domain/interfaces/subscriber-repository';
 import { requireAdmin } from './middleware/auth-middleware';
@@ -250,8 +255,26 @@ function updateGsmSipRemote(remoteHost: string, remotePort: number): void {
 // once this module's whole job is being that one specific peer.
 async function wireIntoSipTabAndGoExternal(bindIp: string, bindPort: number, gsmLocal: { ip: string; port: number }): Promise<void> {
   fs.mkdirSync('/proc/1/root/etc/osmocom', { recursive: true });
-  fs.writeFileSync(`${HOST_ROOT}${SIPCONN_CFG_PATH}`, osmoSipConnectorCfg(gsmLocal.ip, gsmLocal.port, bindIp, bindPort), 'utf-8');
-  fs.writeFileSync(`${HOST_ROOT}${SIPCONN_UNIT_PATH}`, osmoSipConnectorSystemdUnit(), 'utf-8');
+  // Guarded, because this file has TWO writers and a human third. The GSM
+  // module regenerates osmo-sip-connector.cfg from the same generator, and
+  // gsm-controller registers it in the NMS config editor (language 'ini',
+  // restartServices ['osmo-sip-connector']) -- so an operator can hand-edit
+  // it, and either module's Configure then replaces those edits. This used to
+  // be a bare writeFileSync: no backup, nothing to recover from, while the
+  // GSM module's write of the SAME file did keep one.
+  writeHostCfgGuarded(`${HOST_ROOT}${SIPCONN_CFG_PATH}`,
+    osmoSipConnectorCfg(gsmLocal.ip, gsmLocal.port, bindIp, bindPort), {
+      onBackupError: err => cfg2gLogger.warn(
+        { path: SIPCONN_CFG_PATH, error: String(err) },
+        'Could not back up osmo-sip-connector.cfg before regenerating it',
+      ),
+    });
+  writeHostCfgGuarded(`${HOST_ROOT}${SIPCONN_UNIT_PATH}`, osmoSipConnectorSystemdUnit(), {
+    onBackupError: err => cfg2gLogger.warn(
+      { path: SIPCONN_UNIT_PATH, error: String(err) },
+      'Could not back up the osmo-sip-connector unit before regenerating it',
+    ),
+  });
   await nsenter('systemctl', ['daemon-reload']);
   const wasActive = (await nsenter('systemctl', ['is-active', 'osmo-sip-connector']).catch(() => ({ stdout: '', stderr: '' }))).stdout.trim() === 'active';
   await nsenter('systemctl', [wasActive ? 'restart' : 'enable', ...(wasActive ? [] : ['--now']), 'osmo-sip-connector']);
