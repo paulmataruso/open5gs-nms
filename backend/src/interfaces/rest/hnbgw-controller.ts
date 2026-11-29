@@ -6,6 +6,11 @@ import pino from 'pino';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
 import { upsertVtyDirectives, OwnedDirective, parseVtyChunks, serializeVtyChunks } from '../../domain/services/vty-config-ownership';
+import { writeHostCfgGuarded } from '../../infrastructure/system/host-cfg-write';
+
+// Module-scoped, because writeHostCfg() below is module-level while the
+// router's own `logger` is a parameter. Mirrors gsm-controller's cfgLogger.
+const cfgLogger = pino({ name: 'hnbgw-cfg' });
 import { asyncRoute } from './middleware/async-route';
 import {
   buildOsmoHnbgwScript, verifyOsmoHnbgwBuild, osmoHnbgwSystemdUnit,
@@ -208,8 +213,18 @@ function saveHnbgwState(state: HnbgwState): void {
 }
 
 function writeHostCfg(path: string, content: string): void {
-  try { if (fs.lstatSync(path).isSymbolicLink()) fs.unlinkSync(path); } catch { /* not there yet */ }
-  fs.writeFileSync(path, content, 'utf-8');
+  // Was symlink-unlink ONLY, while gsm-controller's identically-named helper
+  // also took a timestamped backup. Same name, weaker guarantee, which is the
+  // trap the shared implementation exists to remove -- this now backs up too.
+  // No directive list: the only one that exists is osmo-bsc's, and a
+  // BSC-keyed check against osmo-hnbgw.cfg would report clean no matter what
+  // it dropped.
+  writeHostCfgGuarded(path, content, {
+    onBackupError: err => cfgLogger.warn(
+      { path, error: String(err) },
+      'Could not back up host config before regenerating it',
+    ),
+  });
 }
 
 // NOT the manual's §5.4 example verbatim — that example (and its `plmn`/

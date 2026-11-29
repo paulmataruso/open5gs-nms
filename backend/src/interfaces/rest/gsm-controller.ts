@@ -3,6 +3,7 @@ import { spawn } from 'child_process';
 import { createSocket } from 'dgram';
 import * as fs from 'fs';
 import * as path from 'path';
+import { writeHostCfgGuarded } from '../../infrastructure/system/host-cfg-write';
 import { randomUUID } from 'crypto';
 import pino from 'pino';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
@@ -1123,21 +1124,6 @@ const OSMO_BSC_UNMODELLED_DIRECTIVES = [
   'stats interval', 'amr tch-f', 'cs7 instance',
 ];
 
-function warnOnUnmodelledLoss(path: string, oldContent: string, newContent: string): void {
-  const lost: string[] = [];
-  for (const d of OSMO_BSC_UNMODELLED_DIRECTIVES) {
-    const before = (oldContent.match(new RegExp(`^\\s*${d.replace(/ /g, '\\s+')}`, 'gm')) ?? []).length;
-    const after  = (newContent.match(new RegExp(`^\\s*${d.replace(/ /g, '\\s+')}`, 'gm')) ?? []).length;
-    if (before > after) lost.push(`${d} (${before} -> ${after})`);
-  }
-  if (lost.length > 0) {
-    cfgLogger.warn(
-      { path, lost },
-      'Regenerating this VTY config DROPS hand-maintained directives the generator does not model — ' +
-      'a timestamped backup was written alongside it; re-apply these by hand (or via vtysh + write memory) if they are still wanted',
-    );
-  }
-}
 
 // Directives whose key is NOT simply "everything but the last word" — each of
 // these would otherwise key on a VALUE, so a file holding a different value
@@ -1215,30 +1201,25 @@ function writeOsmoBscCfg(
 }
 
 function writeHostCfg(filePath: string, content: string): void {
-  // Back up before every overwrite so a regeneration is always recoverable.
-  // Kept to the most recent 10 so this cannot grow without bound.
-  try {
-    if (fs.existsSync(filePath)) {
-      const prev = fs.readFileSync(filePath, 'utf-8');
-      if (prev !== content) {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        fs.writeFileSync(`${filePath}.pre-regen-${stamp}`, prev, 'utf-8');
-        warnOnUnmodelledLoss(filePath, prev, content);
-        const dir = path.dirname(filePath);
-        const base = path.basename(filePath);
-        const olds = fs.readdirSync(dir)
-          .filter((n: string) => n.startsWith(`${base}.pre-regen-`))
-          .sort();
-        for (const stale of olds.slice(0, Math.max(0, olds.length - 10))) {
-          try { fs.unlinkSync(`${dir}/${stale}`); } catch { /* best effort */ }
-        }
-      }
-    }
-  } catch (err) {
-    cfgLogger.warn({ path: filePath, error: String(err) }, 'Could not back up VTY config before regenerating it');
-  }
-  try { if (fs.lstatSync(filePath).isSymbolicLink()) fs.unlinkSync(filePath); } catch { /* not there yet */ }
-  fs.writeFileSync(filePath, content, 'utf-8');
+  // Delegates to the shared implementation (infrastructure/system/host-cfg-write).
+  // This used to be one of THREE copies with three different guarantees, two of
+  // them under this same name -- see that file's header. Behaviour here is
+  // unchanged: backup, the osmo-bsc unmodelled-directive warning, symlink
+  // unlink. Note the directive list is BSC-specific, so for the other files
+  // this writes (osmo-mgw.cfg, osmo-pcu.cfg, osmo-sip-connector.cfg) the
+  // warning matches nothing and the BACKUP is the whole protection.
+  writeHostCfgGuarded(filePath, content, {
+    unmodelledDirectives: OSMO_BSC_UNMODELLED_DIRECTIVES,
+    onLoss: lost => cfgLogger.warn(
+      { path: filePath, lost },
+      'Regenerating this VTY config DROPS hand-maintained directives the generator does not model — ' +
+      'a timestamped backup was written alongside it; re-apply these by hand (or via vtysh + write memory) if they are still wanted',
+    ),
+    onBackupError: err => cfgLogger.warn(
+      { path: filePath, error: String(err) },
+      'Could not back up VTY config before regenerating it',
+    ),
+  });
 }
 
 // Add or remove one EIGRP `network` statement (plus a passive-interface for
