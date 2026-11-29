@@ -6,6 +6,7 @@ import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { checkDnsBootGate, installDnsBootGate } from '../../interfaces/rest/bind-controller';
 import { SERVICE_RESTART_ORDER, SERVICE_UNIT_MAP, ServiceName } from '../../domain/entities/service-status';
 import { upsertNamedZone, removeNamedZone } from '../../domain/services/named-conf-zones';
+import { restoreWizardZones, restoreWizardFreeDiameter } from '../../domain/services/dns-migration-scoped-restore';
 import {
   BIND_NAMESERVER,
   HOST_RESOLV_CONF,
@@ -353,21 +354,55 @@ export class DnsMigrationUseCase {
       await this.configRepo.restoreBackup(`${backupDir}/config`);
       details.push('Restored NF yaml config');
 
-      // Restore freeDiameter confs
+      // Restore freeDiameter confs — element by element, NOT a whole-file copy.
+      //
+      // smf.conf carries three independently-owned ConnectPeer lines: Gx
+      // (core), S6b (VoWiFi's `aaa.*`) and Gy (OCS's `ocs.*`). A whole-file
+      // copy deleted whichever of those had been configured since the backup
+      // was taken, and losing the Gy peer takes prepaid charging down. Backups
+      // are addressed by id and listed in the UI, so that window is not
+      // necessarily short. restoreWizardFreeDiameter() puts back only the
+      // directives and the EPC peer blocks this wizard itself rewrites —
+      // the same EPC_CONF_SERVICES list its own apply path filters on.
       for (const svc of EPC_CONF_SERVICES) {
         const src = `${backupDir}/freeDiameter/${svc}.conf`;
-        if (await this.hostExecutor.fileExists(src)) {
-          await this.hostExecutor.copyFile(src, `${FREEDIAMETER_DIR}/${svc}.conf`);
+        if (!(await this.hostExecutor.fileExists(src))) continue;
+        const dest = `${FREEDIAMETER_DIR}/${svc}.conf`;
+        const backupRaw = await this.hostExecutor.readFile(src);
+        let liveRaw: string | null = null;
+        try { liveRaw = await this.hostExecutor.readFile(dest); } catch { liveRaw = null; }
+        if (liveRaw === null) {
+          // Nothing live to merge into, so there is nothing of anyone else's
+          // to lose; the plain copy is right.
+          await this.hostExecutor.copyFile(src, dest);
           details.push(`Restored ${svc}.conf`);
+          continue;
         }
+        const merged = restoreWizardFreeDiameter(backupRaw, liveRaw, EPC_CONF_SERVICES);
+        if (merged !== liveRaw) await this.hostExecutor.writeFile(dest, merged);
+        details.push(`Restored ${svc}.conf (wizard-owned entries only)`);
       }
 
-      // Restore BIND named.conf.local (leaves any newer zone files in place — harmless,
-      // they just won't be referenced once named.conf.local is rolled back)
+      // Restore BIND named.conf.local — this wizard's own zones only.
+      //
+      // IMS and VoWiFi keep their zones in this same file (CLAUDE.md pattern
+      // #4), so a whole-file copy silently deleted an IMS or VoWiFi zone
+      // stanza added after the backup. Newer zone FILES are left in place as
+      // before: harmless, they are simply no longer referenced.
       const namedLocalBackup = `${backupDir}/bind/named.conf.local`;
       if (await this.hostExecutor.fileExists(namedLocalBackup)) {
-        await this.hostExecutor.copyFile(namedLocalBackup, `${BIND_DIR}/named.conf.local`);
-        details.push('Restored named.conf.local');
+        const backupRaw = await this.hostExecutor.readFile(namedLocalBackup);
+        const dest = `${BIND_DIR}/named.conf.local`;
+        let liveRaw: string | null = null;
+        try { liveRaw = await this.hostExecutor.readFile(dest); } catch { liveRaw = null; }
+        if (liveRaw === null) {
+          await this.hostExecutor.copyFile(namedLocalBackup, dest);
+          details.push('Restored named.conf.local');
+        } else {
+          const merged = restoreWizardZones(backupRaw, liveRaw);
+          if (merged !== liveRaw) await this.hostExecutor.writeFile(dest, merged);
+          details.push('Restored named.conf.local (wizard zones only)');
+        }
       }
 
       // Restore migration state so a future plan computation reflects the rolled-back
