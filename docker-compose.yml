@@ -236,6 +236,7 @@ services:
         - VITE_ENABLE_SNMP=${ENABLE_SNMP_MODULE:-false}
         - VITE_ENABLE_DHCP=${ENABLE_DHCP_MODULE:-false}
         - VITE_ENABLE_CELL_BROADCAST=${ENABLE_CELL_BROADCAST_MODULE:-false}
+        - VITE_ENABLE_HA=${ENABLE_HA_MODULE:-false}
     container_name: open5gs-nms-frontend
     restart: unless-stopped
     network_mode: host

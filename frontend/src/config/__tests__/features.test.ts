@@ -54,6 +54,7 @@ const EXPECTED: Record<string, { env: string; dflt: 'on' | 'off' }> = {
   snmp: { env: 'VITE_ENABLE_SNMP', dflt: 'off' },
   dhcp: { env: 'VITE_ENABLE_DHCP', dflt: 'off' },
   cellBroadcast: { env: 'VITE_ENABLE_CELL_BROADCAST', dflt: 'off' },
+  highAvailability: { env: 'VITE_ENABLE_HA', dflt: 'off' },
 };
 
 /** Re-evaluates features.ts with `env` applied on top of a cleared env. */

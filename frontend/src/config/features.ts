@@ -69,4 +69,10 @@ export const FEATURES = {
   // unconditionally would advertise a page that cannot work on a stock
   // deployment. Opt-in, like every other optional module.
   cellBroadcast: import.meta.env.VITE_ENABLE_CELL_BROADCAST === 'true',
+
+  // High Availability is an inventory of every configured core plus UE
+  // relocation between MMEs. Relocation needs an MME build Open5GS upstream
+  // does not ship, and a second core to relocate to, so on a stock single-core
+  // deployment the page can only repeat what the RAN page already shows.
+  highAvailability: import.meta.env.VITE_ENABLE_HA === 'true',
 };

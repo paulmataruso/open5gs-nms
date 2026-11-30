@@ -18,6 +18,8 @@ import { ConfigMapper } from './application/use-cases/config-mapper';
 import { ValidateConfigUseCase } from './application/use-cases/validate-config';
 import { ApplyConfigUseCase } from './application/use-cases/apply-config';
 import { MmeMobilitySupportUseCase } from './application/use-cases/mme-mobility-support';
+import { HighAvailabilityUseCase } from './application/use-cases/high-availability';
+import { createHighAvailabilityRouter } from './interfaces/rest/high-availability-controller';
 import { buildMmeDupReleaseAccessBearersPatchScript } from './application/use-cases/mme-dup-release-access-bearers-patch';
 import { ServiceMonitorUseCase } from './application/use-cases/service-monitor';
 import { SubscriberManagementUseCase } from './application/use-cases/subscriber-management';
@@ -806,6 +808,7 @@ async function main() {
   app.use('/api/cell-broadcast/v1', cellBroadcastRouters.external);
   app.use('/api', authMiddleware);
   app.use('/api/cell-broadcast', cellBroadcastRouters.admin);
+  app.use('/api/high-availability', createHighAvailabilityRouter(new HighAvailabilityUseCase(authRepo.getDb(), hostExecutor, configRepo), auditLogger));
 
   // API Routes — GET routes open to all authenticated users.
   //
