@@ -16,9 +16,9 @@ export function apiErrorText(error:unknown):string {
 export const ueDiagnosticsApi={
  dependencies:()=>api.get<DiagnosticDependencies>('/dependencies').then(r=>r.data),
  install:()=>api.post<DiagnosticDependencies>('/dependencies/install',{}, {timeout:900000}).then(r=>r.data),
- audio:(id:string,stream:string,after:number,options:AudioOptions)=>api.post<AudioSnapshot>('/captures/'+id+'/audio',{stream,after,...options},{timeout:45000}).then(r=>r.data),
+ audio:(id:string,stream:string,after:number,options:AudioOptions)=>api.post<AudioSnapshot>(`/captures/${id}/audio`,{stream,after,...options},{timeout:45000}).then(r=>r.data),
  overview:()=>api.get<{interfaces:HostInterface[];targets:DiagnosticTarget[];captures:PcapManifest[]}>('/overview').then(r=>r.data),
  start:(input:{imsi?:string;addresses?:string[];interface:string;durationSeconds:number;sizeMb:number})=>api.post<{capture:PcapManifest}>('/start',input).then(r=>r.data.capture),
- stop:(id:string)=>api.post<{capture:PcapManifest}>('/captures/'+id+'/stop').then(r=>r.data.capture),
- snapshot:(id:string,filter:string)=>api.get<DiagnosticSnapshot>('/captures/'+id+'/live',{params:{filter},timeout:25000}).then(r=>r.data),
+ stop:(id:string)=>api.post<{capture:PcapManifest}>(`/captures/${id}/stop`).then(r=>r.data.capture),
+ snapshot:(id:string,filter:string)=>api.get<DiagnosticSnapshot>(`/captures/${id}/live`,{params:{filter},timeout:25000}).then(r=>r.data),
 };

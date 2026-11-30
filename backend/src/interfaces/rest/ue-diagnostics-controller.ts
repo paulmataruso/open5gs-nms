@@ -10,14 +10,15 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
 
 export function createUeDiagnosticsRouter(diagnostics: UeDiagnosticsUseCase, audit: IAuditLogger): Router {
   const router = Router();
-  router.use(requireAdmin);
+  // Guarded per route, like every other controller: the admin-guard test reads
+  // the guard off each write route, so a router-wide use() is invisible to it.
 
-  router.get('/dependencies', asyncRoute(async (_req, res) => {
+  router.get('/dependencies', requireAdmin, asyncRoute(async (_req, res) => {
     try { res.json(await diagnostics.dependencies()); }
     catch (e) { res.status(500).json({ error: errorMessage(e) }); }
   }));
 
-  router.post('/dependencies/install', asyncRoute(async (req, res) => {
+  router.post('/dependencies/install', requireAdmin, asyncRoute(async (req, res) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const status = await diagnostics.installDependencies();
@@ -30,7 +31,7 @@ export function createUeDiagnosticsRouter(diagnostics: UeDiagnosticsUseCase, aud
     }
   }));
 
-  router.get('/captures/:id/audio', asyncRoute(async (req, res) => {
+  router.get('/captures/:id/audio', requireAdmin, asyncRoute(async (req, res) => {
     try {
       res.set('Cache-Control', 'no-store');
       res.json(await diagnostics.audio(req.params.id, text(req.query.stream), Number(req.query.after ?? 0)));
@@ -38,7 +39,7 @@ export function createUeDiagnosticsRouter(diagnostics: UeDiagnosticsUseCase, aud
   }));
 
   // SRTP material belongs in a transient POST body, never query strings or logs.
-  router.post('/captures/:id/audio', asyncRoute(async (req, res) => {
+  router.post('/captures/:id/audio', requireAdmin, asyncRoute(async (req, res) => {
     try {
       res.set('Cache-Control', 'no-store');
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -56,12 +57,12 @@ export function createUeDiagnosticsRouter(diagnostics: UeDiagnosticsUseCase, aud
     } catch (e) { res.status(400).json({ error: errorMessage(e) }); }
   }));
 
-  router.get('/overview', asyncRoute(async (_req, res) => {
+  router.get('/overview', requireAdmin, asyncRoute(async (_req, res) => {
     try { res.json(await diagnostics.overview()); }
     catch (error) { res.status(500).json({ error: errorMessage(error) }); }
   }));
 
-  router.post('/start', asyncRoute(async (req, res) => {
+  router.post('/start', requireAdmin, asyncRoute(async (req, res) => {
     const user = req.user?.username ?? 'unknown';
     try {
       const capture = await diagnostics.start((req.body ?? {}) as Parameters<UeDiagnosticsUseCase['start']>[0]);
@@ -74,7 +75,7 @@ export function createUeDiagnosticsRouter(diagnostics: UeDiagnosticsUseCase, aud
     }
   }));
 
-  router.post('/captures/:id/stop', asyncRoute(async (req, res) => {
+  router.post('/captures/:id/stop', requireAdmin, asyncRoute(async (req, res) => {
     try {
       const capture = await diagnostics.stop(req.params.id);
       await audit.log({ action: 'pcap_stop', user: req.user?.username ?? 'unknown', target: capture.id, success: true });
@@ -82,7 +83,7 @@ export function createUeDiagnosticsRouter(diagnostics: UeDiagnosticsUseCase, aud
     } catch (error) { res.status(400).json({ error: errorMessage(error) }); }
   }));
 
-  router.get('/captures/:id/live', asyncRoute(async (req, res) => {
+  router.get('/captures/:id/live', requireAdmin, asyncRoute(async (req, res) => {
     try { res.json(await diagnostics.snapshot(req.params.id, text(req.query.filter))); }
     catch (error) { res.status(400).json({ error: errorMessage(error) }); }
   }));
