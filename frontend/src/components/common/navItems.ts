@@ -45,6 +45,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'apn-profiles', label: 'APN Profiles', icon: Layers },
   { id: 'subscribers', label: 'Subscribers', icon: Users, shortLabel: 'Subs' },
   ...(FEATURES.ueSignal ? [{ id: 'radio-signal', label: 'UE Signal', icon: Wifi }] : []),
+  ...(FEATURES.pcap ? [{ id: 'ue-diagnostics', label: 'UE Diagnostics', icon: Radar }] : []),
   { id: 'suci', label: 'SUCI Keys', icon: Key },
   { id: 'backup', label: 'Backup & Restore', icon: Database },
   { id: 'logs', label: 'Unified Logs', icon: ScrollText, shortLabel: 'Logs' },
