@@ -15,6 +15,7 @@ import { MobilePage } from './mobile/mobilePages';
 // (jointjs, leaflet, recharts, monaco), so importing them statically meant a
 // single ~2.9 MB bundle shipped to anyone who just opened the dashboard.
 const CellBroadcastPage = lazy(() => import('./pages/CellBroadcastPage').then(m => ({ default: m.CellBroadcastPage })));
+const HighAvailabilityPage = lazy(() => import('./pages/HighAvailabilityPage').then(m => ({ default: m.HighAvailabilityPage })));
 const ApnProfilesPage = lazy(() => import('./pages/ApnProfilesPage').then(m => ({ default: m.ApnProfilesPage })));
 const AutoConfigPage = lazy(() => import('./pages/AutoConfigPage').then(m => ({ default: m.AutoConfigPage })));
 const BackupPage = lazy(() => import('./pages/BackupPage').then(m => ({ default: m.BackupPage })));
@@ -104,6 +105,8 @@ function App(): JSX.Element {
         return FEATURES.cellBroadcast ? <CellBroadcastPage /> : <DashboardPage />;
       case 'services':
         return <ServicesPage onNavigate={navigate} />;
+      case 'core-pool':
+        return FEATURES.highAvailability ? <HighAvailabilityPage /> : <DashboardPage />;
       case 'config':
         return <ConfigPage />;
       case 'apn-profiles':

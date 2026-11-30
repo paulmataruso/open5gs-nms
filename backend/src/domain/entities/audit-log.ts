@@ -1,5 +1,6 @@
 export type AuditAction =
   | 'cbc_operation'
+  | 'ha_node_save' | 'ha_node_remove' | 'ha_ue_rebalance'
   | 'config_load'
   | 'config_save'
   | 'config_apply'
