@@ -3,8 +3,11 @@ import * as path from 'path';
 import {
   buildFrrConfig, generateOspfConfig, generateZebraFilterConfig,
   liveProtocolOf, transitNetwork, MigrationState, RouteFilter, ServiceMapping,
+  mergeProtocolConfig, ospfPriority,
 } from '../frr/frr-config-generator';
-import { stripFrrGitSuffix } from '../../../interfaces/rest/frr-controller';
+import {
+  stripFrrGitSuffix, protocolConfigError, normaliseProtocolConfig,
+} from '../../../interfaces/rest/frr-controller';
 
 // ── The generated config must describe the router that is actually running ──
 //
@@ -114,6 +117,78 @@ describe('the transit interface stanza only exists when it has content', () => {
     expect(out).toContain('  ip ospf area 0');
     expect(out).not.toMatch(/^\s*network 192\.168\.253\.0\/24 area 0$/m);
     expect(out).toContain('redistribute connected route-map OPEN5GS_SERVICES');
+  });
+});
+
+describe('OSPF priority on the transit interface', () => {
+  test('priority 0 is emitted, so this host is never DR or BDR', () => {
+    expect(ospf({ priority: 0 })).toContain('interface ens20\n  ip ospf priority 0\nexit');
+  });
+
+  test('the default (1) is not emitted, since ospfd omits it from running-config', () => {
+    expect(ospf({ priority: 1 })).not.toMatch(/ip ospf priority/);
+    expect(ospf()).not.toMatch(/ip ospf priority/);
+  });
+
+  test('a state file with no priority field leaves the router at the default', () => {
+    expect(ospf({ priority: undefined })).not.toMatch(/^interface ens20$/m);
+  });
+
+  test('priority shares the transit stanza with a non-default network type', () => {
+    expect(ospf({ priority: 0, networkType: 'point-to-point' })).toContain(
+      'interface ens20\n  ip ospf network point-to-point\n  ip ospf priority 0\nexit');
+  });
+
+  test('a stored string priority still generates correctly', () => {
+    expect(ospf({ priority: '0' })).toContain('  ip ospf priority 0');
+  });
+
+  test('out-of-range or non-integer priorities are refused, not emitted', () => {
+    for (const bad of [-1, 256, 1.5, 'abc', NaN]) {
+      expect(() => ospfPriority(bad)).toThrow(/0-255/);
+      expect(() => ospf({ priority: bad })).toThrow(/0-255/);
+    }
+    for (const unset of [undefined, null, '']) expect(ospfPriority(unset)).toBeUndefined();
+    expect(ospfPriority('255')).toBe(255);
+  });
+
+  test('the routes validate before a stream opens, and blank keeps the stored value', () => {
+    expect(protocolConfigError({ protocol: 'ospf', priority: '300' })).toMatch(/0-255/);
+    expect(protocolConfigError({ protocol: 'ospf', priority: '0' })).toBeNull();
+    expect(protocolConfigError({ protocol: 'eigrp', priority: 'junk' })).toBeNull();
+    expect(normaliseProtocolConfig({ protocol: 'ospf', priority: '0' })).toEqual({ protocol: 'ospf', priority: 0 });
+    const blank = normaliseProtocolConfig({ protocol: 'ospf', priority: '' });
+    expect(blank).not.toHaveProperty('priority');
+    expect(mergeProtocolConfig({ protocol: 'ospf', priority: 0 }, blank)?.priority).toBe(0);
+  });
+});
+
+describe('Reconfigure merges onto the stored protocol config', () => {
+  // The FRR page models only some OSPF fields and sends passiveInterfaces as
+  // just the management interface. Replacing the stored object dropped the
+  // router-id and 13 of the live host's 14 passive interfaces on every apply.
+  const stored = { ...OSPF_CFG, peerIp: '192.168.253.1' };
+  const fromForm = {
+    protocol: 'ospf', area: '0', networkType: 'broadcast', priority: 0,
+    passiveInterfaces: ['ens18'], redistributeMethod: 'network',
+  };
+
+  test('keeps fields the form does not model', () => {
+    const m = mergeProtocolConfig(stored, fromForm)!;
+    expect(m.routerId).toBe('192.168.253.2');
+    expect(m.peerIp).toBe('192.168.253.1');
+    expect(m.priority).toBe(0);
+  });
+
+  test('passive interfaces are unioned, not replaced', () => {
+    expect(mergeProtocolConfig(stored, fromForm)!.passiveInterfaces)
+      .toEqual(['dummy-amf', 'dummy-upf', 'ens18', 'ogstun']);
+  });
+
+  test('a protocol change is a fresh start', () => {
+    const eigrp = { protocol: 'eigrp', as: 1 };
+    expect(mergeProtocolConfig(stored, eigrp)).toBe(eigrp);
+    expect(mergeProtocolConfig(null, fromForm)).toBe(fromForm);
   });
 });
 

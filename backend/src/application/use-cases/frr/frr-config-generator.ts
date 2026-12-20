@@ -151,6 +151,51 @@ export function generateEigrpConfig(cfg: Record<string, any>, services: ServiceM
   ].join('\n');
 }
 
+/** FRR's default `ip ospf priority`; ospfd never renders it in running-config. */
+export const OSPF_DEFAULT_PRIORITY = 1;
+
+/**
+ * Normalise a stored/submitted OSPF priority. `undefined` means "not set" (a
+ * state file predating the field), which leaves the router at FRR's default
+ * rather than guessing. Anything that is not an integer 0-255 throws: ospfd
+ * rejects it, and frr-reload drops the whole stanza carrying a rejected line,
+ * which here is the transit interface the adjacency runs on.
+ */
+export function ospfPriority(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v.trim()) : NaN;
+  if (!Number.isInteger(n) || n < 0 || n > 255) {
+    throw new Error(`Invalid OSPF priority ${JSON.stringify(v) ?? 'value'}: must be an integer 0-255`);
+  }
+  return n;
+}
+
+/**
+ * Merge a protocolConfig submitted by the FRR page onto the stored one.
+ *
+ * The page's form models only some fields (area, network type, priority,
+ * advertisement method) and sends `passiveInterfaces: [mgmtIface]`. Replacing
+ * the stored object outright therefore dropped everything else on every
+ * Reconfigure: the router-id, and every passive interface after the first
+ * (14 stored on the live host -> 1). Same rule as the core-17 rawYaml path:
+ * clone and mutate, never rebuild. A protocol CHANGE is a deliberate fresh
+ * start and takes the submitted object as-is.
+ */
+export function mergeProtocolConfig(
+  prev: Record<string, unknown> | null | undefined,
+  incoming: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (!incoming || !prev || prev.protocol !== incoming.protocol) return incoming;
+  const merged: Record<string, unknown> = { ...prev, ...incoming };
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  if (Array.isArray(prev.passiveInterfaces) || Array.isArray(incoming.passiveInterfaces)) {
+    merged.passiveInterfaces = [...new Set([
+      ...list(prev.passiveInterfaces), ...list(incoming.passiveInterfaces),
+    ])];
+  }
+  return merged;
+}
+
 export function generateOspfConfig(cfg: Record<string, any>, services: ServiceMapping[], transitIface: string, transitCidr: string, version: string, hostname: string, filters: RouteFilter[] = [], ueSubnets: UeSubnet[] = [], logLevel?: FrrLogLevel): string {
   const ueDev = [...new Set(ueSubnets.map(u => u.dev || 'ogstun'))];
   // De-duplicated: a tun device can be both an operator-set passive interface
@@ -213,6 +258,17 @@ export function generateOspfConfig(cfg: Record<string, any>, services: ServiceMa
   // nothing else would enable OSPF on the transit link.
   if (cfg.redistributeMethod === 'redistribute') {
     transitLines.push(`  ip ospf area ${cfg.area}`);
+  }
+  // DR/BDR election priority on the transit link. 0 makes this host
+  // ineligible for DR and BDR: it is a service endpoint hanging off the
+  // transit segment, not a router that should be relaying LSAs for every
+  // other speaker on it. Left at FRR's default of 1 it won the BDR election
+  // against a DR whose other neighbours were all priority 0. Only emitted
+  // when not the default, because ospfd omits `ip ospf priority 1` from
+  // running-config and emitting it would be a permanent reload delta.
+  const priority = ospfPriority(cfg.priority);
+  if (priority !== undefined && priority !== OSPF_DEFAULT_PRIORITY) {
+    transitLines.push(`  ip ospf priority ${priority}`);
   }
   if (transitLines.length > 0) {
     lines.push(`interface ${transitIface}`, ...transitLines, 'exit', '!');

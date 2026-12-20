@@ -31,6 +31,7 @@ import { parseLiveRoutingProcess, ueNetworkStatementCommands } from '../../appli
 import {
   buildFrrConfig, liveProtocolOf, generateTransitNetplan, generateDummyNetplan,
   generateEigrpTransitConfig, DEFAULT_FRR_LOG_LEVEL, FRR_LOG_LEVELS,
+  mergeProtocolConfig, ospfPriority,
 } from '../../application/use-cases/frr/frr-config-generator';
 import type {
   UeSubnet, MigrationPhase, FrrLogLevel, Protocol, ServiceMapping, RouteFilter, MigrationState,
@@ -131,6 +132,30 @@ export {
 export type {
   UeSubnet, MigrationPhase, FrrLogLevel, Protocol, ServiceMapping, RouteFilter, MigrationState,
 } from '../../application/use-cases/frr/frr-config-generator';
+
+/**
+ * Field-level validation for a submitted protocolConfig; null when valid.
+ * The page sends the priority field's raw text so junk is rejected here
+ * instead of becoming NaN -> null in JSON -> silently FRR's default of 1.
+ * A blank field is "not set" and keeps the stored value (see normalise).
+ */
+export function protocolConfigError(cfg: unknown): string | null {
+  if (!cfg || typeof cfg !== 'object') return null;
+  const c = cfg as Record<string, unknown>;
+  if (c.protocol === 'ospf') {
+    try { ospfPriority(c.priority); } catch (e) { return (e as Error).message; }
+  }
+  return null;
+}
+
+/** Store priority as a number; drop a blank one so the merge keeps the stored value. */
+export function normaliseProtocolConfig(cfg: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!cfg || cfg.protocol !== 'ospf') return cfg;
+  const out = { ...cfg };
+  const p = ospfPriority(out.priority);
+  if (p === undefined) delete out.priority; else out.priority = p;
+  return out;
+}
 
 // ─── State helpers ────────────────────────────────────────────────────────────
 
@@ -540,13 +565,15 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       // each value is assigned two lines below.
       const { mgmtInterface, transitInterface, transitCidr, servicePlaneInterface,
               serviceMappings, protocol, protocolConfig } = req.body as MigrationConfigureBody;
+      const bad = protocolConfigError(protocolConfig);
+      if (bad) return res.status(400).json({ success: false, error: bad });
       state.mgmtInterface = mgmtInterface;
       state.transitInterface = transitInterface;
       state.transitCidr = transitCidr;
       state.servicePlaneInterface = servicePlaneInterface;
       state.serviceMappings = serviceMappings ?? [];
       state.protocol = protocol;
-      state.protocolConfig = protocolConfig;
+      state.protocolConfig = mergeProtocolConfig(state.protocolConfig, normaliseProtocolConfig(protocolConfig));
       saveState(state);
       res.json({ success: true, state });
     } catch (err) { res.status(500).json({ success: false, error: String(err) }); }
@@ -1199,6 +1226,9 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
         parsed.area = areaMatch?.[1] ?? '0';
         parsed.networkType = raw.includes('point-to-point') ? 'point-to-point' : 'broadcast';
         parsed.redistributeMethod = raw.includes('redistribute connected') ? 'redistribute' : 'network';
+        // ospfd omits the default (1) from running-config, so absence IS 1.
+        const prio = raw.match(/^\s*ip ospf priority (\d+)/m);
+        parsed.priority = prio ? parseInt(prio[1], 10) : 1;
         const passiveMatches = [...raw.matchAll(/passive-interface (\S+)/g)];
         parsed.passiveInterfaces = passiveMatches.map(m => m[1]);
       }
@@ -1226,6 +1256,10 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
   // Apply new FRR config to an already-running instance (skips migration phases)
   router.post('/reconfigure', requireAdmin, asyncHandler(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
+    // Validated before the stream opens, so a bad value is a real 400 rather
+    // than an error line inside a 200 the page then toasts as success.
+    const bad = protocolConfigError((req.body as MigrationConfigureBody)?.protocolConfig);
+    if (bad) { res.status(400).json({ success: false, error: bad }); return; }
     res.setHeader('Content-Type', 'text/plain');
     res.setHeader('Transfer-Encoding', 'chunked');
     res.flushHeaders();
@@ -1241,7 +1275,9 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       state.servicePlaneInterface = servicePlaneInterface;
       state.serviceMappings      = serviceMappings ?? [];
       state.protocol             = protocol;
-      state.protocolConfig       = protocolConfig;
+      // Merged, not replaced: the form does not model routerId or the full
+      // passive-interface list, and replacing dropped both on every apply.
+      state.protocolConfig       = mergeProtocolConfig(state.protocolConfig, normaliseProtocolConfig(protocolConfig));
       saveState(state);
 
       // Backup current frr.conf first
