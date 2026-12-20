@@ -342,7 +342,7 @@ function PhaseCard({ title, description, phase, current, acting, canRun, onRun,
 // ─── Protocol config form ─────────────────────────────────────────────────────
 
 function ProtocolForm({ protocol, eigrpAs, setEigrpAs, eigrpPeer, setEigrpPeer,
-  ospfArea, setOspfArea, ospfNetType, setOspfNetType, ospfMethod, setOspfMethod,
+  ospfArea, setOspfArea, ospfNetType, setOspfNetType, ospfMethod, setOspfMethod, ospfPriority, setOspfPriority,
   bgpLocal, setBgpLocal, bgpPeer, setBgpPeer, bgpPeerIp, setBgpPeerIp, bgpHop, setBgpHop, bgpNHS, setBgpNHS }: any) {
   return (
     <div className="bg-nms-bg border border-nms-border rounded-lg p-4 space-y-3">
@@ -365,6 +365,16 @@ function ProtocolForm({ protocol, eigrpAs, setEigrpAs, eigrpPeer, setEigrpPeer,
               <option value="redistribute">redistribute connected</option><option value="network">network statements</option>
             </select>
           </div>
+          <div><label className="nms-label" htmlFor="ospf-priority">Router priority</label>
+            <input id="ospf-priority" type="number" min={0} max={255} step={1} value={ospfPriority}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setOspfPriority(e.target.value)} className="nms-input font-mono text-sm"
+              aria-describedby="ospf-priority-help" />
+          </div>
+          <p id="ospf-priority-help" className="col-span-full text-xs text-nms-text-dim">
+            DR/BDR election priority on the transit interface (0–255). 0 keeps this host out of the
+            DR and BDR roles, which is right for a core that only advertises its own service addresses.
+            Applying a change re-runs the election on the segment; adjacencies are not reset.
+          </p>
         </div>
       )}
       {protocol === 'bgp' && (
@@ -1168,6 +1178,9 @@ export function FRRPage() {
   const [ospfArea,    setOspfArea]    = useState('0');
   const [ospfNetType, setOspfNetType] = useState<'point-to-point' | 'broadcast'>('point-to-point');
   const [ospfMethod,  setOspfMethod]  = useState<'redistribute' | 'network'>('redistribute');
+  // 0 = never DR/BDR. The live value read back from running-config replaces
+  // this default once FRR is detected, so an existing deployment shows what it runs.
+  const [ospfPriority, setOspfPriority] = useState('0');
   const [bgpLocal,    setBgpLocal]    = useState('65001');
   const [bgpPeer,     setBgpPeer]     = useState('65000');
   const [bgpPeerIp,   setBgpPeerIp]   = useState('192.168.253.1');
@@ -1181,6 +1194,8 @@ export function FRRPage() {
     if (parsed.area) setOspfArea(String(parsed.area));
     if (parsed.networkType) setOspfNetType(parsed.networkType);
     if (parsed.redistributeMethod) setOspfMethod(parsed.redistributeMethod);
+    // `!== undefined`, not truthiness: 0 is the value that matters most here.
+    if (parsed.priority !== undefined) setOspfPriority(String(parsed.priority));
     if (parsed.localAs) setBgpLocal(String(parsed.localAs));
     if (parsed.peerAs) setBgpPeer(String(parsed.peerAs));
     if (parsed.peerIp) { setBgpPeerIp(parsed.peerIp); setEigrpPeer(parsed.peerIp); }
@@ -1230,7 +1245,7 @@ export function FRRPage() {
 
   const buildProtocolConfig = () => {
     if (protocol === 'eigrp') return { protocol: 'eigrp', as: parseInt(eigrpAs), peerIp: eigrpPeer, mgmtInterface: mgmtIface };
-    if (protocol === 'ospf')  return { protocol: 'ospf', area: ospfArea, networkType: ospfNetType, passiveInterfaces: [mgmtIface].filter(Boolean), redistributeMethod: ospfMethod };
+    if (protocol === 'ospf')  return { protocol: 'ospf', area: ospfArea, networkType: ospfNetType, priority: ospfPriority.trim(), passiveInterfaces: [mgmtIface].filter(Boolean), redistributeMethod: ospfMethod };
     return { protocol: 'bgp', localAs: parseInt(bgpLocal), peerAs: parseInt(bgpPeer), peerIp: bgpPeerIp, ebgpMultihop: parseInt(bgpHop), nextHopSelf: bgpNHS };
   };
 
@@ -1247,6 +1262,14 @@ export function FRRPage() {
     setter(''); setActing(true);
     try {
       const resp = await fetchFn();
+      // A rejected request (validation 400, auth 403) is a JSON error, not a
+      // stream; without this it was printed as log text and reported as success.
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '');
+        let msg = `HTTP ${resp.status}`;
+        try { msg = JSON.parse(text).error ?? msg; } catch { if (text) msg = text; }
+        throw new Error(msg);
+      }
       const reader = resp.body?.getReader();
       const decoder = new TextDecoder();
       if (reader) { while (true) { const { done, value } = await reader.read(); if (done) break; setter(prev => prev + decoder.decode(value)); } }
@@ -1292,7 +1315,7 @@ export function FRRPage() {
 
   const protoFormProps = {
     protocol, eigrpAs, setEigrpAs, eigrpPeer, setEigrpPeer,
-    ospfArea, setOspfArea, ospfNetType, setOspfNetType, ospfMethod, setOspfMethod,
+    ospfArea, setOspfArea, ospfNetType, setOspfNetType, ospfMethod, setOspfMethod, ospfPriority, setOspfPriority,
     bgpLocal, setBgpLocal, bgpPeer, setBgpPeer, bgpPeerIp, setBgpPeerIp, bgpHop, setBgpHop, bgpNHS, setBgpNHS,
   };
 
@@ -1619,7 +1642,7 @@ export function FRRPage() {
                 className="nms-btn-ghost flex items-center gap-2 text-sm">
                 <Eye className="w-4 h-4" /> Preview config
               </button>
-              <button onClick={async () => { await runStream(() => frrApi.reconfigure(buildPayload()), 'Reconfigure', setReconfigLog); toast.success('FRR reconfigured'); setReconfigMode(false); }}
+              <button onClick={async () => { if (await runStream(() => frrApi.reconfigure(buildPayload()), 'Reconfigure', setReconfigLog)) { toast.success('FRR reconfigured'); setReconfigMode(false); } }}
                 disabled={acting} className="nms-btn-primary flex items-center gap-2 text-sm">
                 {acting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Settings className="w-4 h-4" />} Apply reconfiguration
               </button>
