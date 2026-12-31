@@ -14,7 +14,7 @@ vi.mock('axios', () => ({
   },
 }));
 
-import { sasApi, sasbenchUiUrl } from '../sas';
+import { sasApi, sasbenchUiUrl, parseUpdateOutcome } from '../sas';
 
 beforeEach(() => {
   for (const m of [h.get, h.post, h.put]) m.mockReset();
@@ -49,8 +49,41 @@ describe('sasApi', () => {
     expect(h.get).toHaveBeenCalledWith('/version', { params: { refresh: '1' } });
   });
 
-  it('has no write calls: SASBench state is changed only in its own UI', () => {
-    expect(Object.keys(sasApi).sort()).toEqual(['getCbsds', 'getGrants', 'getSpectrum', 'getStatus', 'getVersion']);
+  it('exposes only reads plus the streaming update', () => {
+    expect(Object.keys(sasApi).sort()).toEqual(['getCbsds', 'getGrants', 'getSpectrum', 'getStatus', 'getVersion', 'update']);
+  });
+
+  function streamOf(chunks: string[], ok = true) {
+    const enc = new TextEncoder();
+    let i = 0;
+    return {
+      ok,
+      body: { getReader: () => ({ read: async () => (i < chunks.length ? { done: false, value: enc.encode(chunks[i++]) } : { done: true, value: undefined }) }) },
+    };
+  }
+
+  it('update POSTs the target and streams chunks, ok on a final tick', async () => {
+    const f = vi.fn().mockResolvedValue(streamOf(['building\n', '\u2705 done\n']));
+    vi.stubGlobal('fetch', f);
+    const seen: string[] = [];
+    const r = await sasApi.update('release', (c) => seen.push(c));
+    expect(f).toHaveBeenCalledWith('/api/sas/update', expect.objectContaining({ method: 'POST', credentials: 'include', body: JSON.stringify({ target: 'release' }) }));
+    expect(seen).toEqual(['building\n', '\u2705 done\n']);
+    expect(r.ok).toBe(true);
+    vi.unstubAllGlobals();
+  });
+
+  it('update is a failure on a cross, or with no final marker', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamOf(['x\n', '\u274c bad\n'])));
+    expect((await sasApi.update('upstream', () => {})).ok).toBe(false);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(streamOf(['just output\n'])));
+    expect((await sasApi.update('upstream', () => {})).ok).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('parseUpdateOutcome only trusts the last line', () => {
+    expect(parseUpdateOutcome('\u2705 a\n\u274c b\n')).toBe(false);
+    expect(parseUpdateOutcome('')).toBe(false);
   });
 });
 

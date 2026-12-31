@@ -365,35 +365,38 @@ sudo mkdir -p /etc/open5gs/backups/mongodb
 sudo chmod 755 /etc/open5gs/backups
 ```
 
-### Step 4: The CBRS SAS (SASBench) — nothing to do
+### Step 4: The CBRS SAS (EasySASBench) — nothing to do
 
-The Spectrum Access System is [SASBench](https://github.com/paulmataruso/SASBench),
+The Spectrum Access System is [EasySASBench](https://github.com/paulmataruso/EasySASBench),
 which runs as one of this stack's containers. There is nothing to clone and no
 flag to set: the `sasbench` service builds from a remote git context pinned to
-the SASBench revision this release was tested against, so Step 5 brings the SAS
+the EasySASBench revision this release was tested against, so Step 5 brings the SAS
 up along with everything else.
 
 Pinning to a commit rather than tracking a branch is deliberate — real radios
 hold grants from this SAS, so every deployment runs the same revision instead
 of whatever the branch happened to be on the day it was built. The SAS page
-reports when upstream has moved past the pin; taking that newer SASBench means
-bumping the pin and pulling, the same way the rest of the stack is updated.
+shows the pinned revision and reports when upstream has moved past it. To take
+a newer EasySASBench later, use *Update to latest* on the SAS page (admin): it
+writes the new pin into `.env`, rebuilds only the EasySASBench container and
+rolls the pin back if the build fails. *Return to release version* on the same
+page removes the override.
 
 To build from a local working copy instead — only useful if you are developing
-SASBench itself — set `SASBENCH_CONTEXT` to a checkout path:
+EasySASBench itself — set `SASBENCH_CONTEXT` to a checkout path:
 
 ```bash
-sudo git clone https://github.com/paulmataruso/SASBench.git /opt/sasbench
+sudo git clone https://github.com/paulmataruso/EasySASBench.git /opt/sasbench
 echo "SASBENCH_CONTEXT=/opt/sasbench" >> .env
 ```
 
-SASBench binds the SAS-CBSD protocol ports itself — `SAS_HTTP_PORT` (8899) and
+EasySASBench binds the SAS-CBSD protocol ports itself — `SAS_HTTP_PORT` (8899) and
 `SAS_HTTPS_PORT` (8443) — plus its own admin UI and REST API on
 `SASBENCH_UI_PORT` (8094). nginx is not involved in the SAS path at all.
 
-Point each radio's SAS server URL at one of those two ports. SASBench builds
+Point each radio's SAS server URL at one of those two ports. EasySASBench builds
 its own PKI on first start; a radio that verifies the SAS server certificate
-needs SASBench's CA installed, available from its Certificates page or
+needs EasySASBench's CA installed, available from its Certificates page or
 `GET /api/v1/trust-bundle`.
 
 ### Step 5: Build and Deploy
@@ -567,7 +570,7 @@ docker compose up -d
 ```
 
 That is the whole upgrade, including onto a host that ran the NMS's own
-built-in SAS module before it was replaced by SASBench. Three things that used
+built-in SAS module before it was replaced by EasySASBench. Three things that used
 to need doing by hand are handled by the compose file now:
 
 - **The SAS needs nothing cloned.** The `sasbench` service builds from a remote
@@ -576,7 +579,7 @@ to need doing by hand are handled by the compose file now:
   `COMPOSE_PROFILES=sas` line left in your `.env` is harmless — it now matches
   no profile and is simply ignored.
 - **nginx releases port 8443 by itself.** The old module terminated SAS TLS at
-  nginx on 8443; that vhost is gone, and SASBench needs the port. nginx's config
+  nginx on 8443; that vhost is gone, and EasySASBench needs the port. nginx's config
   is mounted as a directory rather than as two single files, so a replaced file
   is actually seen by the container — and because that mount changed, `up -d`
   recreates nginx once, which is what frees the port. (A single-file bind mount
@@ -597,18 +600,18 @@ protocol listeners are up.
 
 ### The three SAS ports, and re-pointing the radios
 
-SASBench binds all three itself (`network_mode: host`); nginx serves none of
+EasySASBench binds all three itself (`network_mode: host`); nginx serves none of
 them and must not be put in front of any of them — it would hide every radio's
-real source address, which SASBench reads from the socket and has no
+real source address, which EasySASBench reads from the socket and has no
 `X-Forwarded-For` handling for.
 
 | Port | Variable | Serves |
 |---|---|---|
 | 8899 | `SAS_HTTP_PORT` | SAS-CBSD protocol, plain HTTP |
 | 8443 | `SAS_HTTPS_PORT` | SAS-CBSD protocol, HTTPS / mutual TLS |
-| 8094 | `SASBENCH_UI_PORT` | SASBench's admin UI and REST API |
+| 8094 | `SASBENCH_UI_PORT` | EasySASBench's admin UI and REST API |
 
-8094 is deliberately not SASBench's own default of 8080, and not 8090–8093
+8094 is deliberately not EasySASBench's own default of 8080, and not 8090–8093
 either — on a full deployment PyHSS holds 8080, VectorCore MMSC 8090, the ePDG
 8091, the SMSC 8092 and SigScale OCS 8093. Check before you start:
 
@@ -616,29 +619,29 @@ either — on a full deployment PyHSS holds 8080, VectorCore MMSC 8090, the ePDG
 ss -lntp | grep -E ':(8899|8443|8094) '
 ```
 
-Anything still listening there that is not SASBench is a conflict to resolve
+Anything still listening there that is not EasySASBench is a conflict to resolve
 first. On an upgrade, 8443 belongs to nginx until `docker compose up -d`
 recreates it, which happens in the same command.
 
 **Radios pointed at the old NMS-served SAS path keep their URL but need the port
 changed.** The old module answered on the nginx vhosts (`:8888/sas/...` and
-`:8443`); SASBench matches the protocol path anywhere in the URL, so a radio
+`:8443`); EasySASBench matches the protocol path anywhere in the URL, so a radio
 configured for `.../sas/v1.2/registration` works unchanged **once it is pointed
 at 8899 or 8443 on this host**. A radio left on `:8888/sas/` now gets a 404 from
 nginx and will silently never register, hold a grant, or heartbeat.
 
-A radio that verifies the SAS server certificate needs SASBench's own CA, from
+A radio that verifies the SAS server certificate needs EasySASBench's own CA, from
 its Certificates page or `GET /api/v1/trust-bundle`. The old
 `https://<host>:8443/sas-cert/` download no longer exists, and the leftover
 `nginx/certs/sas*.crt`/`sas*.key` files are dead — nothing references them.
 
 ### Afterwards
 
-- Set `SAS_ADMIN_PASSWORD` in `.env`. Left empty, SASBench runs on its default
+- Set `SAS_ADMIN_PASSWORD` in `.env`. Left empty, EasySASBench runs on its default
   `admin` account.
 - Keep `SAS_PROFILE=lab`. `winnforum` sets `tlsClientAuth=require` and
   `acceptVersionlessPaths=false`; either drops live radios instantly unless
-  every one of them holds a SASBench-issued client certificate and sends a
+  every one of them holds a EasySASBench-issued client certificate and sends a
   well-formed versioned path.
 - The old module's `sas_*` MongoDB collections are left behind and are inert —
   nothing reads them. Drop them at your leisure.

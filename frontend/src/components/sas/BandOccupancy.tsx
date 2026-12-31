@@ -6,10 +6,10 @@ import type {
 // ── Band occupancy ──────────────────────────────────────────────────────────
 // The CBRS band as a frequency axis, with GAA availability, PAL channels,
 // protections and every live grant packed into lanes — a recreation of
-// SASBench's own band plan, in this NMS's theme, from the same
+// EasySASBench's own band plan, in this NMS's theme, from the same
 // /api/v1/spectrum data so the two cannot disagree about one band.
 //
-// Read-only, like the rest of the SAS page: grants are changed in SASBench.
+// Read-only, like the rest of the SAS page: grants are changed in EasySASBench.
 //
 // Why a hand-rolled SVG rather than a charting library: every row here is a
 // range on a shared axis, not a series of points. The recharts-based pages in

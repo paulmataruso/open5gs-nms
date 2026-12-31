@@ -297,7 +297,7 @@ export class ModuleFixAllUseCase {
   private async getSasbenchStatus(): Promise<ModuleStaleStatus | null> {
     // Keep this default in step with docker-compose.yml and config/index.ts.
     const context = process.env.SASBENCH_CONTEXT
-      || 'https://github.com/paulmataruso/SASBench.git';
+      || 'https://github.com/paulmataruso/EasySASBench.git';
     // A remote context cannot be "missing": BuildKit fetches it per build.
     if (context.includes('://')) return null;
 
@@ -322,7 +322,7 @@ export class ModuleFixAllUseCase {
     if (verdict !== 'MISSING' && verdict !== 'NOGIT') return null;
 
     const missing = verdict === 'MISSING';
-    const clone = `sudo git clone https://github.com/paulmataruso/SASBench.git ${dir}`;
+    const clone = `sudo git clone https://github.com/paulmataruso/EasySASBench.git ${dir}`;
 
     if (missing) {
       return {
@@ -333,7 +333,7 @@ export class ModuleFixAllUseCase {
         blockedReason:
           `SASBENCH_CONTEXT points at ${dir}, which does not exist, so the sasbench image cannot `
           + 'be built and the CBRS SAS is not running — no radio can register, hold a grant or '
-          + 'heartbeat. Either clone SASBench there, or remove SASBENCH_CONTEXT from .env to go '
+          + 'heartbeat. Either clone EasySASBench there, or remove SASBENCH_CONTEXT from .env to go '
           + 'back to the pinned remote revision this release was tested against, which needs '
           + 'nothing on the host.',
         fixCommands: [

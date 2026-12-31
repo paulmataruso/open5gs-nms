@@ -159,11 +159,11 @@
     "To lower the counts after real cleanup:",
     "  cd backend && npm run -s lint:json | node ../scripts/lint-ratchet.mjs backend --update"
   ],
-  "measuredAt": "2026-11-29",
+  "measuredAt": "2026-12-31",
   "backend": {
-    "errors": 1875,
+    "errors": 1874,
     "warnings": 359,
-    "files": 518,
+    "files": 541,
     "filesWithFindings": 196,
     "fatals": 0
   },

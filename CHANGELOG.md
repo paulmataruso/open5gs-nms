@@ -4,6 +4,35 @@ All notable changes to open5gs-nms are documented here.
 
 ---
 
+## [Unreleased]
+
+### Changed — the CBRS SAS is now EasySASBench, and can be updated from the SAS page again
+
+SASBench was renamed EasySASBench upstream. The `sasbench` service now builds
+from `https://github.com/paulmataruso/EasySASBench.git`, pinned to
+`58cdff5`, so a fresh install still needs nothing cloned. The new revision is
+deployment-compatible with the old pin: same Dockerfile, same environment
+variables, and an additive database migration (per-CBSD allowed spectrum).
+Internal names are unchanged on purpose — the `sasbench` service and
+container, the `sas-data` volume and every `SASBENCH_*`/`SAS_*` variable — so
+an existing deployment keeps its grants and PKI.
+
+The SAS page has an **Update to latest** button again (admins only). Unlike
+the button removed in v0.76, the update now lasts: it records the chosen
+revision as `SASBENCH_CONTEXT` in the deployment's `.env`, so later
+`docker compose build` runs keep it, then rebuilds and recreates only the
+EasySASBench container and waits until it reports healthy. If the build fails
+the previous pin is restored. **Return to release version** removes the
+override, and so does updating to the same revision the release ships, so a
+later NMS release that moves the pin is never shadowed. Output streams live;
+nginx has a long-timeout location for `POST /api/sas/update`.
+`GET /api/sas/version` also reports `pinSource`, `releaseRef`, `canUpdate`
+and `updateBlockedReason`.
+
+Upgrading an existing deployment: `git pull && docker compose build && docker
+compose up -d` moves it to EasySASBench like any other release. Radios miss a
+heartbeat or two while the SAS container restarts.
+
 ## [v2.0-beta_0.83] - 2026-11-27
 
 ### Fixed — a MongoDB boot race left four NFs down with nothing to reset

@@ -28,10 +28,10 @@ export interface GrantCrossCheck {
   message: string;
 }
 
-// Grants come from SASBench, which denormalises the owning CBSD's serial and
+// Grants come from EasySASBench, which denormalises the owning CBSD's serial and
 // FCC ID onto each grant — so the radio is matched on the grant itself and
 // there is no CBSD lookup to do first. `low`/`high` are Hz and
-// `grantExpireTime` is epoch milliseconds (SASBench stores every timestamp
+// `grantExpireTime` is epoch milliseconds (EasySASBench stores every timestamp
 // that way), unlike the ISO string the NMS's own former SAS returned.
 /** Merge overlapping/adjacent grant ranges into the distinct runs they cover.
  *  Two adjacent 20 MHz grants are one usable 40 MHz run, so a cell spanning

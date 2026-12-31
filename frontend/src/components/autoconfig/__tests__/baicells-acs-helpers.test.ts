@@ -8,7 +8,7 @@ type Grant = Parameters<typeof crossCheckGrant>[1][number];
 
 const radio = (o: Record<string, unknown> = {}) =>
   ({ serial: 'SN1', sasFccId: '', sasEnableMode: '2', earfcn: '', ...o }) as unknown as Radio;
-// low/high are Hz, as SASBench stores them.
+// low/high are Hz, as EasySASBench stores them.
 const grant = (lowMhz: number, highMhz: number, o: Record<string, unknown> = {}) =>
   ({
     serial: 'SN1', fccId: 'FCC1', state: 'AUTHORIZED',

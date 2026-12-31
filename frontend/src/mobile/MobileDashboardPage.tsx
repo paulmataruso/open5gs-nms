@@ -44,7 +44,7 @@ export function MobileDashboardPage(
       // page of 50 subscriber records onto a phone to count them.
       subscriberApi.list(0, 1).then(r => setSubTotal(r.total)).catch(() => setSubTotal(null)),
     ];
-    // SAS is an unconditional destination in NAV_ITEMS (SASBench always owns
+    // SAS is an unconditional destination in NAV_ITEMS (EasySASBench always owns
     // the protocol ports), so there is no feature flag to check — only
     // whether it answers.
     tasks.push(sasApi.getStatus().then(setSas).catch(() => setSas(null)));
@@ -123,9 +123,9 @@ export function MobileDashboardPage(
 
       <MSection title="CBRS SAS">
           {!sas ? (
-            <MEmpty icon={Shield} title="SAS unreachable" hint="SASBench did not answer." />
+            <MEmpty icon={Shield} title="SAS unreachable" hint="EasySASBench did not answer." />
           ) : !sas.reachable ? (
-            <MEmpty icon={Shield} title="SAS unreachable" hint={sas.error ?? 'SASBench did not answer.'} />
+            <MEmpty icon={Shield} title="SAS unreachable" hint={sas.error ?? 'EasySASBench did not answer.'} />
           ) : (
             <MStatGrid>
               <MStat

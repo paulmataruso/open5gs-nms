@@ -25,7 +25,7 @@ the single largest demand on the machine.
 ### Core Configuration
 
 The 17 Open5GS NFs plus the NMS stack (backend, frontend, nginx, MongoDB,
-Prometheus, Grafana, GenieACS, SASBench) and no optional modules:
+Prometheus, Grafana, GenieACS, EasySASBench) and no optional modules:
 
 | Component | Specification |
 |-----------|---------------|
