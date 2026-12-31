@@ -1,0 +1,198 @@
+From: EasyIMS
+Subject: [PATCH] OAM deregister: IMS only, with a Cx reason; Cx refuses a
+ disabled subscriber
+
+GET /oam/deregister/<imsi> always sent the S-CSCF's RTR with Reason-Code
+PERMANENT_TERMINATION, and also sent a Cancel-Location to the serving
+MME, a CLR to every connected MME and CCR/RTR requests to the PGWs.
+EasyIMS's HSS serves the IMS only and must not act on the packet core, and
+its GUI offers two kinds of de-registration. Two optional query
+parameters:
+
+- reason=permanent_termination (the default, as before) or server_change:
+  the RTR's Deregistration-Reason (TS 29.228 6.1.3). With SERVER_CHANGE
+  the S-CSCF asks the UE to register again ("deactivated"); with
+  PERMANENT_TERMINATION it does not expect it back ("rejected").
+- scope=ims: only the S-CSCF's RTR; no CLR and nothing to a PGW.
+
+The answer adds rtr.sent_to (the S-CSCF's Diameter identity, or null when
+no S-CSCF serves the subscriber or it is not a connected peer),
+rtr.reason and scope.
+
+Cx did not look at a subscriber's enabled flag: a disabled subscriber still
+registered to the IMS. The UAR (except a de-registration) and the MAR are
+now answered DIAMETER_AUTHORIZATION_REJECTED (5003) for a subscriber whose
+enabled flag is explicitly off (TS 29.228 6.1.1.1, 6.3.1); the I-CSCF
+refuses the REGISTER. A missing value still counts as enabled.
+
+---
+--- a/lib/diameter.py
++++ b/lib/diameter.py
+@@ -2901,6 +2901,16 @@
+         return response
+ 
+     #3GPP Cx User Authorization Answer
++    def imsSubscriberEnabled(self, imsi):
++        '''EasyIMS: False only for a subscriber explicitly disabled (pyHSS
++        treats a missing value as enabled). Any lookup error is left to the
++        caller's own handling, which reports unknown users.'''
++        try:
++            enabled = self.database.Get_Subscriber(imsi=imsi).get('enabled')
++            return enabled is None or bool(enabled)
++        except Exception:
++            return True
++
+     def Answer_16777216_300(self, packet_vars, avps):
+         
+         avp = ''                                                                                         #Initiate empty var AVP                                                                                           #Session-ID
+@@ -2959,6 +2969,16 @@
+             response = self.generate_diameter_packet("01", "40", 300, 16777216, packet_vars['hop-by-hop-identifier'], packet_vars['end-to-end-identifier'], avp)     #Generate Diameter packet
+             return response
+ 
++        # EasyIMS: a disabled subscriber may not register to the IMS
++        # (TS 29.228 6.1.1.1: DIAMETER_AUTHORIZATION_REJECTED). A
++        # de-registration (User-Authorization-Type 1) is still answered.
++        userAuthorizationType = self.get_avp_data(avps, 623)
++        if not self.imsSubscriberEnabled(imsi) and not (userAuthorizationType and int(userAuthorizationType[0], 16) == 1):
++            self.logTool.log(service='HSS', level='info', message=f"[diameter.py] [Answer_16777216_300] [UAR] Subscriber {imsi} is disabled: registration refused", redisClient=self.redisMessaging)
++            avp += self.generate_avp(268, 40, self.int_to_hex(5003, 4))                                 #Result Code (DIAMETER_AUTHORIZATION_REJECTED (5003))
++            response = self.generate_diameter_packet("01", "40", 300, 16777216, packet_vars['hop-by-hop-identifier'], packet_vars['end-to-end-identifier'], avp)     #Generate Diameter packet
++            return response
++
+         #Determine SAR Type & Store
+         user_authorization_type_avp_data = self.get_avp_data(avps, 623)
+         if user_authorization_type_avp_data:
+@@ -3205,6 +3225,14 @@
+             return response
+         
+         self.logTool.log(service='HSS', level='debug', message="Got subscriber data for MAA OK", redisClient=self.redisMessaging)
++
++        # EasyIMS: no authentication vectors for a disabled subscriber
++        # (TS 29.228 6.3.1: DIAMETER_AUTHORIZATION_REJECTED).
++        if not self.imsSubscriberEnabled(imsi):
++            self.logTool.log(service='HSS', level='info', message=f"[diameter.py] [Answer_16777216_303] [MAR] Subscriber {imsi} is disabled: authentication refused", redisClient=self.redisMessaging)
++            avp += self.generate_avp(268, 40, self.int_to_hex(5003, 4))                                 #Result Code (DIAMETER_AUTHORIZATION_REJECTED (5003))
++            response = self.generate_diameter_packet("01", "40", 303, 16777216, packet_vars['hop-by-hop-identifier'], packet_vars['end-to-end-identifier'], avp)     #Generate Diameter packet
++            return response
+         
+         mcc, mnc = imsi[0:3], imsi[3:5]
+         plmn = self.EncodePLMN(mcc, mnc)
+@@ -4880,7 +4908,7 @@
+         return response
+ 
+     #3GPP Cx Registration Termination Request (RTR)
+-    def Request_16777216_304(self, imsi, domain, destinationHost, destinationRealm):
++    def Request_16777216_304(self, imsi, domain, destinationHost, destinationRealm, reasonCode=0):
+         avp = ''                                                                                    #Initiate empty var AVP                                                                                           #Session-ID
+         sessionid = str(bytes.fromhex(self.OriginHost).decode('ascii')) + ';' + self.generate_id(5) + ';1;app_cx'                           #Session state generate
+         avp += self.generate_avp(263, 40, str(binascii.hexlify(str.encode(sessionid)),'ascii'))          #Session ID AVP
+@@ -4890,7 +4918,9 @@
+         avp += self.generate_avp(296, 40, self.OriginRealm)                                                   #Origin Realm
+         
+         #SIP-Deregistration-Reason
+-        reason_code_avp = self.generate_vendor_avp(616, "c0", 10415, "00000000")
++        # EasyIMS: the Reason-Code is the caller's (TS 29.229 6.3.17):
++        # 0 PERMANENT_TERMINATION (the default, as before), 2 SERVER_CHANGE.
++        reason_code_avp = self.generate_vendor_avp(616, "c0", 10415, format(int(reasonCode), "x").zfill(8))
+         reason_info_avp = self.generate_vendor_avp(617, "c0", 10415, self.string_to_hex("Administrative Deregistration"))
+         avp += self.generate_vendor_avp(615, "c0", 10415, reason_code_avp + reason_info_avp)
+         
+--- a/services/apiService.py
++++ b/services/apiService.py
+@@ -1336,6 +1336,19 @@
+     def get(self, imsi):
+         '''Deregisters a given IMSI from the entire network.'''
+         try:
++            # EasyIMS: ?reason= sets the RTR's Deregistration-Reason
++            # (TS 29.228 6.1.3): permanent_termination (the default, as
++            # before: the S-CSCF does not expect the UE back) or
++            # server_change (the UE is asked to register again).
++            # ?scope=ims ends only the IMS registration: no Cancel-Location
++            # to an MME and nothing to a PGW (EasyIMS's HSS serves the IMS
++            # only; the packet core is not its to control).
++            reasonCodes = {'permanent_termination': 0, 'server_change': 2}
++            reasonName = request.args.get('reason', 'permanent_termination')
++            if reasonName not in reasonCodes:
++                return {'result': 'Failed', 'reason': f"reason must be one of {', '.join(reasonCodes)}"}, 400
++            imsOnly = request.args.get('scope', '') == 'ims'
++            rtrSentTo = None
+             subscriberInfo = databaseClient.Get_Subscriber(imsi=str(imsi))
+             imsSubscriberInfo = databaseClient.Get_IMS_Subscriber(imsi=str(imsi))
+             subscriberId = subscriberInfo.get('subscriber_id', None)
+@@ -1345,7 +1358,7 @@
+             servingScscfPeer = imsSubscriberInfo.get('scscf_peer', None)
+             servingScscfRealm = imsSubscriberInfo.get('scscf_realm', None)
+             
+-            if servingMmePeer is not None and servingMmeRealm is not None and servingMme is not None:
++            if not imsOnly and servingMmePeer is not None and servingMmeRealm is not None and servingMme is not None:
+                 if ';' in servingMmePeer:
+                     servingMmePeer = servingMmePeer.split(';')[0]
+ 
+@@ -1359,17 +1372,18 @@
+                 CancellationType=2
+                 )
+             
+-            #Broadcast the CLR to all connected MME's, regardless of whether the subscriber is attached.
+-            diameterClient.broadcastDiameterRequest(
+-            requestType='CLR',
+-            peerType='MME',
+-            imsi=imsi, 
+-            DestinationHost=servingMme, 
+-            DestinationRealm=servingMmeRealm, 
+-            CancellationType=2
+-            )
++            if not imsOnly:
++                #Broadcast the CLR to all connected MME's, regardless of whether the subscriber is attached.
++                diameterClient.broadcastDiameterRequest(
++                requestType='CLR',
++                peerType='MME',
++                imsi=imsi,
++                DestinationHost=servingMme,
++                DestinationRealm=servingMmeRealm,
++                CancellationType=2
++                )
+ 
+-            databaseClient.Update_Serving_MME(imsi=imsi, serving_mme=None)
++                databaseClient.Update_Serving_MME(imsi=imsi, serving_mme=None)
+ 
+             # EasyIMS: send the RTR to the serving S-CSCF's Diameter peer
+             # (the first part of scscf_peer, its Origin-Host), addressed to
+@@ -1378,19 +1392,24 @@
+             # no Destination-Host to put in the request (it failed to build).
+             if servingScscfPeer and servingScscfRealm:
+                 servingScscfHost = servingScscfPeer.split(';')[0]
++                # EasyIMS: the answer reports whether the S-CSCF is a
++                # connected peer (the RTR is queued only then).
++                if diameterClient.getPeerByHostname(hostname=servingScscfHost):
++                    rtrSentTo = servingScscfHost
+                 diameterClient.sendDiameterRequest(
+                 requestType='RTR',
+                 hostname=servingScscfHost,
+                 imsi=imsi,
+                 destinationHost=servingScscfHost,
+                 destinationRealm=servingScscfRealm,
+-                domain=servingScscfRealm
++                domain=servingScscfRealm,
++                reasonCode=reasonCodes[reasonName]
+                 )
+ 
+             databaseClient.Update_Serving_CSCF(imsi=imsi, serving_cscf=None)
+ 
+             # If a subscriber has an active serving apn, grab the pcrf session id for that apn and send a CCR-T, then a Registration Termination Request to the serving pgw peer.
+-            if subscriberId is not None:
++            if not imsOnly and subscriberId is not None:
+                 servingApns = databaseClient.Get_Serving_APNs(subscriber_id=subscriberId)
+                 if len(servingApns.get('apns', {})) > 0:
+                     for apnKey, apnDict in servingApns['apns'].items():
+@@ -1458,7 +1477,10 @@
+             imsSubscriberInfo = databaseClient.Get_IMS_Subscriber(imsi=str(imsi))
+             servingApns = databaseClient.Get_Serving_APNs(subscriber_id=subscriberId)
+ 
+-            return {'subscriber': subscriberInfo, 'ims_subscriber': imsSubscriberInfo, 'pcrf': servingApns}, 200
++            # EasyIMS: rtr says where the RTR went (None: no serving S-CSCF,
++            # or it is not connected) and with which reason.
++            return {'subscriber': subscriberInfo, 'ims_subscriber': imsSubscriberInfo, 'pcrf': servingApns,
++                    'rtr': {'sent_to': rtrSentTo, 'reason': reasonName}, 'scope': 'ims' if imsOnly else 'network'}, 200
+         except Exception as E:
+             print(E)
+             return handle_exception(E)

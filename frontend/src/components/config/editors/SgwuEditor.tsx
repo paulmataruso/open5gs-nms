@@ -1,3 +1,7 @@
+import { useCoreStack } from '../../../hooks/useCoreStack';
+import { DataplanePerformanceSection } from './DataplanePerformanceSection';
+import { performanceUpdate } from './dataplane-performance';
+import { useConfigStore } from '../../../stores';
 import { useState, useEffect } from 'react';
 import { Plus, Server, AlertTriangle, Info, Download, Copy, Check, Radio, ChevronDown } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -54,6 +58,8 @@ export function SgwuEditor({ configs, onChange, onApply, editSgwuData, onEditSgw
   const [applied,  setApplied]  = useState(false);
   const [generatorOpen, setGeneratorOpen] = useState(false);
   const [installStepsOpen, setInstallStepsOpen] = useState(false);
+  const coreStack = useCoreStack();
+  const loadedConfigs = useConfigStore((st) => st.loadedConfigs);
   const copyToClipboard = useCopyToClipboard();
 
   // Pre-populate form when navigated here from SgwcEditor
@@ -298,6 +304,10 @@ export function SgwuEditor({ configs, onChange, onApply, editSgwuData, onEditSgw
             </div>
           </div>
 
+          {coreStack?.stack === 'easycore' && (
+            <DataplanePerformanceSection nf="sgwu" value={sgwu.performance} onChange={(next) => updateSgwu({ performance: performanceUpdate(next, loadedConfigs?.sgwu?.sgwu?.performance) })} />
+          )}
+
           <LoggerSection logger={sgwuFullYaml.logger || {}} onChange={updateLogger} />
         </div>
       </div>
@@ -524,7 +534,17 @@ export function SgwuEditor({ configs, onChange, onApply, editSgwuData, onEditSgw
                 {installStepsOpen && (
                   <div className="px-3 pb-3 space-y-2">
                     <p className="font-semibold text-nms-text-dim">1. Install Open5GS SGW-U</p>
-                    <pre className="bg-nms-surface rounded p-2 text-nms-text font-mono overflow-x-auto">{`apt install open5gs-sgwu
+                    <pre className="bg-nms-surface rounded p-2 text-nms-text font-mono overflow-x-auto">{coreStack?.stack === 'easycore'
+                      // This host runs EasyCore; the remote one must too. The stock package
+                      // supplies the unit, user and default config, and EasyCore is installed
+                      // over it from the same pinned build this host uses.
+                      ? `apt install open5gs-sgwu
+git clone <this open5gs-nms checkout> && cd open5gs-nms/backup-restore/easycore
+sudo ./build-core.sh --stage /opt/easycore-stage/core
+sudo systemctl stop open5gs-sgwud
+sudo ./install-stage.sh install /opt/easycore-stage/core /var/backups/easycore-sgwu
+cp sgwu-${remoteForm.label || 'remote'}.yaml /etc/open5gs/sgwu.yaml`
+                      : `apt install open5gs-sgwu
 cp sgwu-${remoteForm.label || 'remote'}.yaml /etc/open5gs/sgwu.yaml`}</pre>
 
                     <p className="font-semibold text-nms-text-dim">2. Enable IP forwarding</p>

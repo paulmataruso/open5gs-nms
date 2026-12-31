@@ -11,6 +11,7 @@ interface SuciState {
   fetchKeys: () => Promise<void>;
   generateKey: (id: number, scheme: 1 | 2) => Promise<HnetKey>;
   regenerateKey: (id: number, scheme: 1 | 2) => Promise<HnetKey>;
+  repairKey: (id: number) => Promise<HnetKey>;
   deleteKey: (id: number, deleteFile: boolean) => Promise<void>;
   getNextId: () => Promise<number>;
 }
@@ -57,6 +58,18 @@ export const useSuciStore = create<SuciState>((set, get) => ({
         keys: currentKeys.map(k => k.id === id ? key : k),
         loading: false 
       });
+      return key;
+    } catch (error) {
+      set({ error: String(error), loading: false });
+      throw error;
+    }
+  },
+
+  repairKey: async (id: number) => {
+    set({ loading: true, error: null });
+    try {
+      const key = await suciApi.repairKey(id);
+      set({ keys: get().keys.map(k => k.id === id ? key : k), loading: false });
       return key;
     } catch (error) {
       set({ error: String(error), loading: false });

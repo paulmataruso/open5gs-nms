@@ -1,0 +1,18 @@
+--- a/src/modules/cdp/cdp_mod.c
++++ b/src/modules/cdp/cdp_mod.c
+@@ -258,8 +258,12 @@
+ 	}
+ #endif
+ 
+-	register_procs(2 + config->workers + 2 * config->peers_cnt);
+-	cfg_register_child(2 + config->workers + 2 * config->peers_cnt);
++	/* NMS patch: cdp process slot -- cdp forks a third fixed process (the
++	 * timer) beyond the two counted here, so the stock count is one short and
++	 * the timer dies with "Process limit exceeded", taking Cx/Rx Diameter with
++	 * it under load. */
++	register_procs(3 + config->workers + 2 * config->peers_cnt);
++	cfg_register_child(3 + config->workers + 2 * config->peers_cnt);
+ 	return 0;
+ }
+ 
+

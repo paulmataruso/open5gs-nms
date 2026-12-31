@@ -27,11 +27,12 @@ import {
 
 const SRC = path.resolve(__dirname, '../../..');
 const IMS = fs.readFileSync(path.join(SRC, 'interfaces/rest/ims-controller.ts'), 'utf-8');
-const PCSCF_TPL = fs.readFileSync(
-  path.join(SRC, 'config/ims-templates/kamailio_pcscf/kamailio_pcscf.cfg'), 'utf-8');
+// Both host stacks' P-CSCF templates carry the token (legacy and EasyCore).
+const PCSCF_TPLS = (['legacy', 'easycore'] as const).map(stack => [stack, fs.readFileSync(
+  path.join(SRC, `config/ims-templates/${stack}/kamailio_pcscf/kamailio_pcscf.cfg`), 'utf-8')] as const);
 
 describe('UE keepalive (NATPING) interval wiring', () => {
-  it('takes the interval from a token, never a hardcoded value', () => {
+  it.each(PCSCF_TPLS)('takes the interval from a token, never a hardcoded value (%s)', (_stack, PCSCF_TPL) => {
     expect(PCSCF_TPL).toMatch(/modparam\("rtimer", "timer", "name=NATPING;interval=__NATPING_INTERVAL__;mode=1;"\)/);
     // The specific regression: a literal 5s on the NATPING timer.
     expect(PCSCF_TPL).not.toMatch(/name=NATPING;interval=\d+;/);
@@ -49,6 +50,9 @@ describe('UE keepalive (NATPING) interval wiring', () => {
     // Without this the deploy loop substitutes nothing and
     // deployImsTemplate() refuses to write the file at all.
     expect(IMS).toMatch(/kamailio_pcscf\/kamailio_pcscf\.cfg'[^\n]*tokens: \['RTPENGINE_IP', 'NATPING_INTERVAL'\]/);
+    // EasyCore: the rtpengine socket is a define in the generated include
+    // there, so the P-CSCF template carries only the interval token.
+    expect(IMS).toMatch(/const EASYCORE_IMS_STATIC_TEMPLATES[\s\S]*?kamailio_pcscf\/kamailio_pcscf\.cfg'[^\n]*tokens: \['NATPING_INTERVAL'\]/);
   });
 
   it('builds substitutions through one shared helper, not per-token special cases', () => {

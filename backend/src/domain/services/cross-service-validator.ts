@@ -63,8 +63,150 @@ export class CrossServiceValidator {
     this.validatePlmnConsistency(configs, errors);
     this.validateSliceConsistency(configs, errors);
     this.validateTopologyConnectivity(configs, errors);
+    this.validateNasTimers(configs, errors);
+    this.validateSeppServing(configs, errors);
+    this.validateDataplanePerformance(configs, errors);
+    this.validateEasycoreScalars(configs, errors);
 
     return new ValidationResult(errors);
+  }
+
+  // A SEPP relays an inbound N32 request only when its target is in one of its
+  // own `serving` PLMNs (EasyCore enforces this; with none listed every
+  // inbound request is dropped). Warn only once a roaming peer is configured.
+  private validateSeppServing(configs: AllConfigs, errors: ValidationError[]): void {
+    const raw = configs.sepp1?.rawYaml;
+    const peers = digArray(raw, 'sepp', 'n32', 'client', 'sepp');
+    if (peers.length === 0) return;
+    const serving = digArray(raw, 'sepp', 'serving')
+      .filter(e => plmnPart(dig(e, 'plmn_id', 'mcc')) && plmnPart(dig(e, 'plmn_id', 'mnc')));
+    if (serving.length > 0) return;
+    errors.push({
+      field: 'sepp.serving',
+      message: 'SEPP has a roaming peer but no serving PLMN, so every request arriving from the peer will be dropped — add our home PLMN under Serving PLMNs',
+      service: 'sepp1',
+      severity: 'warning',
+    });
+  }
+
+  // EasyCore UPF/SGW-U `performance:` (lib/dataplane/io-config.c). Parsed
+  // strictly: an empty block, an unknown key or an out-of-range value stops
+  // the NF from starting, so each is an error. The stock core ignores the
+  // block, so on a legacy host these checks only ever fire on a hand edit.
+  private validateDataplanePerformance(configs: AllConfigs, errors: ValidationError[]): void {
+    const intIn = (v: unknown, lo: number, hi: number): boolean =>
+      typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
+    const MiB16 = 16 * 1024 * 1024;
+    for (const nf of ['upf', 'sgwu'] as const) {
+      const raw = configs[nf]?.rawYaml;
+      const perf = dig(raw, nf, 'performance');
+      // null is the editor asking for the block to be removed (the save drops
+      // null keys, so it never reaches the file); nothing to check.
+      if (perf === undefined || perf === null) continue;
+      const fail = (key: string, message: string): void => {
+        errors.push({ field: `${nf}.performance${key ? '.' + key : ''}`, message: `${nf.toUpperCase()} performance: ${message}`, service: nf, severity: 'error' });
+      };
+      if (typeof perf !== 'object' || Array.isArray(perf) || Object.keys(perf).length === 0) {
+        fail('', 'must be a mapping with at least one setting (an empty block stops the NF starting) — remove it instead');
+        continue;
+      }
+      const p = perf as Record<string, unknown>;
+      const rules: Record<string, (v: unknown) => string | null> = {
+        backend: v => (v === 'socket' || v === 'native' ? null : 'must be socket or native'),
+        workers: v => (intIn(v, 1, 32) ? null : 'must be a whole number 1-32'),
+        cpu_affinity: v => (Array.isArray(v) && v.length > 0 && v.length <= 32 && v.every(c => intIn(c, 0, 1023)) && new Set(v).size === v.length
+          ? null : 'must be a list of up to 32 distinct CPU numbers 0-1023'),
+        receive_batch: v => (intIn(v, 1, 32) ? null : 'must be a whole number 1-32'),
+        transmit_batch: v => (intIn(v, 1, 32) ? null : 'must be a whole number 1-32'),
+        receive_buffer: v => (intIn(v, 0, MiB16) ? null : `must be a whole number of bytes 0-${MiB16}`),
+        transmit_buffer: v => (intIn(v, 0, MiB16) ? null : `must be a whole number of bytes 0-${MiB16}`),
+        transmit_wait_us: v => (intIn(v, 0, 100000) ? null : 'must be a whole number of microseconds 0-100000'),
+        ...(nf === 'upf' ? { n6_steering: (v: unknown) => (v === 'fixed' || v === 'kernel' ? null : 'must be fixed or kernel') } : {}),
+      };
+      for (const [key, value] of Object.entries(p)) {
+        const rule = rules[key];
+        if (!rule) { fail(key, `unknown setting "${key}"`); continue; }
+        const problem = rule(value);
+        if (problem) fail(key, `${key} ${problem}`);
+      }
+      if (Array.isArray(p.cpu_affinity) && typeof p.workers === 'number' && p.workers !== p.cpu_affinity.length) {
+        fail('workers', 'workers must equal the number of cpu_affinity entries when both are set');
+      }
+      if (p.backend === 'native') {
+        const gtpu = digArray(raw, nf, 'gtpu', 'server');
+        if (gtpu.length > 1) fail('backend', 'the native backend needs exactly one GTP-U server address');
+        if (nf === 'upf') {
+          const devs = new Set(digArray(raw, 'upf', 'session').map(s => {
+            const dev = dig(s, 'dev');
+            return typeof dev === 'string' && dev !== '' ? dev : 'ogstun';
+          }));
+          if (devs.size > 1) fail('backend', `the native backend needs every session on one TUN device; these use ${[...devs].join(', ')}`);
+          errors.push({
+            field: 'upf.performance.backend',
+            message: 'UPF native backend opens its TUN as multiqueue; a TUN created single-queue (as the NMS creates them) makes the UPF fail to start',
+            service: 'upf', severity: 'warning',
+          });
+        }
+      }
+    }
+  }
+
+  // EasyCore settings whose bad values stop the NF starting: SMF `s2b`
+  // numbers and MME `combined_attach_without_sgsap`. null means the editor is
+  // removing the key (the save drops it), so it is skipped like an absent one.
+  private validateEasycoreScalars(configs: AllConfigs, errors: ValidationError[]): void {
+    const s2b = dig(configs.smf?.rawYaml, 'smf', 's2b');
+    if (s2b !== undefined && s2b !== null) {
+      const push = (key: string, message: string): void => {
+        errors.push({ field: `smf.s2b${key ? '.' + key : ''}`, message: `SMF s2b: ${message}`, service: 'smf', severity: 'error' });
+      };
+      if (typeof s2b !== 'object' || Array.isArray(s2b)) {
+        push('', 'must be a mapping');
+      } else {
+        const b = s2b as Record<string, unknown>;
+        for (const key of ['replace_cross_peer', 'peer_restart_cleanup']) {
+          if (b[key] !== undefined && typeof b[key] !== 'boolean') push(key, `${key} must be true or false`);
+        }
+        const ranges: Record<string, [number, number]> = { path_failure_hold: [0, 86400], echo_interval: [1, 86400] };
+        for (const [key, [lo, hi]] of Object.entries(ranges)) {
+          const v = b[key];
+          if (v === undefined) continue;
+          if (typeof v !== 'number' || !Number.isInteger(v) || v < lo || v > hi) push(key, `${key} must be a whole number of seconds ${lo}-${hi}`);
+        }
+      }
+    }
+    const combined = dig(configs.mme?.rawYaml, 'mme', 'combined_attach_without_sgsap');
+    if (combined !== undefined && combined !== null && combined !== 'combined' && combined !== 'eps_only') {
+      errors.push({
+        field: 'mme.combined_attach_without_sgsap',
+        message: `MME combined_attach_without_sgsap must be combined or eps_only (got ${JSON.stringify(combined)})`,
+        service: 'mme', severity: 'error',
+      });
+    }
+  }
+
+  // MME and AMF NAS timers (`time.<tXXXX>.value`, seconds). The EasyCore core
+  // parses these strictly and refuses to start on a value that is not a whole
+  // number of seconds or is negative -- an error, not a warning, because Apply
+  // would otherwise take the NF down.
+  private validateNasTimers(configs: AllConfigs, errors: ValidationError[]): void {
+    for (const service of ['mme', 'amf'] as const) {
+      const time = dig(configs[service]?.rawYaml, service, 'time');
+      if (!time || typeof time !== 'object') continue;
+      for (const [name, timer] of Object.entries(time)) {
+        if (!timer || typeof timer !== 'object' || !('value' in timer)) continue;
+        const value = (timer as { value: unknown }).value;
+        // The AMF's T3512 and NAS retransmission timers reject 0 as well.
+        const min = service === 'amf' && name !== 't3502' ? 1 : 0;
+        if (typeof value === 'number' && Number.isInteger(value) && value >= min && value <= 2147483) continue;
+        errors.push({
+          field: `${service}.time.${name}.value`,
+          message: `${service.toUpperCase()} timer ${name.toUpperCase()} must be a whole number of seconds, ${min} or more (got ${JSON.stringify(value)})`,
+          service,
+          severity: 'error',
+        });
+      }
+    }
   }
 
   private validateNrfConsistency(configs: AllConfigs, errors: ValidationError[]): void {

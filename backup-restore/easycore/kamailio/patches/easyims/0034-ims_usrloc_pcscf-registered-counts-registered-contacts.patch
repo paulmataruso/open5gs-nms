@@ -1,0 +1,111 @@
+ims_usrloc_pcscf: registered_contacts and registered_impus count the
+registered contacts. EasyIMS change, not upstream (master d19465636a is the
+same).
+
+registered_contacts read the domain's contacts counter: every contact
+record, whatever its state. A contact waiting for its first registration
+(REG_PENDING, kept pending_reg_expires; REG_PENDING_AAR) counted, and so did
+one de-registered but kept until its registration would have expired
+(DEREG_PENDING_PUBLISH after failed keepalives, after the PCRF or PCF ended
+its signalling path, or a de-registration with delete_delay): a UE that had
+vanished counted as registered for up to its whole registration time.
+registered_impus returned the expired-contacts counter (a copy of
+get_number_of_expired).
+
+Now both walk the contacts (walk_pcontacts, each hash slot locked in turn):
+registered_contacts counts the contacts in state REGISTERED, and
+registered_impus their public identities. A new statistic,
+unregistered_contacts, counts the other records. The usrloc API's
+get_number_of_contacts (ims_ipsec_pcscf's check for any contact) is
+unchanged.
+
+--- a/src/modules/ims_usrloc_pcscf/dlist.c
++++ b/src/modules/ims_usrloc_pcscf/dlist.c
+@@ -425,18 +425,51 @@
+ 	return numberOfExpired;
+ }
+ 
+-unsigned long get_number_of_impu(void)
++/* EasyIMS: registered_contacts and registered_impus count the contacts in
++ * state registered and their public identities. The domain's contacts
++ * counter counts every contact record: one waiting for its first
++ * registration (REG_PENDING, REG_PENDING_AAR) and one de-registered but
++ * kept until it expires (DEREG_PENDING_PUBLISH after failed keepalives or a
++ * lost signalling path, DEREGISTERED) too. get_number_of_impu returned the
++ * expired counter. unregistered_contacts counts the others. */
++struct reg_count
+ {
+-	long numberOfExpired = 0;
+-
+-	dlist_t *current_dlist;
++	unsigned long contacts, impus, others;
++};
+ 
+-	current_dlist = root;
++static void count_pcontact(udomain_t *_d, pcontact_t *_c, void *param)
++{
++	struct reg_count *n = (struct reg_count *)param;
++	ppublic_t *p;
+ 
+-	while(current_dlist) {
+-		numberOfExpired += get_stat_val(current_dlist->d->expired);
+-		current_dlist = current_dlist->next;
++	if(_c->reg_state != PCONTACT_REGISTERED) {
++		n->others++;
++		return;
+ 	}
++	n->contacts++;
++	for(p = _c->head; p; p = p->next)
++		n->impus++;
++}
+ 
+-	return numberOfExpired;
++static struct reg_count count_registered(void)
++{
++	struct reg_count n = {0, 0, 0};
++
++	walk_pcontacts(count_pcontact, &n);
++	return n;
++}
++
++unsigned long get_number_of_registered_contacts(void)
++{
++	return count_registered().contacts;
++}
++
++unsigned long get_number_of_impu(void)
++{
++	return count_registered().impus;
++}
++
++unsigned long get_number_of_unregistered_contacts(void)
++{
++	return count_registered().others;
+ }
+--- a/src/modules/ims_usrloc_pcscf/dlist.h
++++ b/src/modules/ims_usrloc_pcscf/dlist.h
+@@ -82,6 +82,8 @@
+ unsigned long get_number_of_contacts(void);
+ unsigned long get_number_of_expired(void);
+ unsigned long get_number_of_impu(void);
++unsigned long get_number_of_registered_contacts(void);
++unsigned long get_number_of_unregistered_contacts(void);
+ 
+ 
+ #endif
+--- a/src/modules/ims_usrloc_pcscf/ims_usrloc_pcscf_mod.c
++++ b/src/modules/ims_usrloc_pcscf/ims_usrloc_pcscf_mod.c
+@@ -131,8 +131,12 @@
+ };
+ 
+ stat_export_t mod_stats[] = {
+-	{"registered_contacts", STAT_IS_FUNC, (stat_var **)get_number_of_contacts},
++	/* EasyIMS: registered contacts only, and their IMPUs (dlist.c) */
++	{"registered_contacts", STAT_IS_FUNC,
++			(stat_var **)get_number_of_registered_contacts},
+ 	{"registered_impus", STAT_IS_FUNC, (stat_var **)get_number_of_impu},
++	{"unregistered_contacts", STAT_IS_FUNC,
++			(stat_var **)get_number_of_unregistered_contacts},
+ 	{"expired_contacts", STAT_IS_FUNC, (stat_var **)get_number_of_expired},
+ 	{0, 0, 0}
+ };

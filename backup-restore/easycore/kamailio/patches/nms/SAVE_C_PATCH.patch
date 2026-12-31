@@ -1,0 +1,53 @@
+--- a/src/modules/ims_registrar_pcscf/save.c
++++ b/src/modules/ims_registrar_pcscf/save.c
+@@ -254,19 +254,38 @@
+ 				}
+ 
+ 				ul.lock_udomain(_d, &puri.host, port, puri.proto);
+-				if(ul.get_pcontact(_d, &ci, &pcontact, 0)
+-						!= 0) { //need to insert new contact
+-					if((expires - local_time_now)
+-							<= 0) { //remove contact - de-register
+-						LM_DBG("This is a de-registration for contact <%.*s> "
+-							   "but contact is not in usrloc - ignore\n",
+-								c->uri.len, c->uri.s);
++				if(ul.get_pcontact(_d, &ci, &pcontact, 0) != 0) {
++					/* Not found via received-port match: the real received
++					 * port can differ from the pending contact's (recorded
++					 * before IPsec was established, eg on the initial
++					 * unprotected REGISTER) once the authenticated REGISTER
++					 * arrives over the newly-established protected tunnel on
++					 * a different port. Retry matching on the Contact URI
++					 * itself (via_host/via_port), which stays stable across
++					 * that port change - same fallback shape as
++					 * getContactP()'s is_registered_fallback2ip. */
++					int found_via_fallback;
++					ci.searchflag = SEARCH_NORMAL;
++					found_via_fallback =
++							(ul.get_pcontact(_d, &ci, &pcontact, 0) == 0);
++					ci.searchflag = SEARCH_RECEIVED;
++					if(!found_via_fallback) { //need to insert new contact
++						if((expires - local_time_now)
++								<= 0) { //remove contact - de-register
++							LM_DBG("This is a de-registration for contact <%.*s> "
++								   "but contact is not in usrloc - ignore\n",
++									c->uri.len, c->uri.s);
++							goto next_contact;
++						}
++						LM_DBG("We don't add contact from the 200OK that did not "
++							   "go through us (ie, not present in explicit "
++							   "REGISTER that went through us\n");
+ 						goto next_contact;
+ 					}
+-					LM_DBG("We don't add contact from the 200OK that did not "
+-						   "go through us (ie, not present in explicit "
+-						   "REGISTER that went through us\n");
+-				} else { //contact already exists - update
++					LM_DBG("contact found via via-based fallback search "
++						   "(received port changed since pending REGISTER)\n");
++				}
++				{ //contact already exists - update
+ 					LM_DBG("contact already exists and is in state (%d) : "
+ 						   "[%s]\n",
+ 							pcontact->reg_state,
+

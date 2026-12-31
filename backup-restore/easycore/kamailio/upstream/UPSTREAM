@@ -1,0 +1,5 @@
+pin=d19465636a210b99a6fdd19a6826d2105ec72255
+source=https://github.com/kamailio/kamailio/tree/d19465636a210b99a6fdd19a6826d2105ec72255
+vendored=2026-12-11
+modules=ims_ipsec_pcscf ims_usrloc_pcscf ims_registrar_pcscf ims_qos
+license=GPL-2.0-or-later (Kamailio; each file carries its SPDX header)

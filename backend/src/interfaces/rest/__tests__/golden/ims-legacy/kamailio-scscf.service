@@ -1,0 +1,16 @@
+[Unit]
+Description=Kamailio S-CSCF SIP Server
+After=network.target mariadb.service named.service pyhss-diameter.service
+Wants=pyhss-diameter.service
+
+[Service]
+Type=simple
+RuntimeDirectory=kamailio_scscf
+RuntimeDirectoryMode=0755
+ExecStartPre=/bin/mkdir -p /run/kamailio_scscf
+ExecStart=/usr/sbin/kamailio -f /etc/kamailio_scscf/kamailio_scscf.cfg -DD -E -e
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

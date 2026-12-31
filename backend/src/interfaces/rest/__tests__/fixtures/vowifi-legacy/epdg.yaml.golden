@@ -1,0 +1,85 @@
+epdg:
+  name: epdg.epc.mnc001.mcc001.3gppnetwork.org
+  realm: epc.mnc001.mcc001.3gppnetwork.org
+  mcc: "001"
+  mnc: "01"
+  mnc_length: 2
+
+logging:
+  level: info
+  file: /var/log/vectorcore/epdg/epdg.log
+
+api:
+  # Read-only admin/diagnostics API (Huma) — no auth of its own per the vendor's own
+  # docs, so this is bound to loopback only; this project's Node backend is the sole
+  # client, proxied through an authenticated NMS endpoint (see the /admin/* route
+  # below), same pattern already used for VectorCore MMSC's equally-unauthenticated
+  # admin API in mms-controller.ts.
+  enabled: true
+  listen_address: 127.0.0.1
+  listen_port: 8091
+
+ikev2:
+  listen_addr: 10.0.1.190
+  cert_file: /etc/vectorcore/epdg/certs/epdg.crt
+  key_file:  /etc/vectorcore/epdg/certs/epdg.key
+  ca_file:   /etc/vectorcore/epdg/certs/ca.crt
+  dpd_enabled: true
+  dpd_delay: 30
+  dpd_timeout: 120
+  max_concurrent_packets: 2048
+  half_open_sa_timeout: 30
+  max_half_open_sas: 4096
+  cookie_threshold: 2048
+
+swm:
+  local_addr: 127.0.0.16
+  peer_addr: 127.0.0.11
+  peer_port: 3868
+  proto: sctp
+  origin_host: epdg.epc.mnc001.mcc001.3gppnetwork.org
+  origin_realm: epc.mnc001.mcc001.3gppnetwork.org
+  destination_realm: epc.mnc001.mcc001.3gppnetwork.org
+  watchdog_interval_seconds: 30
+  watchdog_timeout_seconds: 10
+
+gtp:
+  local_gtpc: 10.0.1.190
+  local_gtpu: 10.0.1.190
+  local_port: 2152
+  pgw_gtpc: 127.0.0.4
+  mtu: 1400
+  validate_outer_peer: true
+  strict_peer_check: true
+
+pgw_discovery:
+  # Open5GS's SMF does not publish S-NAPTR PGW-discovery records — the vendor's own
+  # example config explicitly calls out disabling this for Open5GS. Followed literally,
+  # not second-guessed (see integration plan §5.2).
+  dns_enabled: false
+  allow_s5s8_fallback: false
+
+bpf:
+  # generic (SKB) mode, not native — confirmed live on this host that XDP attaches
+  # cleanly to a dummy interface in BOTH modes, but "generic works on any NIC; use
+  # native for full performance on supported drivers" is the vendor's own guidance,
+  # and a dummy interface is not a real NIC driver in the sense native mode assumes.
+  # Safer default; revisit only if generic-mode throughput proves insufficient.
+  xdp_attach_mode: generic
+  xdp_interface: dummy-epdg
+  map_max_entries: 20480
+
+apn:
+  default: ims
+
+pco:
+  enabled: true
+  request_dns_v4: true
+  request_dns_v6: false
+  request_pcscf_v4: true
+  request_pcscf_v6: false
+  include_apco: true
+  strict_decode: false
+
+shutdown:
+  timeout_seconds: 5

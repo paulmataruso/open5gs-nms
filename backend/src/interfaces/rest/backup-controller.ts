@@ -383,6 +383,7 @@ export function createBackupRouter(
       res.json({
         success: true, uploadId, categories: inspection.categories, createdAt: inspection.createdAt,
         presentModules: inspection.presentModules ?? [],
+        coreStack: inspection.coreStack, hostCoreStack: inspection.hostCoreStack,
       });
     } catch (err) {
       fs.unlink(tmpPath, () => {});

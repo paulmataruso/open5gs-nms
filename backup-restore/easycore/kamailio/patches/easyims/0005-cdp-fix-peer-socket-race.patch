@@ -1,0 +1,36 @@
+cdp: fix peer socket race. Upstream commit 7cfedf9223 (master, 2026-10-27),
+on the 6.0 branch as 55b8ad8594; in no release Ubuntu ships yet.
+
+I_Snd_Conn_Req() runs in the cdp timer process: peer_connect() connects and
+passes the socket to the peer's receiver process, which stores its own
+descriptor in the shared p->I_sock and sends the CER. The timer then stored
+its own descriptor number there too. When the receiver was first, it called
+getsockname() on the timer's number in I_Snd_CER() ("Error on finding local
+host address > Socket operation on non-socket"): no CER with Host-IP-Address,
+Cleanup() closed an unrelated descriptor of the receiver, and the peer was
+connected again. The timer also kept its copy of every socket open. The timer
+now closes its copy and leaves p->I_sock to the receiver.
+
+--- a/src/modules/cdp/peerstatemachine.c	2026-12-12 04:02:55.684242805 +0000
++++ b/src/modules/cdp/peerstatemachine.c	2026-12-12 04:02:55.733865999 +0000
+@@ -548,15 +548,18 @@
+  */
+ peer_event_t I_Snd_Conn_Req(peer *p)
+ {
++	int sock;
++
+ 	LM_INFO("Peer %.*s \n", p->fqdn.len, p->fqdn.s);
+ 
+ 	if(p->I_sock > 0)
+ 		close(p->I_sock);
+ 	p->I_sock = -1;
+-	p->I_sock = peer_connect(p);
+-	if(p->I_sock < 0) {
++	sock = peer_connect(p);
++	if(sock < 0) {
+ 		return I_Rcv_Conn_NAck;
+ 	}
++	close(sock);
+ 
+ 	return I_Rcv_Conn_Ack;
+ }

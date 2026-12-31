@@ -1,0 +1,414 @@
+open5gs-nms patch for EasyCore-ePDG: uplink G-PDUs via a userspace ringbuf.
+
+On an open5gs-nms host the PGW (Open5GS SMF/UPF) is on the SAME host as the
+ePDG (dummy interfaces). The TC-BPF uplink program's bpf_redirect_neigh()
+cannot deliver an in-kernel-redirected frame to a locally-owned destination,
+so 100% of VoWiFi uplink was lost (found live 2026-08-08/09 on the NMS's
+patched upstream VectorCore ePDG, which carried this same fix as
+VECTORCORE_PATCH_REV item "ul_ringbuf"). The fork still redirects in-kernel.
+
+The program now puts the selected TEID and the inner packet on a
+BPF_MAP_TYPE_RINGBUF (ul_ringbuf) and returns TC_ACT_SHOT; a goroutine
+(ulRingbufLoop) sends each one to the PGW with a UDP sendto() on the GTP-U
+socket. Also works for a remote PGW. The generated bpf2go files are not part
+of the patch: the build regenerates them (make build runs go generate).
+
+diff --git a/internal/gtpu/bpf/tc_gtpu_encap.c b/internal/gtpu/bpf/tc_gtpu_encap.c
+index 2e048ec..008c32e 100644
+--- a/internal/gtpu/bpf/tc_gtpu_encap.c
++++ b/internal/gtpu/bpf/tc_gtpu_encap.c
+@@ -96,6 +96,32 @@ struct {
+     __uint(max_entries, 4096);
+ } ul_bearer_counters SEC(".maps");
+ 
++/* open5gs-nms patch: uplink delivery through userspace.
++ *
++ * On an open5gs-nms host the PGW (Open5GS SMF/UPF) runs on the SAME host as
++ * the ePDG, on dummy interfaces. bpf_redirect_neigh()/bpf_redirect() cannot
++ * deliver an in-kernel-redirected frame to a locally-owned destination: the
++ * frame appears to leave the S2b interface but never reaches the UPF's socket
++ * (verified live on the NMS's patched upstream ePDG, 2026-08-08/09, four
++ * redirect variants). So the program hands the selected TEID and the inner
++ * packet to userspace through ul_ringbuf, and Go (dataplane.go ulRingbufLoop)
++ * sends the G-PDU with an ordinary UDP sendto() on the GTP-U socket - the
++ * normal local-delivery path. Works for a remote PGW too. */
++#define MAX_UL_PAYLOAD  1500  /* largest inner packet carried */
++#define UL_PAYLOAD_MASK 2047  /* 2^n-1 >= MAX_UL_PAYLOAD: a verifier-provable bound */
++
++struct ul_event {
++    __u32 teid; /* host byte order */
++    __u16 len;  /* inner packet length, bytes */
++    __u8  _pad[2];
++    __u8  data[UL_PAYLOAD_MASK + 1];
++};
++
++struct {
++    __uint(type, BPF_MAP_TYPE_RINGBUF);
++    __uint(max_entries, 262144);
++} ul_ringbuf SEC(".maps");
++
+ /* ── Stats ────────────────────────────────────────────────────────────────── */
+ 
+ enum ul_stat {
+@@ -123,22 +149,6 @@ static __always_inline void stat_inc(__u32 idx)
+         __sync_fetch_and_add(v, 1);
+ }
+ 
+-/* ── IPv4 header checksum ─────────────────────────────────────────────────── */
+-
+-static __always_inline __u16 ip4_csum(struct iphdr *iph)
+-{
+-    __u32 sum = 0;
+-    __u16 *p = (__u16 *)iph;
+-
+-    /* 20-byte fixed header = 10 × u16 words, no options. */
+-    sum += p[0]; sum += p[1]; sum += p[2]; sum += p[3]; sum += p[4];
+-    sum += p[5]; sum += p[6]; sum += p[7]; sum += p[8]; sum += p[9];
+-
+-    sum = (sum >> 16) + (sum & 0xffff);
+-    sum += (sum >> 16);
+-    return (__u16)~sum;
+-}
+-
+ static __always_inline int ipv4_mask_match(const __u8 pkt_ip[4], const __u8 rule_ip[4], const __u8 mask[4])
+ {
+     if (((pkt_ip[0] ^ rule_ip[0]) & mask[0]) != 0)
+@@ -253,71 +263,36 @@ int tc_gtpu_encap_func(struct __sk_buff *skb)
+         best_precedence = rule->precedence;
+     }
+ 
+-    /* GTP-U message_length = inner IP packet length (GTP-U payload only).
+-     * UDP total  = UDP header (8) + GTP-U header (8) + inner IP.
+-     * IP total   = IP header (20) + UDP total. */
+-    __u16 gtp_len  = (__u16)inner_len;
+-    __u16 udp_len  = 8 + 8 + gtp_len;
+-    __u16 ip_total = 20 + udp_len;
+-
+-    /* Prepend 36 bytes at the network layer (front of the inner IP packet).
+-     * After this: [outer IP(20) | UDP(8) | GTP-U(8) | inner IP]. */
+-    if (bpf_skb_adjust_room(skb, OUTER_HDR_LEN, BPF_ADJ_ROOM_NET, 0) < 0) {
+-        stat_inc(UL_STAT_ADJUST_FAIL);
+-        return TC_ACT_OK;
+-    }
+-
+-    /* ── Outer IPv4 header (offset 0) ─────────────────────────────────── */
+-    struct iphdr outer_ip = {};
+-    outer_ip.version  = 4;
+-    outer_ip.ihl      = 5;
+-    outer_ip.tos      = 0;
+-    outer_ip.tot_len  = bpf_htons(ip_total);
+-    outer_ip.id       = 0;
+-    outer_ip.frag_off = bpf_htons(IP_DF);
+-    outer_ip.ttl      = 64;
+-    outer_ip.protocol = IPPROTO_UDP;
+-    outer_ip.check    = 0;
+-    __builtin_memcpy(&outer_ip.saddr, sess->local_ip, sizeof(outer_ip.saddr));
+-    __builtin_memcpy(&outer_ip.daddr, sess->pgw_ip, sizeof(outer_ip.daddr));
+-    outer_ip.check    = ip4_csum(&outer_ip);
+-
+-    if (bpf_skb_store_bytes(skb, NET_HDR_OFF, &outer_ip, sizeof(outer_ip), 0) < 0) {
+-        stat_inc(UL_STAT_STORE_FAIL);
++    /* open5gs-nms patch: hand the TEID and the inner packet to userspace
++     * (see ul_ringbuf above) instead of encapsulating and redirecting here.
++     * Go resolves the PGW address from the TEID. */
++    if (inner_len < 1)
+         return TC_ACT_OK;
+-    }
+-
+-    /* ── Outer UDP header (offset 20) ─────────────────────────────────── */
+-    struct udphdr udp = {};
+-    udp.source = bpf_htons(GTP_UDP_PORT);
+-    udp.dest   = bpf_htons(GTP_UDP_PORT);
+-    udp.len    = bpf_htons(udp_len);
+-    udp.check  = 0; /* UDP checksum optional for IPv4 */
+-
+-    if (bpf_skb_store_bytes(skb, NET_HDR_OFF + 20, &udp, sizeof(udp), 0) < 0) {
+-        stat_inc(UL_STAT_STORE_FAIL);
++    if (inner_len > MAX_UL_PAYLOAD) {
++        stat_inc(UL_STAT_ADJUST_FAIL);
+         return TC_ACT_OK;
+     }
+-
+-    /* ── GTP-U header (offset 28) ──────────────────────────────────────── */
+-    struct gtpuhdr gtp = {};
+-    /* Write flags byte directly — avoids the bitfield || compilation pitfall.
+-     * 0x30 = version=1, PT=1, E=0, S=0, PN=0. */
+-    *((__u8 *)&gtp) = GTP_FLAGS;
+-    gtp.message_type   = GTPU_G_PDU;
+-    gtp.message_length = bpf_htons(gtp_len);
+-    gtp.teid           = bpf_htonl(selected_teid);
+-
+-    if (bpf_skb_store_bytes(skb, NET_HDR_OFF + 28, &gtp, sizeof(gtp), 0) < 0) {
+-        stat_inc(UL_STAT_STORE_FAIL);
++    /* Re-clamp with a mask at the point of use so the verifier can prove the
++     * copy below is in bounds and non-empty. */
++    __u32 copy_len = inner_len & UL_PAYLOAD_MASK;
++    if (copy_len == 0)
++        copy_len = 1;
++
++    struct ul_event *ev = bpf_ringbuf_reserve(&ul_ringbuf, sizeof(*ev), 0);
++    if (!ev) {
++        stat_inc(UL_STAT_REDIR_FAIL);
+         return TC_ACT_OK;
+     }
++    ev->teid = selected_teid;
++    ev->len  = (__u16)inner_len;
+ 
+-    if (bpf_skb_store_bytes(skb, NET_HDR_OFF + OUTER_HDR_LEN, &inner_ip, sizeof(inner_ip), 0) < 0) {
++    if (bpf_skb_load_bytes_relative(skb, 0, ev->data, copy_len, BPF_HDR_START_NET) < 0) {
++        bpf_ringbuf_discard(ev, 0);
+         stat_inc(UL_STAT_STORE_FAIL);
+         return TC_ACT_OK;
+     }
+ 
++    bpf_ringbuf_submit(ev, 0);
+     stat_inc(UL_STAT_ENCAP_OK);
+ 
+     struct bearer_counters *bc = bpf_map_lookup_elem(&ul_bearer_counters, &selected_teid);
+@@ -331,15 +306,9 @@ int tc_gtpu_encap_func(struct __sk_buff *skb)
+         __sync_fetch_and_add(&bc->bytes, inner_len);
+     }
+ 
+-    /* Redirect to S2b interface; kernel fills in Ethernet header via ARP. */
+-    struct bpf_redir_neigh nh = {};
+-    nh.nh_family = AF_INET;
+-    __builtin_memcpy(&nh.ipv4_nh, sess->pgw_ip, sizeof(nh.ipv4_nh));
+-
+-    long rc = bpf_redirect_neigh(sess->s2b_ifindex, &nh, sizeof(nh), 0);
+-    if (rc != TC_ACT_REDIRECT)
+-        stat_inc(UL_STAT_REDIR_FAIL);
+-    return (int)rc;
++    /* Delivered from userspace: drop the original so the kernel does not
++     * also route the raw inner packet. */
++    return TC_ACT_SHOT;
+ }
+ 
+ char _license[] SEC("license") = "GPL";
+diff --git a/internal/gtpu/dataplane.go b/internal/gtpu/dataplane.go
+index 443e26a..ca65afd 100644
+--- a/internal/gtpu/dataplane.go
++++ b/internal/gtpu/dataplane.go
+@@ -15,6 +15,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/cilium/ebpf"
++	"github.com/cilium/ebpf/ringbuf"
+ 	"github.com/vishvananda/netlink"
+ 	"golang.org/x/sys/unix"
+ 
+@@ -279,10 +280,12 @@ func (m *Manager) Start(ctx context.Context) error {
+ 	m.cancel = cancel
+ 	goroutines := 2
+ 	goroutines++ // bpfStatsLoop
++	goroutines++ // ulRingbufLoop (open5gs-nms patch)
+ 	m.wg.Add(goroutines)
+ 	go m.udpReadLoop(runCtx)
+ 	go m.pathEchoLoop(runCtx)
+ 	go m.bpfStatsLoop(runCtx)
++	go m.ulRingbufLoop(runCtx, m.tc.UplinkRingbufReader())
+ 	return nil
+ }
+ 
+@@ -1506,3 +1509,81 @@ func AllocateTEID() (uint32, error) {
+ 		}
+ 	}
+ }
++
++// ulRingbufLoop (open5gs-nms patch) sends the uplink G-PDUs the TC-BPF program
++// puts on ul_ringbuf (TEID + inner packet; see tc_gtpu_encap.c for why the
++// program does not redirect in-kernel) to the PGW with a plain UDP sendto()
++// on the GTP-U socket. The reader is passed in because Stop clears m.tc.
++func (m *Manager) ulRingbufLoop(ctx context.Context, reader *ringbuf.Reader) {
++	defer m.wg.Done()
++	m.markLoop("ulRingbuf", true)
++	defer m.markLoop("ulRingbuf", false)
++	if reader == nil {
++		return
++	}
++	for {
++		record, err := reader.Read()
++		if err != nil {
++			if ctx.Err() != nil || errors.Is(err, ringbuf.ErrClosed) {
++				return
++			}
++			m.log.Warn("uplink ringbuf read failed", "error", err)
++			continue
++		}
++		teid, inner, ok := decodeULEvent(record.RawSample)
++		if !ok {
++			m.log.Warn("uplink ringbuf event malformed", "raw_len", len(record.RawSample))
++			continue
++		}
++		m.mu.RLock()
++		var pgwIP net.IP
++		if ref := m.bearersByRemoteTEID[teid]; ref != nil {
++			if ds, ok := m.sessionsByID[ref.SessionID]; ok {
++				if b, ok := ds.Bearers[ref.BearerEBI]; ok {
++					pgwIP = b.PGWGTPUIP
++				}
++			}
++		}
++		m.mu.RUnlock()
++		if pgwIP == nil {
++			continue // bearer torn down after the BPF lookup
++		}
++		pkt, err := encodeGPDU(teid, inner)
++		if err != nil {
++			m.log.Warn("uplink G-PDU encode failed", "teid", teid, "error", err)
++			continue
++		}
++		if _, err := m.udp.WriteToUDP(pkt, &net.UDPAddr{IP: pgwIP, Port: config.GTPUPort}); err != nil {
++			m.log.Warn("uplink G-PDU send failed", "teid", teid, "pgw", pgwIP.String(), "error", err)
++		}
++	}
++}
++
++// decodeULEvent parses one ul_ringbuf record: struct ul_event { u32 teid;
++// u16 len; u8 pad[2]; u8 data[] } in host (little-endian) byte order.
++func decodeULEvent(raw []byte) (teid uint32, inner []byte, ok bool) {
++	if len(raw) < 8 {
++		return 0, nil, false
++	}
++	teid = binary.LittleEndian.Uint32(raw[0:4])
++	n := int(binary.LittleEndian.Uint16(raw[4:6]))
++	if n == 0 || 8+n > len(raw) {
++		return 0, nil, false
++	}
++	return teid, raw[8 : 8+n], true
++}
++
++// encodeGPDU builds a GTP-U G-PDU: 8-byte header (version 1, PT 1, no
++// optional fields) followed by the inner packet.
++func encodeGPDU(teid uint32, inner []byte) ([]byte, error) {
++	if len(inner) > 0xffff {
++		return nil, fmt.Errorf("GTP-U G-PDU payload too large: %d", len(inner))
++	}
++	out := make([]byte, 8+len(inner))
++	out[0] = gtpuVersionPT
++	out[1] = gtpuMsgTPDU
++	binary.BigEndian.PutUint16(out[2:4], uint16(len(inner)))
++	binary.BigEndian.PutUint32(out[4:8], teid)
++	copy(out[8:], inner)
++	return out, nil
++}
+diff --git a/internal/gtpu/tc_loader.go b/internal/gtpu/tc_loader.go
+index 725ba71..cb82ac3 100644
+--- a/internal/gtpu/tc_loader.go
++++ b/internal/gtpu/tc_loader.go
+@@ -7,6 +7,7 @@ import (
+ 
+ 	"github.com/cilium/ebpf"
+ 	"github.com/cilium/ebpf/link"
++	"github.com/cilium/ebpf/ringbuf"
+ 	"github.com/vishvananda/netlink"
+ )
+ 
+@@ -20,6 +21,7 @@ type TCDataplane struct {
+ 	tcLink   link.Link
+ 	xfrmLink netlink.Link // the vc-xfrm0 interface
+ 	ifID     uint32
++	ulReader *ringbuf.Reader // ul_ringbuf (open5gs-nms patch), see UplinkRingbufReader
+ }
+ 
+ type TCBPFTFTRule struct {
+@@ -68,6 +70,14 @@ func newTCDataplane(ifName string, ifID uint32, maxEntries int) (*TCDataplane, e
+ 		return nil, fmt.Errorf("tc: load BPF objects: %w", err)
+ 	}
+ 
++	// open5gs-nms patch: uplink G-PDUs come up through ul_ringbuf (see
++	// tc_gtpu_encap.c); Manager.ulRingbufLoop sends them.
++	d.ulReader, err = ringbuf.NewReader(d.objs.UlRingbuf)
++	if err != nil {
++		d.objs.Close()
++		return nil, fmt.Errorf("tc: open ul_ringbuf reader: %w", err)
++	}
++
+ 	// ── Attach TC-BPF to XFRM interface ingress ─────────────────────────────
+ 	d.tcLink, err = link.AttachTCX(link.TCXOptions{
+ 		Interface: xfrmLink.Attrs().Index,
+@@ -75,6 +85,7 @@ func newTCDataplane(ifName string, ifID uint32, maxEntries int) (*TCDataplane, e
+ 		Attach:    ebpf.AttachTCXIngress,
+ 	})
+ 	if err != nil {
++		_ = d.ulReader.Close()
+ 		d.objs.Close()
+ 		return nil, fmt.Errorf("tc: attach TC-BPF to %s ingress: %w", ifName, err)
+ 	}
+@@ -82,6 +93,11 @@ func newTCDataplane(ifName string, ifID uint32, maxEntries int) (*TCDataplane, e
+ 	return d, nil
+ }
+ 
++// UplinkRingbufReader returns the ul_ringbuf reader (open5gs-nms patch).
++func (d *TCDataplane) UplinkRingbufReader() *ringbuf.Reader {
++	return d.ulReader
++}
++
+ // IfaceIndex returns the kernel index of the vc-xfrm0 interface.
+ // Used by the control plane to install per-UE routes via vc-xfrm0.
+ func (d *TCDataplane) IfaceIndex() int {
+@@ -248,6 +264,13 @@ func (d *TCDataplane) RemoveUESession(paa net.IP) error {
+ // It does NOT delete the vc-xfrm0 interface (that is done by the Manager).
+ func (d *TCDataplane) Close() error {
+ 	var first error
++	if d.ulReader != nil {
++		// First, so Manager.ulRingbufLoop's blocking Read returns
++		// ringbuf.ErrClosed before the BPF objects go away.
++		if err := d.ulReader.Close(); err != nil && first == nil {
++			first = err
++		}
++	}
+ 	if d.tcLink != nil {
+ 		if err := d.tcLink.Close(); err != nil && first == nil {
+ 			first = err
+diff --git a/internal/gtpu/ul_ringbuf_test.go b/internal/gtpu/ul_ringbuf_test.go
+new file mode 100644
+index 0000000..3302752
+--- /dev/null
++++ b/internal/gtpu/ul_ringbuf_test.go
+@@ -0,0 +1,46 @@
++package gtpu
++
++// open5gs-nms patch: the uplink ringbuf record decoding and the G-PDU built from it.
++
++import (
++	"bytes"
++	"encoding/binary"
++	"testing"
++)
++
++func ulEvent(teid uint32, inner []byte, slot int) []byte {
++	raw := make([]byte, 8+slot)
++	binary.LittleEndian.PutUint32(raw[0:4], teid)
++	binary.LittleEndian.PutUint16(raw[4:6], uint16(len(inner)))
++	copy(raw[8:], inner)
++	return raw
++}
++
++func TestDecodeULEvent(t *testing.T) {
++	inner := []byte{0x45, 0, 0, 20, 1, 2, 3}
++	teid, got, ok := decodeULEvent(ulEvent(0x01020304, inner, 2048))
++	if !ok || teid != 0x01020304 || !bytes.Equal(got, inner) {
++		t.Fatalf("decode = %#x %v %v", teid, got, ok)
++	}
++	for name, raw := range map[string][]byte{
++		"short":     {1, 2, 3},
++		"zero len":  ulEvent(1, nil, 16),
++		"overflows": func() []byte { r := ulEvent(1, []byte{1}, 4); binary.LittleEndian.PutUint16(r[4:6], 64); return r }(),
++	} {
++		if _, _, ok := decodeULEvent(raw); ok {
++			t.Errorf("%s: accepted a malformed record", name)
++		}
++	}
++}
++
++func TestEncodeGPDU(t *testing.T) {
++	inner := []byte{0x45, 0, 0, 20}
++	pkt, err := encodeGPDU(0xdeadbeef, inner)
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := []byte{0x30, 0xff, 0, 4, 0xde, 0xad, 0xbe, 0xef, 0x45, 0, 0, 20}
++	if !bytes.Equal(pkt, want) {
++		t.Fatalf("G-PDU = % x, want % x", pkt, want)
++	}
++}

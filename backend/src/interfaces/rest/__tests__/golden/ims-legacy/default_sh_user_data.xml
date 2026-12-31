@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Sh-Data>
+  <PublicIdentifiers>
+    <IMSPublicIdentity>sip:{{ iFC_vars.imsi }}@ims.mnc001.mcc001.3gppnetwork.org</IMSPublicIdentity>
+  </PublicIdentifiers>
+</Sh-Data>

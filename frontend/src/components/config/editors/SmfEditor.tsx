@@ -1,3 +1,6 @@
+import { useCoreStack } from '../../../hooks/useCoreStack';
+import { useConfigStore } from '../../../stores';
+import { RestartCounterToggle, S2bSection } from './EasycoreSettings';
 import { useState } from 'react';
 import { Plus, X, AlertTriangle, Info, Network, ExternalLink, Map } from 'lucide-react';
 import type { AllConfigs } from '../../../types';
@@ -46,6 +49,8 @@ function getRoutableSmfPfcpAddresses(smf: any): string[] {
 // ── Main Component ────────────────────────────────────────────────────────────
 
 export function SmfEditor({ configs, onChange, onEditUpf }: Props): JSX.Element {
+  const isEasycore = useCoreStack()?.stack === 'easycore';
+  const loadedConfigs = useConfigStore((st) => st.loadedConfigs);
   const fullYaml = configs.smf;
   const smf = fullYaml?.smf || {};
 
@@ -959,6 +964,16 @@ export function SmfEditor({ configs, onChange, onEditUpf }: Props): JSX.Element 
           />
         </div>
       </div>
+
+      {isEasycore && (
+        <>
+          <RestartCounterToggle nf="smf" gtpc={smf.gtpc} loaded={loadedConfigs?.smf?.smf?.gtpc?.restart_counter}
+            onChange={(v) => updateSmf({ gtpc: { ...smf.gtpc, restart_counter: v } })} />
+          <S2bSection s2b={smf.s2b} loaded={loadedConfigs?.smf?.smf?.s2b}
+            restartCounter={smf.gtpc?.restart_counter !== false}
+            onChange={(next) => updateSmf({ s2b: next })} />
+        </>
+      )}
 
       <LoggerSection logger={fullYaml.logger || {}} onChange={updateLogger} />
     </div>

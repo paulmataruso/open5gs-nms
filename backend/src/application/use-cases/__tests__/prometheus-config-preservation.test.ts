@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { extractForeignJobs, extractGlobalBlock } from '../sync-prometheus-config';
+import { extractForeignJobs, extractGlobalBlock, NMS_OWNED_JOBS } from '../sync-prometheus-config';
 
 // SyncPrometheusConfigUseCase used to rebuild prometheus.yml from scratch and
 // overwrite it, so any scrape job an operator had added by hand — a
@@ -8,12 +8,9 @@ import { extractForeignJobs, extractGlobalBlock } from '../sync-prometheus-confi
 // the next automatic sync, and a tuned scrape_interval reverted to 15s. These
 // guard the ownership-merge that replaced it.
 
-const OWNED = new Set([
-  'open5gs-amf', 'open5gs-smf', 'open5gs-upf', 'open5gs-pcf',
-  'open5gs-mme', 'open5gs-hss', 'open5gs-pcrf',
-  'open5gs-nms-backend', 'pyhss-metrics',
-  'vectorcore-smsc-metrics', 'vectorcore-mmsc-metrics',
-]);
+// The module's own list, so this cannot drift from what the sync writes (a
+// hardcoded copy here went stale when the metrics list grew).
+const OWNED = new Set(NMS_OWNED_JOBS);
 
 describe('prometheus.yml ownership merge', () => {
   it('keeps nothing from the real live file, which is 100% NMS-owned', () => {

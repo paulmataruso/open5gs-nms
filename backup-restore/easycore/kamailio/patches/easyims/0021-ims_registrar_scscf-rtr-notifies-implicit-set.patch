@@ -1,0 +1,97 @@
+ims_registrar_scscf: an RTR tells the reg-event subscribers of every IMPU
+in the implicit registration set. EasyIMS addition, not upstream (master
+is the same as 6.0.5).
+
+The S-CSCF ended the contacts of the whole implicit set but sent the
+NOTIFY only to the subscribers of the IMPU the RTR names. pyHSS names the
+IMSI's IMPU; the P-CSCF subscribes to the default IMPU (the first
+P-Associated-URI, the MSISDN's), and so do many phones. After a GUI
+De-register they were never told (seen on the reference lab: no NOTIFY at all for a
+phone on Wi-Fi; the P-CSCF kept the contact, its IPsec SAs and its Rx
+session until the registration expired, and Health still counted the
+phone as registered).
+
+TS 29.228 6.1.3 de-registers the whole implicit set, and TS 24.229
+5.4.1.5 notifies its subscribers: after the named IMPU, each other IMPU of
+the set is locked on its own (as save.c's implicit de-registration does,
+with the subscription referenced meanwhile) and its subscribers get the
+same NOTIFY (patch 0017: the contact listed as ended, with the event the
+Reason-Code asks for).
+
+--- a/src/modules/ims_registrar_scscf/cxdx_callbacks.c
++++ b/src/modules/ims_registrar_scscf/cxdx_callbacks.c
+@@ -87,6 +87,47 @@
+ 	notify_subscribers(r, c, &ended, 1, event);
+ }
+ 
++/* EasyIMS: an RTR ends the whole implicit registration set (TS 29.228
++ * 6.1.3), so the reg-event subscribers of every IMPU in it are told
++ * (TS 24.229 5.4.1.5), not only those of the IMPU the RTR names. pyHSS
++ * names the IMSI's IMPU, while the P-CSCF, and most phones, subscribe to
++ * the default one (the first P-Associated-URI, the MSISDN's): without
++ * this they never heard of the de-registration. As in save.c's implicit
++ * de-registration, each IMPU is locked on its own; s is referenced by the
++ * caller. */
++static void rtr_notify_implicit_set(
++		udomain_t *udomain, ims_subscription *s, str *named, int event)
++{
++	int i, j;
++	str *impu;
++	impurecord_t *r;
++	impu_contact_t *impucontact;
++
++	for(i = 0; i < s->service_profiles_cnt; i++) {
++		for(j = 0; j < s->service_profiles[i].public_identities_cnt; j++) {
++			impu = &s->service_profiles[i].public_identities[j].public_identity;
++			if(!impu->s || !impu->len
++					|| (impu->len == named->len
++							&& memcmp(impu->s, named->s, named->len) == 0))
++				continue;
++			ul.lock_udomain(udomain, impu);
++			if(ul.get_impurecord(udomain, impu, &r) != 0) {
++				ul.unlock_udomain(udomain, impu);
++				continue;
++			}
++			for(impucontact = r->linked_contacts.head; impucontact;
++					impucontact = impucontact->next) {
++				ul.lock_contact_slot_i(impucontact->contact->sl);
++				if(r->shead)
++					rtr_notify(r, impucontact->contact, event);
++				impucontact->contact->state = CONTACT_DELETED;
++				ul.unlock_contact_slot_i(impucontact->contact->sl);
++			}
++			ul.unlock_udomain(udomain, impu);
++		}
++	}
++}
++
+ AAAMessage *cxdx_process_rtr(AAAMessage *rtr)
+ {
+ 	LM_DBG("Processing RTR");
+@@ -99,6 +140,7 @@
+ 	udomain_t *udomain;
+ 	impu_contact_t *impucontact;
+ 	int event;
++	ims_subscription *irs = 0;
+ 
+ 	rta_msg = cdpb.AAACreateResponse(rtr); //session ID?
+ 	if(!rta_msg)
+@@ -152,7 +194,18 @@
+ 			impucontact = impucontact->next;
+ 		}
+ 
++		/* EasyIMS: kept for the rest of the implicit set, told below */
++		irs = r->s;
++		if(irs) {
++			ul.lock_subscription(irs);
++			irs->ref_count++;
++			ul.unlock_subscription(irs);
++		}
+ 		ul.unlock_udomain(udomain, &public_id);
++		if(irs) {
++			rtr_notify_implicit_set(udomain, irs, &public_id, event);
++			ul.unref_subscription(irs);
++		}
+ 
+ 		while(cdpb.AAAGetNextAVP(avp)
+ 				&& (avp = cxdx_get_next_public_identity(rtr,

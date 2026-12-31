@@ -1,0 +1,65 @@
+--- a/src/modules/cdp/acctstatemachine.c
++++ b/src/modules/cdp/acctstatemachine.c
+@@ -126,6 +126,24 @@ int cc_acc_client_stateful_sm_process(
+ 				case ACC_CC_EV_SEND_REQ: //were sending a message - CCR
+ 					//assert this is an initial request. we can't move from IDLE with anything else
+ 					record_type = get_accounting_record_type(msg);
++					if(record_type == -1) {
++						/* NMS patch 2026-10-01: no Accounting-Record-Type AVP
++						 * at all on this CCR (a pure Credit-Control client
++						 * that never sends Diameter Base Accounting AVPs --
++						 * see get_cc_request_type()'s own comment in
++						 * common.c). Re-derive the same "is this a START"
++						 * signal from CC-Request-Type instead, mapped onto
++						 * the Accounting-Record-Type numbering the switch
++						 * below already understands, so every existing case
++						 * runs completely unchanged. Only engages when the
++						 * AVP this code was originally written for is
++						 * missing entirely -- a message that HAS the AVP but
++						 * with some other unrecognized value still falls
++						 * through to the original error below, unchanged. */
++						if(get_cc_request_type(msg)
++								== AVP_CC_Request_Type_Initial_Request)
++							record_type = 2 /*START RECORD*/;
++					}
+ 					switch(record_type) {
+ 						case 2 /*START RECORD*/:
+ 							LM_DBG("sending CCR START record on session\n");
+@@ -152,6 +170,22 @@ int cc_acc_client_stateful_sm_process(
+ 				case ACC_CC_EV_SEND_REQ: //were sending a message - CCR
+ 					//make sure it is either an update or a termination.
+ 					record_type = get_accounting_record_type(msg);
++					if(record_type == -1) {
++						/* NMS patch 2026-10-01: see the matching fallback in
++						 * the ACC_CC_ST_IDLE/ACC_CC_EV_SEND_REQ case above
++						 * for the full rationale. Same mapping, covering the
++						 * Update and Termination requests sent from OPEN. */
++						switch(get_cc_request_type(msg)) {
++							case AVP_CC_Request_Type_Update_Request:
++								record_type = 3 /*UPDATE RECORD*/;
++								break;
++							case AVP_CC_Request_Type_Termination_Request:
++								record_type = 4 /*TERMINATE RECORD*/;
++								break;
++							default:
++								break;
++						}
++					}
+ 					switch(record_type) {
+ 						case 3 /*UPDATE RECORD*/:
+ 							LM_DBG("sending CCR UPDATE record on session\n");
+@@ -247,8 +281,11 @@ int cc_acc_client_stateful_sm_process(
+ 			 * In this event you would incorrectly ignore the CCR-T
+ 			 * Solution is to change state to change state to ACC_CC_ST_PENDING_T if CCR-T is sent while in this state  */
+ 			if(event == ACC_CC_EV_SEND_REQ && msg
+-					&& get_accounting_record_type(msg)
+-							   == 4 /*TERMINATE RECORD*/) {
++					&& (get_accounting_record_type(msg) == 4 /*TERMINATE RECORD*/
++							/* NMS patch 2026-10-01: same Accounting-Record-Type-
++							 * absent fallback as the IDLE/OPEN cases above. */
++							|| get_cc_request_type(msg)
++									   == AVP_CC_Request_Type_Termination_Request)) {
+ 				LM_ERR("Received CCR-T while in state ACC_CC_ST_PENDING_U, "
+ 					   "just going to change to ACC_CC_ST_PENDING_T\n");
+ 				s->u.cc_acc.state = ACC_CC_ST_PENDING_T;
+

@@ -25,6 +25,12 @@ set -euo pipefail
 #                         AVX, otherwise runs it in Docker and source-builds
 #                         Open5GS instead (apt's open5gs package requires a
 #                         local mongod — see INSTALL.md's AVX Workaround).
+#   CORE_STACK            easycore (default) | legacy
+#                         easycore = build EasyCore-gOpen5GS from the pins in
+#                         backup-restore/easycore/pins.env and mark the host
+#                         easycore (/etc/open5gs-nms/stack.json). legacy = the
+#                         previous behaviour: stock Open5GS from the PPA (AVX)
+#                         or a c0ec755 source build (no AVX).
 #   SKIP_FIREWALL          1 to skip the ufw rules (default 0).
 #   SKIP_DOCKER_BUILD      1 to skip `docker compose build` (default 0) —
 #                         useful if you already built images separately.
@@ -50,6 +56,7 @@ FIRST_RUN_PASSWORD="${FIRST_RUN_PASSWORD:-}"
 MONGO_MODE="${MONGO_MODE:-auto}"
 SKIP_FIREWALL="${SKIP_FIREWALL:-0}"
 SKIP_DOCKER_BUILD="${SKIP_DOCKER_BUILD:-0}"
+CORE_STACK="${CORE_STACK:-easycore}"
 ASSUME_YES=0
 
 for arg in "$@"; do
@@ -62,6 +69,7 @@ done
 log()  { echo -e "\n\033[1;36m==> $*\033[0m"; }
 warn() { echo -e "\033[1;33m!!  $*\033[0m" >&2; }
 die()  { echo -e "\033[1;31mxx  $*\033[0m" >&2; exit 1; }
+[[ "$CORE_STACK" == "easycore" || "$CORE_STACK" == "legacy" ]] || die "CORE_STACK must be easycore or legacy (got: $CORE_STACK)"
 
 [[ $EUID -eq 0 ]] || die "Run as root (sudo ./backup-restore/bootstrap-fresh-host.sh)."
 [[ -f "$REPO_ROOT/docker-compose.yml" && -f "$SCRIPT_DIR/service_control.sh" ]] \
@@ -226,58 +234,86 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-log "5/10 — Open5GS"
-if [[ "$MONGO_MODE" == "host" ]]; then
-  if ! command -v open5gs-nrfd >/dev/null 2>&1; then
-    add-apt-repository -y ppa:open5gs/latest
-    apt-get update -qq
-    apt-get install -y -qq open5gs
+log "5/10 — Open5GS core (${CORE_STACK})"
+if [[ "$CORE_STACK" == "easycore" ]]; then
+  # EasyCore-gOpen5GS, built from the pinned commits in
+  # backup-restore/easycore/pins.env with the NMS patches, installed exactly
+  # where stock Open5GS installs (/usr/bin, /usr/lib/x86_64-linux-gnu,
+  # /etc/open5gs, /etc/freeDiameter). The same scripts the existing-host
+  # migration uses, so a fresh host and a migrated one run identical builds.
+  # Independent of MONGO_MODE: nothing here needs a local mongod.
+  EC="$SCRIPT_DIR/easycore"
+  if command -v open5gs-nrfd >/dev/null 2>&1; then
+    if grep -qE '"stack"[[:space:]]*:[[:space:]]*"easycore"' /etc/open5gs-nms/stack.json 2>/dev/null; then
+      echo "EasyCore core already installed, skipping."
+    else
+      # A core is already here and it is not EasyCore: that is a migration,
+      # not a bootstrap, and has its own backup/rollback path.
+      warn "An Open5GS core is already installed and this host is not marked EasyCore — leaving it untouched. Migrate it with backup-restore/easycore/migrate-host.sh (see docs/easycore.md), or re-run with CORE_STACK=legacy."
+    fi
   else
-    echo "open5gs already installed, skipping."
+    "$EC/install-default-configs.sh"
+    "$EC/build-core.sh"
+    EC_BACKUP="/var/backups/open5gs-nms/easycore-fresh-$(date -u +%Y%m%d-%H%M%S)"
+    install -d -m 0700 "$EC_BACKUP"
+    "$EC/migrate-host.sh" core-install /opt/easycore-stage/core "$EC_BACKUP"
+    "$EC/migrate-host.sh" host-tuning "$EC_BACKUP"
+    "$EC/migrate-host.sh" write-stack "$EC_BACKUP"
+    /usr/bin/open5gs-nrfd -v
   fi
 else
-  # No local mongod => apt's open5gs package's own dependency check hangs.
-  # Build from source per INSTALL.md's "Building Open5GS from Source".
-  #
-  # Pinned, not a moving HEAD — real, 2026-09-23 incident: an earlier
-  # fresh-VM bootstrap (no pin) built whatever upstream's default branch
-  # happened to be that day (v2.8.0-202-g7953b00), 147 commits past what
-  # this project's own reference host actually runs (v2.8.0-55-gc0ec755) —
-  # defeating "100% full replication" at the Open5GS binary level, not just
-  # config, and reproducibly broke UPF's own dual-subnet (v4+v6 on one
-  # `dev:`) tun-interface bring-up on the newer commit specifically: the
-  # `internet` DNN's `ogstun` came up as a device with no address (silent,
-  # no error at setup time — only surfaced later as "UEs have no internet"
-  # plus a `[sock] WARNING: ogs_read() failed (77:File descriptor in bad
-  # state)` busy-loop), while the reference host's older commit brings the
-  # exact same upf.yaml up correctly. Root cause inside upstream Open5GS's
-  # own tun-setup code was not chased further — pinning to the known-good
-  # commit this project is actually built/tested against sidesteps it
-  # entirely and is the correct fix for "replication" regardless.
-  OPEN5GS_PIN_COMMIT="c0ec755"
-  if ! command -v open5gs-nrfd >/dev/null 2>&1; then
-    apt-get install -y -qq \
-      build-essential git meson ninja-build pkg-config cmake \
-      libglib2.0-dev libgnutls28-dev libgcrypt-dev libidn11-dev \
-      libmongoc-dev libbson-dev libyaml-dev libmicrohttpd-dev \
-      libnghttp2-dev libsctp-dev lksctp-tools flex bison libssl-dev \
-      libtalloc-dev libcurl4-openssl-dev uuid-dev liblz4-dev
-    [[ -d /opt/open5gs-src ]] || git clone https://github.com/open5gs/open5gs /opt/open5gs-src
-    (
-      cd /opt/open5gs-src
-      # Always re-checkout, even on a pre-existing clone from an earlier,
-      # unpinned run (or an interrupted attempt left on the wrong commit) —
-      # ninja rebuilds only what actually changed, so this is safe/fast on
-      # a clone that's already at the right commit.
-      git fetch origin "$OPEN5GS_PIN_COMMIT" 2>/dev/null || true
-      git checkout "$OPEN5GS_PIN_COMMIT"
-      [[ -d build ]] || meson setup build --prefix=/usr --sysconfdir=/etc --localstatedir=/var
-      ninja -C build
-      ninja -C build install
-      ldconfig
-    )
+  if [[ "$MONGO_MODE" == "host" ]]; then
+    if ! command -v open5gs-nrfd >/dev/null 2>&1; then
+      add-apt-repository -y ppa:open5gs/latest
+      apt-get update -qq
+      apt-get install -y -qq open5gs
+    else
+      echo "open5gs already installed, skipping."
+    fi
   else
-    echo "open5gs already installed, skipping."
+    # No local mongod => apt's open5gs package's own dependency check hangs.
+    # Build from source per INSTALL.md's "Building Open5GS from Source".
+    #
+    # Pinned, not a moving HEAD — real, 2026-09-23 incident: an earlier
+    # fresh-VM bootstrap (no pin) built whatever upstream's default branch
+    # happened to be that day (v2.8.0-202-g7953b00), 147 commits past what
+    # this project's own reference host actually runs (v2.8.0-55-gc0ec755) —
+    # defeating "100% full replication" at the Open5GS binary level, not just
+    # config, and reproducibly broke UPF's own dual-subnet (v4+v6 on one
+    # `dev:`) tun-interface bring-up on the newer commit specifically: the
+    # `internet` DNN's `ogstun` came up as a device with no address (silent,
+    # no error at setup time — only surfaced later as "UEs have no internet"
+    # plus a `[sock] WARNING: ogs_read() failed (77:File descriptor in bad
+    # state)` busy-loop), while the reference host's older commit brings the
+    # exact same upf.yaml up correctly. Root cause inside upstream Open5GS's
+    # own tun-setup code was not chased further — pinning to the known-good
+    # commit this project is actually built/tested against sidesteps it
+    # entirely and is the correct fix for "replication" regardless.
+    OPEN5GS_PIN_COMMIT="c0ec755"
+    if ! command -v open5gs-nrfd >/dev/null 2>&1; then
+      apt-get install -y -qq \
+        build-essential git meson ninja-build pkg-config cmake \
+        libglib2.0-dev libgnutls28-dev libgcrypt-dev libidn11-dev \
+        libmongoc-dev libbson-dev libyaml-dev libmicrohttpd-dev \
+        libnghttp2-dev libsctp-dev lksctp-tools flex bison libssl-dev \
+        libtalloc-dev libcurl4-openssl-dev uuid-dev liblz4-dev
+      [[ -d /opt/open5gs-src ]] || git clone https://github.com/open5gs/open5gs /opt/open5gs-src
+      (
+        cd /opt/open5gs-src
+        # Always re-checkout, even on a pre-existing clone from an earlier,
+        # unpinned run (or an interrupted attempt left on the wrong commit) —
+        # ninja rebuilds only what actually changed, so this is safe/fast on
+        # a clone that's already at the right commit.
+        git fetch origin "$OPEN5GS_PIN_COMMIT" 2>/dev/null || true
+        git checkout "$OPEN5GS_PIN_COMMIT"
+        [[ -d build ]] || meson setup build --prefix=/usr --sysconfdir=/etc --localstatedir=/var
+        ninja -C build
+        ninja -C build install
+        ldconfig
+      )
+    else
+      echo "open5gs already installed, skipping."
+    fi
   fi
 fi
 

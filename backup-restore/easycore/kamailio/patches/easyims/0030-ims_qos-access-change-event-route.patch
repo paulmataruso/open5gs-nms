@@ -1,0 +1,317 @@
+ims_qos: event_route[ims_qos:access-change] for a RAR reporting the access.
+EasyIMS addition, not upstream.
+
+The registration's Rx session subscribes to IP-CAN_CHANGE (and
+ACCESS_NETWORK_INFO_REPORT). TS 29.214 4.4.6.4: when the UE's IP-CAN type
+or RAT type changes, the PCRF sends a RAR with that Specific-Action and
+the IP-CAN-Type, RAT-Type, AN-Trusted and AN-GW-Address of the new
+IP-CAN; 4.4.6.7: an access network information report brings
+3GPP-User-Location-Info. ims_qos answered these RARs and ignored their
+content, so the P-CSCF kept believing the access the UE last named in
+SIP (P-Access-Network-Info), e.g. Wi-Fi after a handover to LTE.
+
+rx_process_rar() now reads those AVPs and, once the RAR is handled and
+the session unlocked, logs them and runs event_route[ims_qos:access-change]
+with $xavp(rxac=>...): ue_ip, session_id, registration (1 for the
+signalling session), call_id, actions (the Specific-Action values),
+ip_can_type, rat_type, an_trusted (-1 when absent), an_gw and uli (hex).
+It runs in the cdp worker that received the RAR, before the RAA is sent.
+Without the event route the RAR is only logged. Kamailio's cfg parser
+takes no '_' before the ':' of an event_route name and reads
+event_route[ims_qos:access-change] as event_route[qos:access-change]:
+the module looks the route up under both names, and the P-CSCF config
+writes event_route[qos:access-change].
+
+--- a/src/modules/ims_qos/rx_rar.c
++++ b/src/modules/ims_qos/rx_rar.c
+@@ -40,6 +40,12 @@
+ #include "rx_rar.h"
+ #include "rx_str.h"
+ #include "rx_avp.h"
++#include <arpa/inet.h>
++#include "../../core/route.h"
++#include "../../core/action.h"
++#include "../../core/fmsg.h"
++#include "../../core/xavp.h"
++#include "../cdp/diameter_epc_code_avp.h"
+ 
+ extern struct cdp_binds cdpb;
+ extern int terminate_dialog_on_rx_failure;
+@@ -60,6 +66,245 @@
+ 
+ static void release_timer(unsigned int ticks, void *param);
+ 
++/*
++ * EasyIMS: event_route[ims_qos:access-change].
++ *
++ * A RAR that reports the UE's access (TS 29.214 4.4.6.4: Specific-Action
++ * IP-CAN_CHANGE with IP-CAN-Type, RAT-Type, AN-Trusted and AN-GW-Address
++ * for the UE's new IP-CAN; 4.4.6.7: ACCESS_NETWORK_INFO_REPORT with
++ * 3GPP-User-Location-Info) runs this event route once the RAR is handled,
++ * outside the Rx session's lock, before the RAA goes back. $xavp(rxac=>...)
++ * carries: ue_ip (the session's Framed-IP-Address), session_id,
++ * registration (1 for a registration's signalling session, else 0),
++ * call_id (a call's session), actions (the RAR's Specific-Action values,
++ * comma-separated), ip_can_type, rat_type and an_trusted (the AVP values,
++ * -1 when absent), an_gw (the AN-GW-Address values, comma-separated) and
++ * uli (3GPP-User-Location-Info in hex, its first 64 octets). Without the
++ * event route the RAR is only logged.
++ */
++#define RAR_AVP_AN_TRUSTED 1503
++#define RAR_ULI_MAX 64
++#define RAR_ACTION_IP_CAN_CHANGE 6
++#define RAR_ACTION_ACCESS_NETWORK_INFO_REPORT 12
++
++typedef struct rar_access
++{
++	int present;
++	long ip_can_type;
++	long rat_type;
++	long an_trusted;
++	char an_gw[2 * (INET6_ADDRSTRLEN + 1)];
++	char uli[2 * RAR_ULI_MAX + 1];
++	char actions[96];
++	char ue_ip[INET6_ADDRSTRLEN + 8];
++	int registration;
++	str session_id; /* pkg */
++	str call_id;	/* pkg */
++} rar_access_t;
++
++static int rar_evrt_idx = -1;
++
++static void rar_evrt_init(void)
++{
++	/* Kamailio's cfg parser takes no '_' before the ':' of an event_route
++	 * name: it reads event_route[ims_qos:access-change] as
++	 * event_route[qos:access-change]. Either name works. */
++	rar_evrt_idx = route_lookup(&event_rt, "ims_qos:access-change");
++	if(rar_evrt_idx < 0)
++		rar_evrt_idx = route_lookup(&event_rt, "qos:access-change");
++	if(rar_evrt_idx >= 0 && event_rt.rlist[rar_evrt_idx] == NULL)
++		rar_evrt_idx = -1;
++	if(rar_evrt_idx >= 0 && faked_msg_init() < 0) {
++		LM_ERR("cannot init the faked message for the access-change event "
++			   "route\n");
++		rar_evrt_idx = -1;
++	}
++}
++
++static void rar_str_dup(str *dst, str *src)
++{
++	dst->s = 0;
++	dst->len = 0;
++	if(!src || !src->s || src->len <= 0)
++		return;
++	dst->s = pkg_malloc(src->len);
++	if(!dst->s) {
++		PKG_MEM_ERROR;
++		return;
++	}
++	memcpy(dst->s, src->s, src->len);
++	dst->len = src->len;
++}
++
++/* The access the RAR reports, read with the session locked. */
++static void rar_access_collect(AAAMessage *request, AAASession *auth,
++		rx_authsessiondata_t *data, rar_access_t *a)
++{
++	AAA_AVP *avp;
++	unsigned int v;
++	int n, i, fam;
++	char ip[INET6_ADDRSTRLEN + 1];
++
++	memset(a, 0, sizeof(*a));
++	a->ip_can_type = a->rat_type = a->an_trusted = -1;
++	for(avp = request->avpList.head; avp; avp = avp->next) {
++		if(avp->vendorId != IMS_vendor_id_3GPP)
++			continue;
++		switch(avp->code) {
++			case AVP_IMS_Specific_Action:
++				if(avp->data.len != 4)
++					break;
++				v = get_4bytes(avp->data.s);
++				if(v == RAR_ACTION_IP_CAN_CHANGE
++						|| v == RAR_ACTION_ACCESS_NETWORK_INFO_REPORT)
++					a->present = 1;
++				n = strlen(a->actions);
++				snprintf(a->actions + n, sizeof(a->actions) - n, "%s%u",
++						n ? "," : "", v);
++				break;
++			case AVP_EPC_IP_CAN_Type:
++				if(avp->data.len == 4) {
++					a->ip_can_type = get_4bytes(avp->data.s);
++					a->present = 1;
++				}
++				break;
++			case AVP_EPC_RAT_Type:
++				if(avp->data.len == 4) {
++					a->rat_type = get_4bytes(avp->data.s);
++					a->present = 1;
++				}
++				break;
++			case RAR_AVP_AN_TRUSTED:
++				if(avp->data.len == 4)
++					a->an_trusted = get_4bytes(avp->data.s);
++				break;
++			case AVP_EPC_AN_GW_Address:
++				/* Address (RFC 6733 4.3.1): a 2-octet family, then the
++				 * address */
++				if(avp->data.len < 2)
++					break;
++				fam = ((unsigned char)avp->data.s[0] << 8)
++					  | (unsigned char)avp->data.s[1];
++				ip[0] = 0;
++				if(fam == 1 && avp->data.len == 6)
++					inet_ntop(AF_INET, avp->data.s + 2, ip, sizeof(ip));
++				else if(fam == 2 && avp->data.len == 18)
++					inet_ntop(AF_INET6, avp->data.s + 2, ip, sizeof(ip));
++				if(ip[0]) {
++					n = strlen(a->an_gw);
++					snprintf(a->an_gw + n, sizeof(a->an_gw) - n, "%s%s",
++							n ? "," : "", ip);
++					a->present = 1;
++				}
++				break;
++			case AVP_EPC_3GPP_User_Location_Info:
++				for(i = 0; i < avp->data.len && i < RAR_ULI_MAX; i++)
++					snprintf(a->uli + 2 * i, 3, "%02x",
++							(unsigned char)avp->data.s[i]);
++				a->present = 1;
++				break;
++		}
++	}
++	if(!a->present)
++		return;
++	if(data->ip.s && data->ip.len > 0) {
++		n = data->ip.len < (int)sizeof(a->ue_ip) - 1 ? data->ip.len
++													 : (int)sizeof(a->ue_ip) - 1;
++		memcpy(a->ue_ip, data->ip.s, n);
++		a->ue_ip[n] = 0;
++	}
++	a->registration = data->subscribed_to_signaling_path_status ? 1 : 0;
++	rar_str_dup(&a->session_id, &auth->id);
++	if(!a->registration)
++		rar_str_dup(&a->call_id, &data->callid);
++}
++
++static int rar_add_str(sr_xavp_t **list, char *name, char *val, int len)
++{
++	sr_xval_t v;
++	str n;
++
++	memset(&v, 0, sizeof(v));
++	v.type = SR_XTYPE_STR;
++	v.v.s.s = val ? val : "";
++	v.v.s.len = val ? len : 0;
++	n.s = name;
++	n.len = strlen(name);
++	return xavp_add_value(&n, &v, list) ? 0 : -1;
++}
++
++static int rar_add_long(sr_xavp_t **list, char *name, long val)
++{
++	sr_xval_t v;
++	str n;
++
++	memset(&v, 0, sizeof(v));
++	v.type = SR_XTYPE_LONG;
++	v.v.l = val;
++	n.s = name;
++	n.len = strlen(name);
++	return xavp_add_value(&n, &v, list) ? 0 : -1;
++}
++
++/* Logs the report and runs the event route, without the session's lock. */
++static void rar_access_run(rar_access_t *a)
++{
++	struct run_act_ctx ctx;
++	sip_msg_t *fmsg;
++	sr_xavp_t *list = NULL;
++	sr_xval_t v;
++	str xname = str_init("rxac");
++	int rtb;
++
++	if(!a->present)
++		return;
++	LM_INFO("RAR on the %s Rx session [%.*s] of UE %s reports its access: "
++			"Specific-Action %s, IP-CAN-Type %ld, RAT-Type %ld, AN-GW %s\n",
++			a->registration ? "registration" : "call", a->session_id.len,
++			a->session_id.s ? a->session_id.s : "", a->ue_ip, a->actions,
++			a->ip_can_type, a->rat_type, a->an_gw[0] ? a->an_gw : "-");
++	if(rar_evrt_idx < 0 || !a->ue_ip[0])
++		goto done;
++	if(rar_add_str(&list, "ue_ip", a->ue_ip, strlen(a->ue_ip)) < 0
++			|| rar_add_str(&list, "session_id", a->session_id.s,
++					   a->session_id.len)
++					   < 0
++			|| rar_add_str(&list, "call_id", a->call_id.s, a->call_id.len) < 0
++			|| rar_add_long(&list, "registration", a->registration) < 0
++			|| rar_add_str(&list, "actions", a->actions, strlen(a->actions))
++					   < 0
++			|| rar_add_long(&list, "ip_can_type", a->ip_can_type) < 0
++			|| rar_add_long(&list, "rat_type", a->rat_type) < 0
++			|| rar_add_long(&list, "an_trusted", a->an_trusted) < 0
++			|| rar_add_str(&list, "an_gw", a->an_gw, strlen(a->an_gw)) < 0
++			|| rar_add_str(&list, "uli", a->uli, strlen(a->uli)) < 0) {
++		LM_ERR("no memory for the access-change event of UE %s\n", a->ue_ip);
++		xavp_destroy_list(&list);
++		goto done;
++	}
++	memset(&v, 0, sizeof(v));
++	v.type = SR_XTYPE_XAVP;
++	v.v.xavp = list;
++	if(xavp_add_value(&xname, &v, NULL) == NULL) {
++		LM_ERR("no memory for the access-change event of UE %s\n", a->ue_ip);
++		xavp_destroy_list(&list);
++		goto done;
++	}
++	rtb = get_route_type();
++	set_route_type(EVENT_ROUTE);
++	init_run_actions_ctx(&ctx);
++	fmsg = faked_msg_next();
++	run_top_route(event_rt.rlist[rar_evrt_idx], fmsg, &ctx);
++	set_route_type(rtb);
++	xavp_rm_by_name(&xname, 1, NULL);
++done:
++	if(a->session_id.s)
++		pkg_free(a->session_id.s);
++	if(a->call_id.s)
++		pkg_free(a->call_id.s);
++	a->session_id.s = a->call_id.s = 0;
++}
++
+ int rx_rar_init(void)
+ {
+ 	releases = shm_malloc(sizeof(bearer_release_t *));
+@@ -78,6 +323,7 @@
+ 		LM_ERR("failed to register the bearer release timer\n");
+ 		return -1;
+ 	}
++	rar_evrt_init();
+ 	return 0;
+ }
+ 
+@@ -246,7 +492,9 @@
+ 	unsigned int rc = DIAMETER_SUCCESS, action, media, flows = 0;
+ 	int flows_parsed = 0;
+ 	char x[4];
++	rar_access_t access;
+ 
++	memset(&access, 0, sizeof(access));
+ 	raa = cdpb.AAACreateResponse(request);
+ 	if(!raa)
+ 		return 0;
+@@ -309,10 +557,13 @@
+ 				LM_DBG("ignoring Specific-Action %u\n", action);
+ 		}
+ 	}
++	/* EasyIMS: the UE's access, for event_route[ims_qos:access-change] */
++	rar_access_collect(request, auth, data, &access);
+ 
+ send:
+ 	if(auth)
+ 		cdpb.AAASessionsUnlock(auth->hash);
++	rar_access_run(&access);
+ 	set_4bytes(x, rc);
+ 	if(!rx_add_avp(raa, x, 4, AVP_Result_Code, AAA_AVP_FLAG_MANDATORY, 0,
+ 			   AVP_DUPLICATE_DATA, __FUNCTION__)) {

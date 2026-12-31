@@ -154,6 +154,12 @@ sudo systemctl status mongod
 
 ### 4. Install Open5GS
 
+> **Which core?** `backup-restore/bootstrap-fresh-host.sh` installs the
+> **EasyCore** build of Open5GS by default (`CORE_STACK=legacy` selects the
+> stock packages instead). The manual steps below install the stock Open5GS
+> packages. See [docs/easycore.md](docs/easycore.md) for the difference, and
+> for moving a stock host to EasyCore later.
+
 ```bash
 # Note: If MongoDB is running in Docker, either build Open5GS from source,
 # or install MongoDB on the host (then disable it) to avoid apt dependency errors.
@@ -568,6 +574,10 @@ git pull
 docker compose build
 docker compose up -d
 ```
+
+Upgrading never changes the Open5GS core: a host on the stock packages stays
+on them. Moving it to EasyCore is a separate, deliberate step — see
+[docs/easycore.md](docs/easycore.md).
 
 That is the whole upgrade, including onto a host that ran the NMS's own
 built-in SAS module before it was replaced by EasySASBench. Three things that used

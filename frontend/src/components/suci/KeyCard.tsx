@@ -6,6 +6,7 @@ import { DeleteKeyModal } from './DeleteKeyModal';
 import { RenameKeyModal } from './RenameKeyModal';
 import toast from 'react-hot-toast';
 import { useCopyToClipboard } from '../../hooks/useCopyToClipboard';
+import { useSuciStore } from '../../stores/suci';
 
 interface KeyCardProps {
   keyData: HnetKey;
@@ -63,6 +64,20 @@ export function KeyCard({ keyData }: KeyCardProps): JSX.Element {
   const [showRegenerateModal, setShowRegenerateModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showRenameModal, setShowRenameModal] = useState(false);
+  const [repairing, setRepairing] = useState(false);
+  const repairKey = useSuciStore((st) => st.repairKey);
+
+  const handleRepair = async (): Promise<void> => {
+    setRepairing(true);
+    try {
+      await repairKey(keyData.id);
+      toast.success(`Key ${keyData.id} repaired — UDM restarted and can now use it`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Repair failed');
+    } finally {
+      setRepairing(false);
+    }
+  };
 
   const profileColor = keyData.profile === 'A' ? 'text-blue-400' : 'text-purple-400';
   const profileBg = keyData.profile === 'A' ? 'bg-blue-500/10' : 'bg-purple-500/10';
@@ -115,6 +130,27 @@ export function KeyCard({ keyData }: KeyCardProps): JSX.Element {
             </button>
           </div>
         </div>
+
+        {keyData.needsRepair && (
+          <div role="alert" className="mb-4 flex items-start justify-between gap-3 rounded border border-nms-amber/40 bg-nms-amber/10 p-3">
+            <div className="flex items-start gap-2 text-xs text-nms-text">
+              <AlertCircle className="w-4 h-4 text-nms-amber flex-shrink-0 mt-0.5" />
+              <p>
+                <strong>The UDM cannot load this key.</strong> It was saved in a file format the UDM does not read
+                for Profile B, so SIMs using PKI ID {keyData.id} cannot attach. Repair rewrites the same key in the
+                right format — the public key and your provisioned SIMs are unchanged — and restarts the UDM.
+              </p>
+            </div>
+            <button
+              onClick={handleRepair}
+              disabled={repairing}
+              className="nms-btn-primary text-xs flex-shrink-0"
+              aria-label={`Repair SUCI key ${keyData.id}`}
+            >
+              {repairing ? 'Repairing…' : 'Repair'}
+            </button>
+          </div>
+        )}
 
         <div className="space-y-3">
           {/* Key File Path */}

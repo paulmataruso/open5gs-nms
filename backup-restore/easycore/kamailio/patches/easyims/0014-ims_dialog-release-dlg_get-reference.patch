@@ -1,0 +1,240 @@
+ims_dialog: release the dialog references dlg_get(), dlg_terminate() and
+its own BYEs take. EasyIMS fix, not upstream (master is the same as 6.0.5).
+
+Every call the P-CSCF ends itself (the PCF ended its session: route
+N5_END_CALL; an Rx failure: dlg_terminate()) left its dialog in memory for
+good, in state Deleted (seen on the reference lab). Three references were never
+released:
+
+- dlg_get() found the dialog with get_dlg(), which takes a reference, and
+  kept it in the script context (_dlg_ctx.dlg) for $dlg(); the context is
+  cleared without an unref, and not at all after an event route. Like the
+  dialog module's dlg_get(), the context now keeps the dialog's id
+  (get_iuid) and the reference is released at once; $dlg(h_id),
+  $dlg(state) and $dlg(ref), the only fields $dlg() serves, look the
+  dialog up by that id for each read (null once it is gone), and
+  $dlg_ctx(set) says whether dlg_get() selected one.
+- dlg_terminate() took a reference through dlg_get_msg_dialog() and kept
+  it; it releases it now.
+- send_bye() takes a reference for each BYE's reply callback. The callback
+  that moves the dialog to Deleted released the dialog's own references
+  (hash table, timer) but not its BYE's: ims_dialog dropped the dialog
+  module's "+ 1" there. Restored; a BYE answered after the dialog is
+  Deleted (the other leg's, or after a timeout) already released its own.
+
+--- a/src/modules/ims_dialog/dlg_var.h
++++ b/src/modules/ims_dialog/dlg_var.h
+@@ -36,7 +36,8 @@
+ 	char to_route_name[DLG_TOROUTE_SIZE];
+ 	int to_bye;
+ 	int timeout;
+-	struct dlg_cell *dlg;
++	struct dlg_cell *dlg; /* unused (EasyIMS: see get_iuid) */
++	dlg_iuid_t get_iuid; /* EasyIMS: the dialog dlg_get() selected */
+ 	dlg_iuid_t iuid;
+ 	int cpid;
+ 	int set;
+--- a/src/modules/ims_dialog/dlg_var.c
++++ b/src/modules/ims_dialog/dlg_var.c
+@@ -461,7 +461,7 @@
+ 			return pv_get_uintval(
+ 					msg, param, res, (unsigned int)_dlg_ctx.to_route);
+ 		case 5:
+-			_dlg_ctx.set = (_dlg_ctx.dlg == NULL) ? 0 : 1;
++			_dlg_ctx.set = (_dlg_ctx.get_iuid.h_id == 0) ? 0 : 1;
+ 			return pv_get_uintval(msg, param, res, (unsigned int)_dlg_ctx.set);
+ 		case 6:
+ 			return pv_get_uintval(msg, param, res, (unsigned int)_dlg_ctx.dir);
+@@ -580,118 +580,30 @@
+ 
+ int pv_get_dlg(struct sip_msg *msg, pv_param_t *param, pv_value_t *res)
+ {
++	/* EasyIMS: dlg_get() keeps the dialog's id, not a reference; each read
++	 * looks the dialog up (gone: null) and releases it again */
++	dlg_cell_t *dlg;
++	unsigned int v;
++
+ 	if(param == NULL)
+ 		return -1;
+-	if(_dlg_ctx.dlg == NULL)
++	dlg = dlg_get_by_iuid(&_dlg_ctx.get_iuid);
++	if(dlg == NULL)
+ 		return pv_get_null(msg, param, res);
+ 	switch(param->pvn.u.isname.name.n) {
+ 		case 1:
+-			return pv_get_uintval(
+-					msg, param, res, (unsigned int)_dlg_ctx.dlg->h_id);
++			v = dlg->h_id;
++			break;
+ 		case 2:
+-			return pv_get_uintval(
+-					msg, param, res, (unsigned int)_dlg_ctx.dlg->state);
+-			/*
+-		case 3:
+-			if(_dlg_ctx.dlg->route_set[DLG_CALLEE_LEG].s==NULL
+-					|| _dlg_ctx.dlg->route_set[DLG_CALLEE_LEG].len<=0)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->route_set[DLG_CALLEE_LEG]);
+-		case 4:
+-			return pv_get_uintval(msg, param, res,
+-					(unsigned int)_dlg_ctx.dlg->dflags);
+-		case 5:
+-			return pv_get_uintval(msg, param, res,
+-					(unsigned int)_dlg_ctx.dlg->sflags);
+-		case 6:
+-			if(_dlg_ctx.dlg->callid.s==NULL
+-					|| _dlg_ctx.dlg->callid.len<=0)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->callid);
+-		case 7:
+-			if(_dlg_ctx.dlg->to_uri.s==NULL
+-					|| _dlg_ctx.dlg->to_uri.len<=0)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->to_uri);
+-		case 8:
+-			if(_dlg_ctx.dlg->tag[DLG_CALLEE_LEG].s==NULL
+-					|| _dlg_ctx.dlg->tag[DLG_CALLEE_LEG].len<=0)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->tag[DLG_CALLEE_LEG]);
+-		case 9:
+-			return pv_get_uintval(msg, param, res,
+-					(unsigned int)_dlg_ctx.dlg->toroute);
+-		case 10:
+-			if(_dlg_ctx.dlg->cseq[DLG_CALLEE_LEG].s==NULL
+-					|| _dlg_ctx.dlg->cseq[DLG_CALLEE_LEG].len<=0)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->cseq[DLG_CALLEE_LEG]);
+-		case 11:
+-			if(_dlg_ctx.dlg->route_set[DLG_CALLER_LEG].s==NULL
+-					|| _dlg_ctx.dlg->route_set[DLG_CALLER_LEG].len<=0)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->route_set[DLG_CALLER_LEG]);
+-		case 12:
+-			if(_dlg_ctx.dlg->from_uri.s==NULL
+-					|| _dlg_ctx.dlg->from_uri.len<=0)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->from_uri);
+-		case 13:
+-			if(_dlg_ctx.dlg->tag[DLG_CALLER_LEG].s==NULL
+-					|| _dlg_ctx.dlg->tag[DLG_CALLER_LEG].len<=0)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->tag[DLG_CALLER_LEG]);
+-		case 14:
+-			return pv_get_uintval(msg, param, res,
+-					(unsigned int)_dlg_ctx.dlg->lifetime);
+-		case 15:
+-			return pv_get_uintval(msg, param, res,
+-					(unsigned int)_dlg_ctx.dlg->start_ts);
+-		case 16:
+-			if(_dlg_ctx.dlg->cseq[DLG_CALLER_LEG].s==NULL
+-					|| _dlg_ctx.dlg->cseq[DLG_CALLER_LEG].len<=0)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->cseq[DLG_CALLER_LEG]);
+-		case 17:
+-			if(_dlg_ctx.dlg->contact[DLG_CALLEE_LEG].s==NULL
+-					|| _dlg_ctx.dlg->contact[DLG_CALLEE_LEG].len<=0)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->contact[DLG_CALLEE_LEG]);
+-		case 18:
+-			if(_dlg_ctx.dlg->bind_addr[DLG_CALLEE_LEG]==NULL)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->bind_addr[DLG_CALLEE_LEG]->sock_str);
+-		case 19:
+-			if(_dlg_ctx.dlg->contact[DLG_CALLER_LEG].s==NULL
+-					|| _dlg_ctx.dlg->contact[DLG_CALLER_LEG].len<=0)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->contact[DLG_CALLER_LEG]);
+-		case 20:
+-			if(_dlg_ctx.dlg->bind_addr[DLG_CALLER_LEG]==NULL)
+-				return pv_get_null(msg, param, res);
+-			return pv_get_strval(msg, param, res,
+-					&_dlg_ctx.dlg->bind_addr[DLG_CALLER_LEG]->sock_str);
+-		case 21:
+-			return pv_get_uintval(msg, param, res,
+-					(unsigned int)_dlg_ctx.dlg->h_entry);
+-*/
++			v = dlg->state;
++			break;
+ 		default:
+-			return pv_get_uintval(
+-					msg, param, res, (unsigned int)_dlg_ctx.dlg->ref);
++			/* without this read's own reference */
++			v = dlg->ref - 1;
++			break;
+ 	}
+-	return 0;
++	dlg_release(dlg);
++	return pv_get_uintval(msg, param, res, v);
+ }
+ 
+ int pv_parse_dlg_name(pv_spec_p sp, str *in)
+--- a/src/modules/ims_dialog/ims_dialog.c
++++ b/src/modules/ims_dialog/ims_dialog.c
+@@ -373,16 +373,15 @@
+ 	if(dlg == NULL)
+ 		return -1;
+ 
+-	/*
+-		note: we should unref the dlg here (from get_dlg). BUT, because we are setting the current dialog
+-		we can ignore the unref... instead of unreffing and reffing again for the set_current_dialog. NB.
+-		this function is generally called from the cfg file. If used via API, remember to unref the dlg
+-		afterwards
+-	*/
+-
++	/* EasyIMS: the context kept the reference get_dlg() took, and nothing
++	 * released it: every dialog dlg_get() found stayed in memory (one per
++	 * call the PCF ended). As the dialog module's dlg_get(), keep its id
++	 * instead and release the reference; $dlg() looks it up by the id. */
+ 	set_current_dialog(msg, dlg);
+-	_dlg_ctx.dlg = dlg;
++	_dlg_ctx.get_iuid.h_entry = dlg->h_entry;
++	_dlg_ctx.get_iuid.h_id = dlg->h_id;
+ 	_dlg_ctx.dir = dir;
++	dlg_release(dlg);
+ 	return 1;
+ }
+ 
+@@ -888,11 +887,14 @@
+ 		return -1;
+ 	}
+ 
++	/* EasyIMS: dlg_get_msg_dialog() took a reference; release it */
+ 	if(!dlg_terminate(dlg, msg, &reason, n, NULL)) {
+ 		LM_DBG("Failed to terminate dialog\n");
++		dlg_release(dlg);
+ 		return -1;
+ 	}
+ 
++	dlg_release(dlg);
+ 	return 1;
+ }
+ 
+--- a/src/modules/ims_dialog/dlg_req_within.c
++++ b/src/modules/ims_dialog/dlg_req_within.c
+@@ -210,8 +210,12 @@
+ 				DLGCB_TERMINATED, dlg, ps->req, ps->rpl, DLG_DIR_NONE, 0);
+ 
+ 		/* derefering the dialog */
+-		unref_dlg(dlg,
+-				unref); /*removed the extra +1 on the unref that is usually added in the unref of next_state_dlg */
++		/* EasyIMS: + 1, the reference send_bye() took for this callback, as
++		 * the dialog module does: without it every dialog ims_dialog ended
++		 * itself (dlg_terminate(), dlg2.end_dlg) kept one reference and
++		 * stayed in memory, deleted. The DELETED->DELETED case below
++		 * releases the other BYE's. */
++		unref_dlg(dlg, unref + 1);
+ 	}
+ 
+ 	if(new_state == DLG_STATE_DELETED && old_state == DLG_STATE_DELETED) {

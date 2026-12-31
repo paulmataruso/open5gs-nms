@@ -1,0 +1,277 @@
+ims_usrloc_pcscf: event_route[ims_usrloc_pcscf:contact-removed].
+EasyIMS addition, not upstream.
+
+The P-CSCF config keeps per-UE state next to usrloc: the access each UE
+is on (NR, LTE or Wi-Fi), which the GUI, the Wi-Fi calling QoS policy
+and the wrong-APN check use. It must go exactly when the registration
+goes. A contact stops being registered in several places: the UE's
+de-registration and a reg-event NOTIFY that terminates it (deleted, or
+with delete_delay kept a little longer in a de-registered state),
+pcscf_unregister() (failed keepalives), the end of the registration's
+Rx signalling session (ims_qos: ASR, or STR after a lost signalling
+bearer), IPsec clean-up, and expiry in the timer. Only some of these
+reach the script, so state the script keeps outlives the contact.
+
+The module now runs event_route[ims_usrloc_pcscf:contact-removed] once
+per contact when it stops being registered, after the database has the
+change (db_mode 1 and 3):
+- update_pcontact() moving it from a live state (registered, pending,
+  pending AAR) to any other (de-registered, pending publish, or the
+  masks the registrar's delete_delay paths store): reason
+  "deregistered";
+- delete_pcontact() and the timer's expiry of a contact still in a live
+  state (one already reported is not reported again): reasons "deleted"
+  and "expired".
+Kamailio's cfg parser takes no '_' before the ':' of an event_route
+name: it reads event_route[ims_usrloc_pcscf:contact-removed] as
+event_route[pcscf:contact-removed] (and prints "ims_usrloc_" to standard
+output). The module looks the route up under both names; the P-CSCF
+config writes event_route[pcscf:contact-removed].
+$xavp(ulpc=>...) holds reason, aor, received_host, received_port,
+received_proto, state (before) and others: how many other contacts from
+the same received address are still registered or registering (a UE
+that registered again from a new port), counted in memory in the
+contact's slot (the slot is chosen by the Via host, the UE's address).
+The route runs with the contact's slot locked: it must not call
+functions that look contacts up. Without the event route nothing
+changes.
+
+--- a/src/modules/ims_usrloc_pcscf/ims_usrloc_pcscf_mod.c
++++ b/src/modules/ims_usrloc_pcscf/ims_usrloc_pcscf_mod.c
+@@ -224,6 +224,9 @@
+ 		LM_DBG("Running in DB mode %i\n", db_mode);
+ 	}
+ 
++	/* EasyIMS: event_route[ims_usrloc_pcscf:contact-removed] */
++	ul_evrt_init();
++
+ 	ims_ulp_init_flag = 1;
+ 
+ 	return 0;
+--- a/src/modules/ims_usrloc_pcscf/pcontact.c
++++ b/src/modules/ims_usrloc_pcscf/pcontact.c
+@@ -422,6 +422,9 @@
+ 				LM_ERR("Error deleting ims_usrloc_pcscf record in DB");
+ 			}
+ 
++			/* EasyIMS: only if not reported already (a de-registered
++			 * state) */
++			ul_evrt_removed(_c, _c->reg_state, "expired");
+ 			update_stat(_c->slot->d->expired, 1);
+ 			mem_delete_pcontact(_c->slot->d, _c);
+ 			return;
+--- a/src/modules/ims_usrloc_pcscf/udomain.c
++++ b/src/modules/ims_usrloc_pcscf/udomain.c
+@@ -351,6 +351,7 @@
+ 	int is_default = 1;
+ 	ppublic_t *ppublic_ptr;
+ 	int i;
++	int was_state = _c->reg_state;
+ 
+ 	_c->reg_state = _ci->reg_state;
+ 
+@@ -431,6 +432,10 @@
+ 	}
+ 
+ 	run_ul_callbacks(PCSCF_CONTACT_UPDATE, _c);
++	/* EasyIMS: registered (or on its way) before, no longer now: a
++	 * de-registration that keeps the contact a little longer */
++	if(ul_evrt_live(was_state) && !ul_evrt_live(_c->reg_state))
++		ul_evrt_removed(_c, was_state, "deregistered");
+ 	return 0;
+ 
+ out_of_memory:
+@@ -817,6 +822,8 @@
+ 		return -1;
+ 	}
+ 
++	/* EasyIMS: only if not reported already (a de-registered state) */
++	ul_evrt_removed(_c, _c->reg_state, "deleted");
+ 	mem_delete_pcontact(_d, _c);
+ 
+ 	return 0;
+--- a/src/modules/ims_usrloc_pcscf/ul_callback.c
++++ b/src/modules/ims_usrloc_pcscf/ul_callback.c
+@@ -54,6 +54,12 @@
+ #include "../../core/mem/shm_mem.h"
+ //#include "ul_callback.h"
+ #include "../ims_usrloc_pcscf/usrloc.h"
++#include "../../core/route.h"
++#include "../../core/action.h"
++#include "../../core/fmsg.h"
++#include "../../core/xavp.h"
++#include "hslot.h"
++#include "ul_callback.h"
+ struct ulcb_head_list *ulcb_list = 0; /*<! list for create callbacks */
+ 
+ int init_ulcb_list(void)
+@@ -268,3 +274,156 @@
+ 		cbp->callback(c, PCSCF_CONTACT_INSERT, cbp->param);
+ 	}
+ }
++
++/*
++ * EasyIMS: event_route[ims_usrloc_pcscf:contact-removed].
++ *
++ * Run once when a contact stops being registered, for any reason: deleted
++ * (a de-registration by the UE, a reg-event NOTIFY that terminated it, an
++ * IPsec clean-up), expired (the timer), or put in a de-registered state
++ * while it is kept a little longer (pcscf_unregister(), the end of its Rx
++ * signalling session, a de-registration with delete_delay). The script can
++ * then forget whatever it keeps per registered contact, in the same step.
++ *
++ * $xavp(ulpc=>...) describes the contact: reason ("deleted", "expired" or
++ * "deregistered"), aor (the contact URI), received_host, received_port,
++ * received_proto (Kamailio's proto number) and state (its state before,
++ * as reg_state_to_string() names it). The contact has already left the
++ * database (db_mode 1 and 3) or been saved in its new state, so a query of
++ * the location table sees the registrations that remain.
++ *
++ * The route runs with the contact's usrloc slot locked: it must not call
++ * functions of this module or of ims_registrar_pcscf, ims_ipsec_pcscf or
++ * ims_qos that look contacts up.
++ */
++static int ul_evrt_idx = -1;
++
++void ul_evrt_init(void)
++{
++	/* Kamailio's cfg parser takes no '_' before the ':' of an event_route
++	 * name: it reads event_route[ims_usrloc_pcscf:contact-removed] as
++	 * event_route[pcscf:contact-removed]. Either name works. */
++	ul_evrt_idx = route_lookup(&event_rt, "ims_usrloc_pcscf:contact-removed");
++	if(ul_evrt_idx < 0)
++		ul_evrt_idx = route_lookup(&event_rt, "pcscf:contact-removed");
++	if(ul_evrt_idx >= 0 && event_rt.rlist[ul_evrt_idx] == NULL)
++		ul_evrt_idx = -1;
++	if(ul_evrt_idx >= 0 && faked_msg_init() < 0) {
++		LM_ERR("cannot init the faked message for the contact-removed "
++			   "event route\n");
++		ul_evrt_idx = -1;
++	}
++}
++
++/* A state a registration is in, or on its way to: anything else (the
++ * de-registered states, or the masks a de-registration with delete_delay
++ * leaves) means the contact is no longer registered. */
++int ul_evrt_live(int reg_state)
++{
++	return reg_state == PCONTACT_REGISTERED || reg_state == PCONTACT_REG_PENDING
++		   || reg_state == PCONTACT_REG_PENDING_AAR;
++}
++
++static int ul_evrt_add_str(sr_xavp_t **list, char *name, str *val)
++{
++	sr_xval_t v;
++	str n;
++
++	memset(&v, 0, sizeof(v));
++	v.type = SR_XTYPE_STR;
++	v.v.s.s = (val && val->s) ? val->s : "";
++	v.v.s.len = (val && val->s) ? val->len : 0;
++	n.s = name;
++	n.len = strlen(name);
++	return xavp_add_value(&n, &v, list) ? 0 : -1;
++}
++
++static int ul_evrt_add_long(sr_xavp_t **list, char *name, long val)
++{
++	sr_xval_t v;
++	str n;
++
++	memset(&v, 0, sizeof(v));
++	v.type = SR_XTYPE_LONG;
++	v.v.l = val;
++	n.s = name;
++	n.len = strlen(name);
++	return xavp_add_value(&n, &v, list) ? 0 : -1;
++}
++
++/* The other contacts from the same address that are still registered or
++ * on their way (a UE that registered again from a new port). They are in
++ * the same slot: the slot is chosen by the hash of the Via host, which is
++ * the UE's address, and the caller holds its lock. */
++static int ul_evrt_others(struct pcontact *c)
++{
++	struct pcontact *o;
++	int n = 0;
++
++	if(c->slot == NULL)
++		return 0;
++	for(o = c->slot->first; o; o = o->next) {
++		if(o == c || !ul_evrt_live(o->reg_state))
++			continue;
++		if(o->received_host.len == c->received_host.len
++				&& o->received_host.len > 0
++				&& memcmp(o->received_host.s, c->received_host.s,
++						   c->received_host.len)
++						   == 0)
++			n++;
++	}
++	return n;
++}
++
++void ul_evrt_removed(struct pcontact *c, int was_state, const char *reason)
++{
++	struct run_act_ctx ctx;
++	sip_msg_t *fmsg;
++	sr_xavp_t *list = NULL;
++	sr_xval_t v;
++	str xname = str_init("ulpc");
++	str why, state;
++	int rtb;
++
++	if(ul_evrt_idx < 0 || c == NULL || !ul_evrt_live(was_state))
++		return;
++
++	why.s = (char *)reason;
++	why.len = strlen(reason);
++	state.s = reg_state_to_string(was_state);
++	state.len = strlen(state.s);
++	if(ul_evrt_add_str(&list, "reason", &why) < 0
++			|| ul_evrt_add_str(&list, "aor", &c->aor) < 0
++			|| ul_evrt_add_str(&list, "received_host", &c->received_host) < 0
++			|| ul_evrt_add_long(&list, "received_port", c->received_port) < 0
++			|| ul_evrt_add_long(&list, "received_proto", c->received_proto)
++					   < 0
++			|| ul_evrt_add_str(&list, "state", &state) < 0
++			|| ul_evrt_add_long(&list, "others", ul_evrt_others(c)) < 0) {
++		LM_ERR("no memory for the contact-removed event of <%.*s>\n",
++				c->aor.len, c->aor.s);
++		xavp_destroy_list(&list);
++		return;
++	}
++	memset(&v, 0, sizeof(v));
++	v.type = SR_XTYPE_XAVP;
++	v.v.xavp = list;
++	if(xavp_add_value(&xname, &v, NULL) == NULL) {
++		LM_ERR("no memory for the contact-removed event of <%.*s>\n",
++				c->aor.len, c->aor.s);
++		xavp_destroy_list(&list);
++		return;
++	}
++
++	LM_DBG("contact <%.*s> (%.*s:%d) %s: running the contact-removed "
++		   "event route\n",
++			c->aor.len, c->aor.s, c->received_host.len, c->received_host.s,
++			c->received_port, reason);
++	rtb = get_route_type();
++	set_route_type(EVENT_ROUTE);
++	init_run_actions_ctx(&ctx);
++	fmsg = faked_msg_next();
++	run_top_route(event_rt.rlist[ul_evrt_idx], fmsg, &ctx);
++	set_route_type(rtb);
++	xavp_rm_by_name(&xname, 1, NULL);
++}
+--- a/src/modules/ims_usrloc_pcscf/ul_callback.h
++++ b/src/modules/ims_usrloc_pcscf/ul_callback.h
+@@ -100,4 +100,10 @@
+ void run_ul_create_callbacks(struct pcontact *c);
+ int is_ulcb_registered(struct pcontact *c, ul_cb f);
+ 
++/* EasyIMS: event_route[ims_usrloc_pcscf:contact-removed], run once when a
++ * contact stops being registered, whatever the reason (see ul_callback.c) */
++void ul_evrt_init(void);
++int ul_evrt_live(int reg_state);
++void ul_evrt_removed(struct pcontact *c, int was_state, const char *reason);
++
+ #endif

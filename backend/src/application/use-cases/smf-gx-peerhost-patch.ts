@@ -44,6 +44,7 @@
 // default (worth reporting upstream — not yet done as of this writing), not
 // anything in this project's own config generation.
 import { nsenter, SMF_SRC_DIR } from './smf-late-csr-patch';
+import { EASYCORE_PATCHER_SKIP_GUARD } from '../../domain/services/easycore-stack';
 
 export { nsenter };
 
@@ -60,7 +61,7 @@ export const SMF_GX_PEERHOST_PATCH_MARKER_FILE = '/etc/open5gs-nms/smf-gx-peerho
 export function buildSmfGxPeerhostPatchScript(): string {
   return `#!/bin/bash
 set -e
-
+${EASYCORE_PATCHER_SKIP_GUARD}
 MARKER="${SMF_GX_PEERHOST_PATCH_MARKER_FILE}"
 PATCH_REV=${SMF_GX_PEERHOST_PATCH_REV}
 SRC_DIR="${SMF_SRC_DIR}"

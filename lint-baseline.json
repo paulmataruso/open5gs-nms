@@ -168,10 +168,10 @@
     "fatals": 0
   },
   "frontend": {
-    "errors": 509,
+    "errors": 504,
     "warnings": 0,
-    "files": 295,
-    "filesWithFindings": 88,
+    "files": 308,
+    "filesWithFindings": 87,
     "fatals": 0
   }
 }

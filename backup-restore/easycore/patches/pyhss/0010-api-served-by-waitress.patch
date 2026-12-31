@@ -1,0 +1,35 @@
+From: EasyIMS
+Subject: [PATCH] API: serve with waitress, not werkzeug's development server
+
+werkzeug's development server (serving.py run_wsgi) creates a selector per
+request to drain the request body and closes it only when the drain loop
+ends normally. When the client has reset the connection by then, the drain
+raises, the selector (one epoll descriptor) is never closed, and the
+process runs out of descriptors (about 5.5 h at the EasyIMS poll rate):
+every later request failed with "Too many open files". The API is now
+served by waitress, a production WSGI server (pinned by the installer);
+werkzeug stays the fallback when waitress is not installed.
+
+This patch modifies pyHSS and is licensed AGPL-3.0-or-later, like pyHSS.
+---
+--- a/services/apiService.py
++++ b/services/apiService.py
+@@ -2367,7 +2367,17 @@
+     host = config_api.get('bind_ip', '127.0.0.1')
+     port = int(config_api.get('bind_port', 8080))
+ 
+-    apiService.run(debug=False, host=host, port=port)
++    # werkzeug's development server leaks one epoll descriptor per request
++    # whose client resets the connection while the server drains the request
++    # body (serving.py run_wsgi: the selector is closed only on the success
++    # path), until "Too many open files" stops every request. Serve with
++    # waitress, a production WSGI server; fall back to werkzeug if absent.
++    try:
++        from waitress import serve
++    except ImportError:
++        apiService.run(debug=False, host=host, port=port)
++        return
++    serve(apiService, host=host, port=port, threads=16, ident='pyhss-api')
+ 
+ 
+ if __name__ == '__main__':

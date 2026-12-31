@@ -86,6 +86,9 @@ export interface FullBackupUploadResponse {
   categories?: BackupCategoryInfo[];
   createdAt?: string;
   presentModules?: string[];
+  /** Which Open5GS build the backup's configs came from, and which this host runs. */
+  coreStack?: 'legacy' | 'easycore';
+  hostCoreStack?: 'legacy' | 'easycore';
   error?: string;
 }
 

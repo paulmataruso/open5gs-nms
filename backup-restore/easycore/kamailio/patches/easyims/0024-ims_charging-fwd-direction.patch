@@ -1,0 +1,260 @@
+ims_charging: Ro_CCR(route, "fwd", ...) for forwarded calls. EasyIMS
+change, not upstream.
+
+"fwd" is an originating CCR for the forwarded leg of a call, charged to
+the forwarding user: it takes the identities "orig" takes (the calling
+party is the asserted identity, or custom_user_avp), but the called party
+is always the Request-URI (a forwarded INVITE may still carry the
+forwarding user's P-Called-Party-ID), and it is sent with Role-Of-Node
+FORWARDING_ROLE (2) (TS 32.299; the module sends the direction as the
+Role-Of-Node). Its CCR-Updates and CCR-Termination are built as for
+"orig".
+
+The session keeps its own direction, RO_FWD_DIRECTION (2), so it does not
+mix with the "orig" or "term" session of the same Call-ID, and
+Ro_CCR_Stop(..., "fwd", ...) stops it. The session lookup by Call-ID and
+direction (lookup_ro_session()) also had two older faults, fixed here:
+direction 0 (RO_ORIG_DIRECTION) matched a session of any direction, so
+Ro_CCR_Stop("orig") could stop the callee's "term" session, and the
+Call-ID was compared as a prefix. The direction and the whole Call-ID must
+now match; callers that want any direction pass RO_ANY_DIRECTION.
+Ro_CCR_Stop() also prefers the session of the current dialog, as each
+pass of a spiral through the S-CSCF has its own dialog.
+
+Still keyed on the Call-ID alone, with any direction, as before:
+single_ro_session_per_dialog (with it set to 1 a "fwd" CCR is not sent if
+the dialog's Call-ID already has an "orig" session) and
+Ro_set_session_id_avp(). Dialog callbacks and timers carry the session
+itself, so they do not mix sessions up.
+
+--- a/src/modules/ims_charging/ims_charging_mod.c
++++ b/src/modules/ims_charging/ims_charging_mod.c
+@@ -532,6 +532,8 @@
+ 		} else {
+ 			dir = RO_TERM_DIRECTION;
+ 		}
++	} else if(strcasecmp(c_direction, "fwd") == 0) {
++		dir = RO_FWD_DIRECTION; /* EasyIMS */
+ 	} else {
+ 		LM_ERR("Unknown direction [%s] to terminate\n", c_direction);
+ 		return RO_RETURN_FALSE;
+@@ -561,7 +563,10 @@
+ 
+ 	LM_DBG("Found DLG [%d : %d]\n", dlg->h_id, dlg->h_entry);
+ 
+-	ro_session = lookup_ro_session(dlg->h_entry, &dlg->callid, dir, 0);
++	/* EasyIMS: this direction's session, that of this dialog if there are
++	 * several (a spiral) */
++	ro_session = lookup_ro_session_dlg(
++			dlg->h_entry, &dlg->callid, dir, 0, &dlg->h_id);
+ 	if(ro_session == NULL) {
+ 		LM_DBG("no ro_session - ignoring\n");
+ 		dlgb.release_dlg(dlg);
+@@ -641,7 +646,8 @@
+ 
+ 	dir = get_direction_as_int(s_direction);
+ 
+-	if(dir == RO_ORIG_DIRECTION) {
++	/* EasyIMS: "fwd" takes the identities "orig" takes */
++	if(dir == RO_ORIG_DIRECTION || dir == RO_FWD_DIRECTION) {
+ 		//get caller IMPU from asserted identity
+ 		if((identity = cscf_get_asserted_identity(msg, 0)).len == 0) {
+ 			LM_DBG("No P-Asserted-Identity hdr found. Using From hdr for "
+@@ -688,8 +694,8 @@
+ 	//we get the ro_session based on dlg->h_id and dlg->h_entry and direction 0 (so get any ro_session)
+ 	//if it already exists then we go to done
+ 	if(single_ro_session_per_dialog
+-			&& (ro_session = lookup_ro_session(
+-						dlg->h_entry, &dlg->callid, 0, 0))) {
++			&& (ro_session = lookup_ro_session(dlg->h_entry, &dlg->callid,
++						RO_ANY_DIRECTION /* EasyIMS: was 0 */, 0))) {
+ 		LM_DBG("single_ro_session_per_dialog = 1 and ro_session already exists "
+ 			   "for this dialog -so we don't need to send another one\n");
+ 		unref_ro_session(ro_session, 1, 1); //for the lookup ro session ref
+@@ -804,7 +810,8 @@
+ 	}
+ 
+ 	//get ro session id from dialog
+-	ro_session = lookup_ro_session(dlg->h_entry, &dlg->callid, 0, 0);
++	ro_session = lookup_ro_session(dlg->h_entry, &dlg->callid,
++			RO_ANY_DIRECTION /* EasyIMS: was 0 */, 0);
+ 	if(!ro_session) {
+ 		LM_ERR("Unable to find Ro charging data\n");
+ 		dlgb.release_dlg(dlg);
+--- a/src/modules/ims_charging/ims_charging_mod.h
++++ b/src/modules/ims_charging/ims_charging_mod.h
+@@ -17,6 +17,14 @@
+ #define RO_UNKNOWN_DIRECTION -1
+ #define RO_ORIG_DIRECTION 0
+ #define RO_TERM_DIRECTION 1
++/* EasyIMS: Ro_CCR(..., "fwd", ...): an originating CCR for a forwarded leg
++ * with Role-Of-Node FORWARDING_ROLE (TS 32.299 7.2.177); the direction is
++ * the Role-Of-Node value. Kept apart from the caller's "orig" session of the
++ * same Call-ID. */
++#define RO_FWD_DIRECTION 2
++/* EasyIMS: lookup_ro_session(): a session of any direction (callers passed
++ * 0, RO_ORIG_DIRECTION, for that) */
++#define RO_ANY_DIRECTION -2
+ 
+ /** Return and break the execution of routing script */
+ #define RO_RETURN_BREAK 0
+--- a/src/modules/ims_charging/ims_ro.c
++++ b/src/modules/ims_charging/ims_ro.c
+@@ -763,7 +763,8 @@
+ 	if(ro_session->sub_id.len > 0) {
+ 		/* EasyIMS: the custom_user_avp identity of the CCR-Initial */
+ 		subscr.id = ro_session->sub_id;
+-	} else if(ro_session->direction == RO_ORIG_DIRECTION) {
++	} else if(ro_session->direction == RO_ORIG_DIRECTION
++			|| ro_session->direction == RO_FWD_DIRECTION) { /* EasyIMS */
+ 		subscr.id = ro_session->asserted_identity;
+ 
+ 
+@@ -1096,7 +1097,8 @@
+ 	if(ro_session->sub_id.len > 0) {
+ 		/* EasyIMS: the custom_user_avp identity of the CCR-Initial */
+ 		subscr.id = ro_session->sub_id;
+-	} else if(ro_session->direction == RO_ORIG_DIRECTION) {
++	} else if(ro_session->direction == RO_ORIG_DIRECTION
++			|| ro_session->direction == RO_FWD_DIRECTION) { /* EasyIMS */
+ 		subscr.id = ro_session->asserted_identity;
+ 
+ 
+@@ -1315,7 +1317,9 @@
+ 
+ 	LM_DBG("Sending initial CCR request (%c) for reservation_units [%d] "
+ 		   "incoming_trunk_id [%.*s] outgoing_trunk_id [%.*s]\n",
+-			dir == RO_ORIG_DIRECTION ? 'O' : 'T', reservation_units,
++			dir == RO_ORIG_DIRECTION ? 'O'
++									 : (dir == RO_FWD_DIRECTION ? 'F' : 'T'),
++			reservation_units,
+ 			incoming_trunk_id->len, incoming_trunk_id->s,
+ 			outgoing_trunk_id->len, outgoing_trunk_id->s);
+ 
+@@ -1351,10 +1355,14 @@
+ 	}
+ 
+ 	//getting called asserted identity
+-	if((called_asserted_identity =
+-					   cscf_get_public_identity_from_called_party_id(msg, &h))
+-					.len
+-			== 0) {
++	/* EasyIMS: a forwarded INVITE may still carry the forwarding user's
++	 * P-Called-Party-ID: "fwd" takes the called party from the R-URI */
++	if(dir == RO_FWD_DIRECTION
++			|| (called_asserted_identity =
++							   cscf_get_public_identity_from_called_party_id(
++									   msg, &h))
++							   .len
++					   == 0) {
+ 		LM_DBG("No P-Called-Identity hdr found. Using request URI for "
+ 			   "called_asserted_identity\n");
+ 		called_asserted_identity = cscf_get_public_identity_from_requri(msg);
+@@ -1364,7 +1372,8 @@
+ 	if(have_custom_user) {
+ 		/* EasyIMS: see above */
+ 		subscription_id = custom_user;
+-	} else if(dir == RO_ORIG_DIRECTION) {
++	} else if(dir == RO_ORIG_DIRECTION
++			  || dir == RO_FWD_DIRECTION) { /* EasyIMS */
+ 		subscription_id.s = asserted_identity.s;
+ 		subscription_id.len = asserted_identity.len;
+ 
+@@ -1847,6 +1856,8 @@
+ 			return RO_ORIG_DIRECTION;
+ 		} else if(p[0] == 'T' || p[0] == 't') {
+ 			return RO_TERM_DIRECTION;
++		} else if(p[0] == 'F' || p[0] == 'f') {
++			return RO_FWD_DIRECTION; /* EasyIMS: "fwd" */
+ 		}
+ 	}
+ 	return RO_UNKNOWN_DIRECTION;
+--- a/src/modules/ims_charging/ro_session_hash.c
++++ b/src/modules/ims_charging/ro_session_hash.c
+@@ -7,6 +7,7 @@
+ 
+ #include "ro_session_hash.h"
+ #include "ims_ro.h"
++#include "ims_charging_mod.h" /* EasyIMS: RO_ANY_DIRECTION */
+ 
+ #define MAX_ROSESSION_LOCKS 2048
+ #define MIN_ROSESSION_LOCKS 2
+@@ -339,7 +340,21 @@
+ struct ro_session *lookup_ro_session(
+ 		unsigned int h_entry, str *callid, int direction, unsigned int *del)
+ {
+-	struct ro_session *ro_session;
++	return lookup_ro_session_dlg(h_entry, callid, direction, del, NULL);
++}
++
++/*!
++ * \brief Lookup an Ro session in the global list (EasyIMS)
++ * \param h_entry number of the hash table entry
++ * \param callid Call-ID of the session
++ * \param direction RO_ORIG/TERM/FWD_DIRECTION, or RO_ANY_DIRECTION
++ * \param dlg_h_id if not NULL, prefer the session of this dialog
++ * \return ro_session on success, NULL on failure
++ */
++struct ro_session *lookup_ro_session_dlg(unsigned int h_entry, str *callid,
++		int direction, unsigned int *del, unsigned int *dlg_h_id)
++{
++	struct ro_session *ro_session, *found = NULL;
+ 	struct ro_session_entry *ro_session_entry;
+ 
+ 	if(del != NULL)
+@@ -351,20 +366,35 @@
+ 
+ 	ro_session_lock(ro_session_table, ro_session_entry);
+ 
++	/* EasyIMS: the direction must match (0, RO_ORIG_DIRECTION, matched any
++	 * session: Ro_CCR_Stop("orig") could stop the callee's "term" or the
++	 * forwarder's "fwd" session of the same Call-ID), so must the whole
++	 * Call-ID (not a prefix); with dlg_h_id the session of that dialog
++	 * wins (each pass of a spiral has its own dialog) */
+ 	for(ro_session = ro_session_entry->first; ro_session;
+ 			ro_session = ro_session->next) {
+-		if((direction == 0 || direction == ro_session->direction)
++		if((direction == RO_ANY_DIRECTION || direction == ro_session->direction)
++				&& ro_session->callid.len == callid->len
+ 				&& (strncmp(ro_session->callid.s, callid->s, callid->len)
+ 						== 0)) {
+-			ref_ro_session(ro_session, 1, 0);
+-			LM_DBG("ref ro_session %p with 1 -> %d\n", ro_session,
+-					ro_session->ref);
+-			ro_session_unlock(ro_session_table, ro_session_entry);
+-			LM_DBG("ro_session id=%u found on entry %u\n", ro_session->h_id,
+-					h_entry);
+-			return ro_session;
++			if(found == NULL)
++				found = ro_session;
++			if(dlg_h_id == NULL || ro_session->dlg_h_id == *dlg_h_id) {
++				found = ro_session;
++				break;
++			}
+ 		}
+ 	}
++	if(found) {
++		ro_session = found;
++		ref_ro_session(ro_session, 1, 0);
++		LM_DBG("ref ro_session %p with 1 -> %d\n", ro_session,
++				ro_session->ref);
++		ro_session_unlock(ro_session_table, ro_session_entry);
++		LM_DBG("ro_session id=%u found on entry %u\n", ro_session->h_id,
++				h_entry);
++		return ro_session;
++	}
+ 
+ 	ro_session_unlock(ro_session_table, ro_session_entry);
+ not_found:
+--- a/src/modules/ims_charging/ro_session_hash.h
++++ b/src/modules/ims_charging/ro_session_hash.h
+@@ -258,6 +258,9 @@
+ 
+ struct ro_session *lookup_ro_session(
+ 		unsigned int h_entry, str *callid, int direction, unsigned int *del);
++/* EasyIMS: as lookup_ro_session(), preferring the session of a dialog */
++struct ro_session *lookup_ro_session_dlg(unsigned int h_entry, str *callid,
++		int direction, unsigned int *del, unsigned int *dlg_h_id);
+ 
+ struct ro_session *lookup_ro_session_by_session_id(str *session_id);
+ 

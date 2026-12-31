@@ -1,3 +1,4 @@
+import { readStack } from '../../domain/services/easycore-stack';
 import pino from 'pino';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { IHostExecutor } from '../../domain/interfaces/host-executor';
@@ -181,9 +182,11 @@ export class ModuleFixAllUseCase {
     return {
       moduleId: 'kamailio', label: MODULE_LABELS.kamailio,
       installStale: true, configStale: false,
-      installedWithVersion: s.builtWithPatchRev === null
-        ? 'patch set unknown (pre-dates tracking)'
-        : `patch set rev ${s.builtWithPatchRev}`,
+      installedWithVersion: readStack().stack === 'easycore'
+        ? 'not the EasyCore build'
+        : s.builtWithPatchRev === null
+          ? 'patch set unknown (pre-dates tracking)'
+          : `patch set rev ${s.builtWithPatchRev}`,
       canAutoFix: true,
     };
   }

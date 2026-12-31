@@ -19,7 +19,7 @@ import { loadState as loadVowifiState } from './vowifi-controller';
 import { buildSmfLateCsrPatchScript } from '../../application/use-cases/smf-late-csr-patch';
 import { buildSmfGxPeerhostPatchScript } from '../../application/use-cases/smf-gx-peerhost-patch';
 import { buildKamailioImsModulesScript, verifyKamailioImsModulesPatch } from '../../application/use-cases/kamailio-ims-modules-build';
-import { isKamailioHttp2Capable } from '../../application/use-cases/kamailio-source-build';
+import { isKamailioHttp2Capable, MODULES_DIR as KAMAILIO_MODULES_DIR } from '../../application/use-cases/kamailio-source-build';
 import { VECTORCORE_SMSC_SIP_ADDRESS } from './vectorcore-smsc-controller';
 import { getOcsPeerInfo, addOcsDiameterClient } from './ocs-controller';
 import { formatPstnDispatcherEntry } from './pstn-controller';
@@ -29,6 +29,15 @@ import { asyncRoute } from './middleware/async-route';
 import { asRecord } from '../../domain/services/json-shape';
 import { upsertNamedZone, removeNamedZone, removeNamedZonesByPrefix } from '../../domain/services/named-conf-zones';
 import { upsertZoneRecordLine } from '../../domain/services/bind-zone-records';
+import { readStack, type StackName } from '../../domain/services/easycore-stack';
+import {
+  easycorePcscfIncludeCfg, easycoreIcscfIncludeCfg, easycoreScscfIncludeCfg,
+  easycoreIcscfDiameterXml, easycoreScscfDiameterXml,
+  easycorePyhssConfigFromLegacy, easycorePyhssUnitFromLegacy, EASYCORE_PYHSS_PYTHON,
+  easycoreSchemaStatements, easycorePcscfLocationRebuildSql, EASYCORE_PCSCF_LOCATION_VERSION,
+  easycoreImsSoftwareScript, easycoreKamailioMissing,
+} from './ims-easycore';
+import { hostRepoDir } from '../../infrastructure/system/host-repo-dir';
 
 const execFileAsync = promisify(execFile);
 
@@ -112,7 +121,16 @@ const HOST_HSS_YAML            = '/proc/1/root/etc/open5gs/hss.yaml';
 // assets (same pattern as src/config/defaults) rather than being reconstructed
 // in TypeScript. The only per-host data inside them is rtpengine's own bind
 // address, marked with the __RTPENGINE_IP__ placeholder token.
-const IMS_TEMPLATES_DIR        = path.join(__dirname, '../../config/ims-templates');
+//
+// Two trees, one per host stack (domain/services/easycore-stack.ts):
+// ims-templates/legacy is the NMS's own set, unchanged; ims-templates/easycore
+// is the EasyIMS-derived set the EasyCore stack runs. Which one a host gets is
+// decided by readStack() and nothing else -- a host without stack.json is
+// legacy and is rendered byte-identically to before the split.
+const IMS_TEMPLATES_ROOT       = path.join(__dirname, '../../config/ims-templates');
+function imsTemplatesDir(stack: StackName): string {
+  return path.join(IMS_TEMPLATES_ROOT, stack === 'easycore' ? 'easycore' : 'legacy');
+}
 
 // PyHSS upstream has no release cadence this project can track, so the pin is a
 // commit — the exact tree this deployment has run since 2026-07-31, with all
@@ -121,8 +139,22 @@ const IMS_TEMPLATES_DIR        = path.join(__dirname, '../../config/ims-template
 // `git describe` calls it 1.0.2-330-gcc27997.
 const PYHSS_COMMIT = 'cc279971f1420668150551e56d6a8fb8561b324d';
 
-function deployImsTemplate(templateRelPath: string, destPath: string, substitutions: Record<string, string> = {}): void {
-  let content = fs.readFileSync(path.join(IMS_TEMPLATES_DIR, templateRelPath), 'utf-8');
+function deployImsTemplate(
+  templateRelPath: string, destPath: string, substitutions: Record<string, string> = {}, stack: StackName = 'legacy',
+): void {
+  const content = renderImsTemplate(templateRelPath, substitutions, stack);
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  fs.writeFileSync(destPath, content, 'utf-8');
+}
+
+/**
+ * Render one bundled template with its tokens substituted, refusing to return
+ * anything that still holds a __TOKEN__ (see deployImsTemplate). Split out so
+ * the scratch-directory renderer used for `kamailio -c` pre-flight produces
+ * exactly the bytes a deploy would write.
+ */
+function renderImsTemplate(templateRelPath: string, substitutions: Record<string, string>, stack: StackName): string {
+  let content = fs.readFileSync(path.join(imsTemplatesDir(stack), templateRelPath), 'utf-8');
   for (const [token, value] of Object.entries(substitutions)) {
     content = content.split(`__${token}__`).join(value);
   }
@@ -137,13 +169,12 @@ function deployImsTemplate(templateRelPath: string, destPath: string, substituti
   const leftover = content.match(/__[A-Z0-9_]+__/g);
   if (leftover) {
     throw new Error(
-      `deployImsTemplate(${templateRelPath}): refusing to write ${destPath} — ` +
+      `deployImsTemplate(${templateRelPath}): refusing to render ${stack} template — ` +
       `unsubstituted token(s) remain: ${[...new Set(leftover)].join(', ')}. ` +
       `Add them to this call's substitutions map.`,
     );
   }
-  fs.mkdirSync(path.dirname(destPath), { recursive: true });
-  fs.writeFileSync(destPath, content, 'utf-8');
+  return content;
 }
 
 // Every static template configureIms() deploys verbatim, with the per-host
@@ -169,6 +200,34 @@ const IMS_STATIC_TEMPLATES: ReadonlyArray<{
   { template: 'kamailio_scscf/kamailio_scscf.cfg',  dest: `${HOST_KAMAILIO_SCSCF_DIR}/kamailio_scscf.cfg` },
   { template: 'kamailio_scscf/CxDataType_Rel7.xsd', dest: `${HOST_KAMAILIO_SCSCF_DIR}/CxDataType_Rel7.xsd` },
 ];
+
+// The EasyCore stack's static templates (ims-templates/easycore). Differences
+// from the legacy list, all deliberate:
+//   * no RTPENGINE_IP token: the EasyIMS scripts read the rtpengine control
+//     socket from the RTPENGINE_SOCK define, which the generated pcscf.cfg
+//     carries (built from the same saved rtpEngineIp);
+//   * pstn.cfg: the S-CSCF's number handling, included at the end of
+//     kamailio_scscf.cfg (route[EMERGENCY], route[NORMALISE_RURI]).
+const EASYCORE_IMS_STATIC_TEMPLATES: ReadonlyArray<{
+  template: string;
+  dest: string;
+  tokens?: readonly string[];
+}> = [
+  { template: 'kamailio_pcscf/kamailio_pcscf.cfg',  dest: `${HOST_KAMAILIO_PCSCF_DIR}/kamailio_pcscf.cfg`, tokens: ['NATPING_INTERVAL'] },
+  { template: 'kamailio_pcscf/route/mo.cfg',        dest: `${HOST_KAMAILIO_PCSCF_DIR}/route/mo.cfg` },
+  { template: 'kamailio_pcscf/route/mt.cfg',        dest: `${HOST_KAMAILIO_PCSCF_DIR}/route/mt.cfg` },
+  { template: 'kamailio_pcscf/route/register.cfg',  dest: `${HOST_KAMAILIO_PCSCF_DIR}/route/register.cfg` },
+  { template: 'kamailio_pcscf/route/rtp.cfg',       dest: `${HOST_KAMAILIO_PCSCF_DIR}/route/rtp.cfg` },
+  { template: 'kamailio_icscf/kamailio_icscf.cfg',  dest: `${HOST_KAMAILIO_ICSCF_DIR}/kamailio_icscf.cfg` },
+  { template: 'kamailio_scscf/kamailio_scscf.cfg',  dest: `${HOST_KAMAILIO_SCSCF_DIR}/kamailio_scscf.cfg` },
+  { template: 'kamailio_scscf/pstn.cfg',            dest: `${HOST_KAMAILIO_SCSCF_DIR}/pstn.cfg` },
+  { template: 'kamailio_scscf/CxDataType_Rel7.xsd', dest: `${HOST_KAMAILIO_SCSCF_DIR}/CxDataType_Rel7.xsd` },
+];
+
+/** The static template list for a stack. */
+export function imsStaticTemplates(stack: StackName): ReadonlyArray<{ template: string; dest: string; tokens?: readonly string[] }> {
+  return stack === 'easycore' ? EASYCORE_IMS_STATIC_TEMPLATES : IMS_STATIC_TEMPLATES;
+}
 
 /**
  * Every value a token-bearing template needs, all from saved Configure state
@@ -235,6 +294,7 @@ export interface ImsTemplateStaleness {
 export function checkImsTemplateStaleness(
   rtpEngineIp?: string,
   natpingIntervalSeconds: number = DEFAULT_NATPING_INTERVAL_SECONDS,
+  stack: StackName = readStack().stack,
 ): ImsTemplateStaleness {
   const stale: string[] = [];
   const missing: string[] = [];
@@ -244,12 +304,12 @@ export function checkImsTemplateStaleness(
     NATPING_INTERVAL: String(natpingIntervalSeconds),
   };
 
-  for (const entry of IMS_STATIC_TEMPLATES) {
+  for (const entry of imsStaticTemplates(stack)) {
     const subs = imsTemplateSubstitutions(entry.tokens, values);
     if (!subs) continue;   // a token's value is unknown — cannot compare meaningfully
     let expected: string;
     try {
-      expected = fs.readFileSync(path.join(IMS_TEMPLATES_DIR, entry.template), 'utf-8');
+      expected = fs.readFileSync(path.join(imsTemplatesDir(stack), entry.template), 'utf-8');
     } catch {
       continue; // Template not bundled in this build — nothing to compare against.
     }
@@ -942,6 +1002,74 @@ export function scscfDiameterXml(p: { scscfIp: string; imsDomain: string; ocsPee
 `;
 }
 
+// ── Stack dispatch for the generated files ───────────────────────────────────
+// Every generated CSCF file is written through one of these, so the choice
+// between the legacy generators above and the EasyCore ones (ims-easycore.ts)
+// is made in exactly one place per file. On a legacy host each is a straight
+// call of the legacy generator with the same arguments, which is what keeps a
+// legacy host byte-identical (golden/ims-legacy pins it).
+
+/** Superset of both stacks' P-CSCF include inputs. */
+interface PcscfIncludeStackParams {
+  pcscfIp: string; pcscfPort: number; imsDomain: string; epcDomain: string;
+  additionalDomains?: string[]; http2N5Available: boolean; sipTracing?: boolean;
+  // EasyCore only: the EasyIMS script takes these as defines.
+  icscfIp: string; icscfPort: number; rtpEngineIp: string;
+}
+
+function pcscfIncludeForStack(stack: StackName, p: PcscfIncludeStackParams): string {
+  if (stack === 'easycore') return easycorePcscfIncludeCfg(p);
+  return pcscfIncludeCfg({
+    pcscfIp: p.pcscfIp, pcscfPort: p.pcscfPort, imsDomain: p.imsDomain, epcDomain: p.epcDomain,
+    additionalDomains: p.additionalDomains, http2N5Available: p.http2N5Available,
+    sipTracing: p.sipTracing,
+  });
+}
+
+function icscfIncludeForStack(
+  stack: StackName,
+  p: { icscfIp: string; icscfPort: number; imsDomain: string; additionalDomains?: string[]; sipTracing?: boolean },
+): string {
+  if (stack === 'easycore') return easycoreIcscfIncludeCfg(p);
+  return icscfIncludeCfg({
+    icscfIp: p.icscfIp, icscfPort: p.icscfPort, imsDomain: p.imsDomain,
+    additionalDomains: p.additionalDomains, sipTracing: p.sipTracing,
+  });
+}
+
+/** `p` comes from scscfParamsFromState() (or, in configureIms, the same
+ *  fields spelled out), so both stacks see the same feature flags. */
+function scscfIncludeForStack(
+  stack: StackName, p: ScscfIncludeParams, icscf: { icscfIp: string; icscfPort: number },
+): string {
+  if (stack === 'easycore') return easycoreScscfIncludeCfg(p, icscf);
+  return scscfIncludeCfg(p);
+}
+
+function icscfDiameterXmlForStack(stack: StackName, p: { icscfIp: string; imsDomain: string }): string {
+  return stack === 'easycore' ? easycoreIcscfDiameterXml(p) : icscfDiameterXml(p);
+}
+
+function scscfDiameterXmlForStack(
+  stack: StackName, p: { scscfIp: string; imsDomain: string; ocsPeer?: { fqdn: string; port: number } },
+): string {
+  return stack === 'easycore' ? easycoreScscfDiameterXml(p) : scscfDiameterXml(p);
+}
+
+/**
+ * Whether the P-CSCF may define WITH_N5. Legacy: Kamailio 6.0+ (unchanged).
+ * EasyCore: additionally the nghttp2 module, which the EasyIMS P-CSCF loads
+ * under WITH_N5 for the PCF's notifications -- loadmodule of a missing .so is
+ * a fatal parse error, so without it N5 stays off rather than taking the
+ * P-CSCF down. The EasyCore Kamailio build ships nghttp2.so.
+ */
+
+async function http2N5AvailableForStack(stack: StackName): Promise<boolean> {
+  const capable = await isKamailioHttp2Capable();
+  if (stack !== 'easycore' || !capable) return capable;
+  return fs.existsSync(`/proc/1/root${KAMAILIO_MODULES_DIR}/nghttp2.so`);
+}
+
 // ── Systemd unit templates ────────────────────────────────────────────────────
 // Dependency ordering (After=/Wants=/Requires=) confirmed against a real,
 // previously-working deployment (2026-07-17) — same provenance note as the
@@ -1324,6 +1452,27 @@ StandardError=journal
 [Install]
 WantedBy=multi-user.target
 `;
+}
+
+/** The pyHSS files for a stack: legacy verbatim, or the EasyCore pyHSS's
+ *  variants (ims-easycore.ts), derived from the legacy output. */
+function pyhssConfigYamlForStack(stack: StackName, p: Parameters<typeof pyhssConfigYaml>[0]): string {
+  const y = pyhssConfigYaml(p);
+  return stack === 'easycore' ? easycorePyhssConfigFromLegacy(y) : y;
+}
+
+const PYHSS_UNITS: ReadonlyArray<readonly [string, () => string]> = [
+  ['pyhss-hss.service', pyhssHssUnit],
+  ['pyhss-diameter.service', pyhssDiameterUnit],
+  ['pyhss-api.service', pyhssApiUnit],
+  ['pyhss-metrics.service', pyhssMetricsUnit],
+];
+
+function pyhssUnitsForStack(stack: StackName): Array<[string, string]> {
+  return PYHSS_UNITS.map(([name, gen]) => {
+    const u = gen();
+    return [name, stack === 'easycore' ? easycorePyhssUnitFromLegacy(u) : u];
+  });
 }
 
 // ── SMSC templates ────────────────────────────────────────────────────────────
@@ -2349,10 +2498,14 @@ function getImsConfigManifest(): ConfigFileEntry[] {
     { group: 'P-CSCF', label: 'route/mo.cfg',              path: '/etc/kamailio_pcscf/route/mo.cfg',       language: 'ini', restartServices: ['kamailio-pcscf'] },
     { group: 'P-CSCF', label: 'route/mt.cfg',              path: '/etc/kamailio_pcscf/route/mt.cfg',       language: 'ini', restartServices: ['kamailio-pcscf'] },
     { group: 'P-CSCF', label: 'route/rtp.cfg',             path: '/etc/kamailio_pcscf/route/rtp.cfg',      language: 'ini', restartServices: ['kamailio-pcscf'] },
+    { group: 'P-CSCF', label: 'route/register.cfg',        path: '/etc/kamailio_pcscf/route/register.cfg', language: 'ini', restartServices: ['kamailio-pcscf'] },
     { group: 'I-CSCF', label: 'icscf.cfg (include)',   path: '/etc/kamailio_icscf/icscf.cfg',   language: 'ini', restartServices: ['kamailio-icscf'] },
     { group: 'I-CSCF', label: 'icscf.xml (Diameter)',  path: '/etc/kamailio_icscf/icscf.xml',   language: 'xml', restartServices: ['kamailio-icscf'] },
     { group: 'S-CSCF', label: 'scscf.cfg (include)',   path: '/etc/kamailio_scscf/scscf.cfg',   language: 'ini', restartServices: ['kamailio-scscf'] },
     { group: 'S-CSCF', label: 'scscf.xml (Diameter)',  path: '/etc/kamailio_scscf/scscf.xml',   language: 'xml', restartServices: ['kamailio-scscf'] },
+    // Telephone-number routing to the PSTN Gateway; on the EasyCore stack it is
+    // its own file included by kamailio_scscf.cfg.
+    { group: 'S-CSCF', label: 'pstn.cfg (PSTN routing)', path: '/etc/kamailio_scscf/pstn.cfg', language: 'ini', restartServices: ['kamailio-scscf'] },
     { group: 'PyHSS', label: 'config.yaml',              path: '/opt/pyhss/config.yaml',              language: 'yaml', restartServices: ['pyhss-api', 'pyhss-diameter', 'pyhss-hss', 'pyhss-metrics'] },
     { group: 'PyHSS', label: 'default_ifc.xml',          path: '/opt/pyhss/default_ifc.xml',          language: 'xml',  restartServices: [] },
     { group: 'PyHSS', label: 'default_sh_user_data.xml', path: '/opt/pyhss/default_sh_user_data.xml', language: 'xml',  restartServices: [] },
@@ -2499,6 +2652,31 @@ export async function pyhssApiCall<T = unknown>(method: 'GET' | 'PUT' | 'PATCH' 
   if (body) args.push('-d', JSON.stringify(body));
   const { stdout } = await nsenter('curl', args, 15000);
   return JSON.parse(stdout) as T;
+}
+
+/**
+ * The schema the EasyCore IMS scripts need on top of initializeImsDatabase()'s
+ * (which runs first, unchanged, on both stacks). Idempotent: run on every
+ * Configure. See ims-easycore.ts for each statement's reason.
+ *
+ * pcscf_location is the one non-idempotent part: the EasyCore build's
+ * ims_usrloc_pcscf (Kamailio master) refuses to start unless the table is at
+ * version 10, and the legacy table is version 7. It is recreated only when the
+ * recorded version differs, which drops the P-CSCF's registrations -- every UE
+ * registers again. Configure restarts the P-CSCF anyway (which already costs
+ * every UE its IPsec SA), so this adds no outage of its own.
+ */
+async function applyEasycoreImsSchema(): Promise<void> {
+  await sourceKamSql('pcscf', ['htable-create.sql']);
+  for (const [db, sql] of easycoreSchemaStatements()) {
+    await mysqlExec(`USE ${db}; ${sql}`);
+  }
+  const out = await mysqlExec(
+    "SELECT table_version FROM pcscf.version WHERE table_name='pcscf_location';");
+  const version = Number((out.trim().split('\n').pop() ?? '').trim());
+  if (version !== EASYCORE_PCSCF_LOCATION_VERSION) {
+    await mysqlExec(`USE pcscf; ${easycorePcscfLocationRebuildSql()}`);
+  }
 }
 
 async function sourceKamSql(db: string, files: string[]): Promise<void> {
@@ -3059,7 +3237,7 @@ export async function syncImsSubscribers(
   const scscfPort = savedConfig.scscfPort ?? 6060;
   const scscfIp   = savedConfig.scscfIp   ?? '127.0.1.2';
   try {
-    const updatedYaml = pyhssConfigYaml({
+    const updatedYaml = pyhssConfigYamlForStack(readStack().stack, {
       imsDomain,
       mcc: primaryMcc, mnc: primaryMnc,
       scscfIp, scscfPort,
@@ -3360,21 +3538,38 @@ export async function configureIms(
   // match it, then replaced that template — leaving the two disagreeing until
   // the NEXT Configure. deployImsTemplate() creates its own destination
   // directories, so nothing below is depended on here.
-  for (const entry of IMS_STATIC_TEMPLATES) {
+  //
+  // The stack (legacy / easycore) picks the template tree and the generators
+  // for everything below; see imsTemplatesDir().
+  const stack = readStack().stack;
+  if (stack === 'easycore') {
+    // Refuse BEFORE writing anything: the EasyCore scripts load nghttp2 and
+    // set ims_charging parameters (ccfh_midcall, ...) that only the EasyCore
+    // Kamailio build has, and either is a fatal parse error -- deploying them
+    // onto the legacy build would leave every CSCF down.
+    const missing = easycoreKamailioMissing();
+    if (missing.length) {
+      throw new Error(
+        `EasyCore stack, but the installed Kamailio is not the EasyCore build (${missing.join('; ')}). ` +
+        'Install the EasyCore Kamailio build first; nothing was changed.');
+    }
+  }
+  for (const entry of imsStaticTemplates(stack)) {
     deployImsTemplate(entry.template, entry.dest,
       imsTemplateSubstitutions(entry.tokens, {
         RTPENGINE_IP: rtpEngineIp,
         NATPING_INTERVAL: String(getNatpingIntervalSeconds()),
-      }) ?? {});
+      }) ?? {}, stack);
   }
 
   // 1. P-CSCF include config + Diameter XML
   const epcDomain = deriveEpcDomain(mcc, mnc);
   const { fqdn: pcrfFqdn, port: pcrfPort } = readPcrfFreeDiameterInfo();
-  const http2N5Available = await isKamailioHttp2Capable();
+  const http2N5Available = await http2N5AvailableForStack(stack);
   fs.mkdirSync(HOST_KAMAILIO_PCSCF_DIR, { recursive: true });
   fs.writeFileSync(`${HOST_KAMAILIO_PCSCF_DIR}/pcscf.cfg`,
-    pcscfIncludeCfg({ pcscfIp, pcscfPort, imsDomain, epcDomain, additionalDomains, http2N5Available,
+    pcscfIncludeForStack(stack, { pcscfIp, pcscfPort, imsDomain, epcDomain, additionalDomains, http2N5Available,
+      icscfIp, icscfPort, rtpEngineIp,
       sipTracing: sipTracingEnabled }), 'utf-8');
   fs.writeFileSync(`${HOST_KAMAILIO_PCSCF_DIR}/pcscf.xml`,
     pcscfDiameterXml({ pcscfIp, imsDomain, pcrfFqdn, pcrfPort }), 'utf-8');
@@ -3382,24 +3577,24 @@ export async function configureIms(
   // 2. I-CSCF include config + Diameter XML
   fs.mkdirSync(HOST_KAMAILIO_ICSCF_DIR, { recursive: true });
   fs.writeFileSync(`${HOST_KAMAILIO_ICSCF_DIR}/icscf.cfg`,
-    icscfIncludeCfg({ icscfIp, icscfPort, imsDomain, additionalDomains,
+    icscfIncludeForStack(stack, { icscfIp, icscfPort, imsDomain, additionalDomains,
       sipTracing: sipTracingEnabled }), 'utf-8');
   fs.writeFileSync(`${HOST_KAMAILIO_ICSCF_DIR}/icscf.xml`,
-    icscfDiameterXml({ icscfIp, imsDomain }), 'utf-8');
+    icscfDiameterXmlForStack(stack, { icscfIp, imsDomain }), 'utf-8');
 
   // 3. S-CSCF include config + Diameter XML
   fs.mkdirSync(HOST_KAMAILIO_SCSCF_DIR, { recursive: true });
   fs.writeFileSync(`${HOST_KAMAILIO_SCSCF_DIR}/scscf.cfg`,
-    scscfIncludeCfg({
+    scscfIncludeForStack(stack, {
       scscfIp, scscfPort, imsDomain, additionalDomains, mcc, mnc,
       blockImsSms: smsDeliveryMode === 'sgs',
       routeSmsToVectorcore: smsDeliveryMode === 'vectorcore' ? VECTORCORE_SMSC_SIP_ADDRESS : undefined,
       voiceCharging: ocsPeerInfo ? { ocsOriginHost: ocsPeerInfo.originHost } : undefined,
       cdrAccounting: cdrAccountingEnabled,
       sipTracing: sipTracingEnabled,
-    }), 'utf-8');
+    }, { icscfIp, icscfPort }), 'utf-8');
   fs.writeFileSync(`${HOST_KAMAILIO_SCSCF_DIR}/scscf.xml`,
-    scscfDiameterXml({
+    scscfDiameterXmlForStack(stack, {
       scscfIp, imsDomain,
       ocsPeer: ocsPeerInfo ? { fqdn: ocsPeerInfo.originHost, port: ocsPeerInfo.port } : undefined,
     }), 'utf-8');
@@ -3437,7 +3632,7 @@ export async function configureIms(
   if (pstnDispatcherEntry) {
     fs.writeFileSync(`${HOST_KAMAILIO_SCSCF_DIR}/dispatcher.list`, pstnDispatcherEntry, 'utf-8');
   } else {
-    deployImsTemplate('kamailio_scscf/dispatcher.list', `${HOST_KAMAILIO_SCSCF_DIR}/dispatcher.list`);
+    deployImsTemplate('kamailio_scscf/dispatcher.list', `${HOST_KAMAILIO_SCSCF_DIR}/dispatcher.list`, {}, stack);
   }
   // Required by modparam("ims_registrar_scscf", "user_data_xsd", ...) — without
   // it, every SAA's iFC XML fails schema validation and the whole SIP REGISTER
@@ -3452,10 +3647,9 @@ export async function configureIms(
   fs.writeFileSync(`${HOST_SYSTEMD_DIR}/kamailio-pcscf.service`, pcscfSystemdUnit(), 'utf-8');
   fs.writeFileSync(`${HOST_SYSTEMD_DIR}/kamailio-icscf.service`, icscfSystemdUnit(), 'utf-8');
   fs.writeFileSync(`${HOST_SYSTEMD_DIR}/kamailio-scscf.service`, scscfSystemdUnit(), 'utf-8');
-  fs.writeFileSync(`${HOST_SYSTEMD_DIR}/pyhss-hss.service`, pyhssHssUnit(), 'utf-8');
-  fs.writeFileSync(`${HOST_SYSTEMD_DIR}/pyhss-diameter.service`, pyhssDiameterUnit(), 'utf-8');
-  fs.writeFileSync(`${HOST_SYSTEMD_DIR}/pyhss-api.service`, pyhssApiUnit(), 'utf-8');
-  fs.writeFileSync(`${HOST_SYSTEMD_DIR}/pyhss-metrics.service`, pyhssMetricsUnit(), 'utf-8');
+  for (const [name, unit] of pyhssUnitsForStack(stack)) {
+    fs.writeFileSync(`${HOST_SYSTEMD_DIR}/${name}`, unit, 'utf-8');
+  }
 
   // 5. daemon-reload — picks up every unit file written in 3b/4c above.
   await nsenter('systemctl', ['daemon-reload']);
@@ -3465,13 +3659,20 @@ export async function configureIms(
   // has actually created the databases they need — restarting them here would
   // just fail against a nonexistent ims_hss_db on a fresh install.
   fs.writeFileSync('/proc/1/root/opt/pyhss/config.yaml',
-    pyhssConfigYaml({ imsDomain, mcc, mnc, scscfIp, scscfPort, hssIp: '127.0.1.3', additionalPlmns }), 'utf-8');
+    pyhssConfigYamlForStack(stack, { imsDomain, mcc, mnc, scscfIp, scscfPort, hssIp: '127.0.1.3', additionalPlmns }), 'utf-8');
   fs.writeFileSync('/proc/1/root/opt/pyhss/default_ifc.xml',
     defaultIfcXml(imsDomain, smsDeliveryMode === 'vectorcore' ? VECTORCORE_SMSC_SIP_ADDRESS : undefined), 'utf-8');
   fs.writeFileSync('/proc/1/root/opt/pyhss/default_sh_user_data.xml', defaultShUserDataXml(imsDomain), 'utf-8');
 
   // 8. Initialize MariaDB (all databases)
   await initializeImsDatabase({ imsDomain, scscfIp, scscfPort });
+  if (stack === 'easycore') {
+    await applyEasycoreImsSchema();
+    // EasyIMS's ims_charging writes a per-call charging record to
+    // RO_RECORD_FILE under this directory; nothing else creates it, and a
+    // missing directory logs an error on every charged call.
+    await nsenter('install', ['-d', '-o', 'kamailio', '-g', 'kamailio', '-m', '0750', '/var/lib/kamailio_scscf']);
+  }
 
   // 9. /etc/hosts — FQDN entry for HSS peer (cdp uses getaddrinfo)
   const hostsPath = '/proc/1/root/etc/hosts';
@@ -3709,10 +3910,10 @@ export async function setSmsDeliveryMode(mode: 'sgs' | 'ims' | 'vectorcore'): Pr
   const imsDomain: string = state.imsDomain;
 
   fs.writeFileSync(`${HOST_KAMAILIO_SCSCF_DIR}/scscf.cfg`,
-    scscfIncludeCfg(scscfParamsFromState(state, {
+    scscfIncludeForStack(readStack().stack, scscfParamsFromState(state, {
       blockImsSms: mode === 'sgs',
       routeSmsToVectorcore: mode === 'vectorcore' ? VECTORCORE_SMSC_SIP_ADDRESS : undefined,
-    })), 'utf-8');
+    }), icscfOf(state)), 'utf-8');
   await nsenter('systemctl', ['restart', 'kamailio-scscf']);
 
   // Also regenerate default_ifc.xml — this is what actually makes VectorCore
@@ -3763,11 +3964,11 @@ export async function setVoiceChargingEnabled(enabled: boolean): Promise<void> {
 
 
   fs.writeFileSync(`${HOST_KAMAILIO_SCSCF_DIR}/scscf.cfg`,
-    scscfIncludeCfg(scscfParamsFromState(state, {
+    scscfIncludeForStack(readStack().stack, scscfParamsFromState(state, {
       voiceCharging: ocsPeerInfo ? { ocsOriginHost: ocsPeerInfo.originHost } : undefined,
-    })), 'utf-8');
+    }), icscfOf(state)), 'utf-8');
   fs.writeFileSync(`${HOST_KAMAILIO_SCSCF_DIR}/scscf.xml`,
-    scscfDiameterXml({
+    scscfDiameterXmlForStack(readStack().stack, {
       scscfIp, imsDomain,
       ocsPeer: ocsPeerInfo ? { fqdn: ocsPeerInfo.originHost, port: ocsPeerInfo.port } : undefined,
     }), 'utf-8');
@@ -3800,7 +4001,7 @@ export async function setCdrAccountingEnabled(enabled: boolean): Promise<void> {
   // preserved here, same reason setSmsDeliveryMode() preserves it.
 
   fs.writeFileSync(`${HOST_KAMAILIO_SCSCF_DIR}/scscf.cfg`,
-    scscfIncludeCfg(scscfParamsFromState(state, { cdrAccounting: enabled })), 'utf-8');
+    scscfIncludeForStack(readStack().stack, scscfParamsFromState(state, { cdrAccounting: enabled }), icscfOf(state)), 'utf-8');
   await nsenter('systemctl', ['restart', 'kamailio-scscf']);
 
   state.cdrAccountingEnabled = enabled;
@@ -3877,6 +4078,14 @@ async function siptraceRpc(ctl: string, arg: 'on' | 'off' | 'check'): Promise<{ 
     if (/^error:/i.test(raw) || /not found/i.test(raw)) {
       return { ok: false, out: raw || 'siptrace RPC not available' };
     }
+    // EasyCore templates mirror the trace state in $shv(trace_on) for the
+    // script's own trace logging (hlog of N5 requests); keep it in step. A
+    // failure here is not a tracing failure -- siptrace itself switched.
+    // Only the P-CSCF template declares that variable.
+    if (arg !== 'check' && ctl.includes('kamailio_pcscf') && readStack().stack === 'easycore') {
+      await safeNsenter('kamcmd', ['-s', ctl, 'pv.shvSet', 'trace_on', 'int', arg === 'on' ? '1' : '0'], 20000)
+        .catch(() => undefined);
+    }
     return { ok: true, out: raw };
   } catch (err) {
     // A genuine failure (no control socket, instance down) still lands here.
@@ -3902,6 +4111,11 @@ async function siptraceRpc(ctl: string, arg: 'on' | 'off' | 'check'): Promise<{ 
  * setters deliberately persist state AFTER the service restart succeeds, so
  * reading it here would regenerate the file with the OLD value.
  */
+/** The I-CSCF address the EasyCore S-CSCF include names (ICSCF_URI). */
+function icscfOf(state: ConfiguredImsState): { icscfIp: string; icscfPort: number } {
+  return { icscfIp: state.config.icscfIp, icscfPort: state.config.icscfPort };
+}
+
 function scscfParamsFromState(
   state: ConfiguredImsState,
   override: Partial<ScscfIncludeParams> = {},
@@ -3928,6 +4142,7 @@ function scscfParamsFromState(
 }
 
 function writeCscfIncludes(state: ConfiguredImsState, enabled: boolean, http2N5Available: boolean): void {
+  const stack = readStack().stack;
   const c = state.config;
   const imsDomain: string = state.imsDomain;
   const additionalDomains = (c.additionalPlmns ?? []).map((p: { mcc: string; mnc: string }) => deriveImsDomain(p.mcc, p.mnc));
@@ -3937,20 +4152,21 @@ function writeCscfIncludes(state: ConfiguredImsState, enabled: boolean, http2N5A
   // other -- otherwise flipping tracing would silently drop WITH_RO/WITH_CDR.
 
   fs.writeFileSync(`${HOST_KAMAILIO_PCSCF_DIR}/pcscf.cfg`,
-    pcscfIncludeCfg({
+    pcscfIncludeForStack(stack, {
       pcscfIp: c.pcscfIp, pcscfPort: c.pcscfPort, imsDomain, epcDomain, additionalDomains,
       http2N5Available,
+      icscfIp: c.icscfIp, icscfPort: c.icscfPort, rtpEngineIp: c.rtpEngineIp,
       sipTracing: enabled,
     }), 'utf-8');
 
   fs.writeFileSync(`${HOST_KAMAILIO_ICSCF_DIR}/icscf.cfg`,
-    icscfIncludeCfg({
+    icscfIncludeForStack(stack, {
       icscfIp: c.icscfIp, icscfPort: c.icscfPort, imsDomain, additionalDomains,
       sipTracing: enabled,
     }), 'utf-8');
 
   fs.writeFileSync(`${HOST_KAMAILIO_SCSCF_DIR}/scscf.cfg`,
-    scscfIncludeCfg(scscfParamsFromState(state, { sipTracing: enabled })), 'utf-8');
+    scscfIncludeForStack(stack, scscfParamsFromState(state, { sipTracing: enabled }), icscfOf(state)), 'utf-8');
 }
 
 export async function setSipTracingEnabled(enabled: boolean): Promise<SipTracingApplyReport> {
@@ -3958,7 +4174,7 @@ export async function setSipTracingEnabled(enabled: boolean): Promise<SipTracing
     throw new Error('IMS is not configured yet — configure IMS first');
   }
   const state = requireConfiguredState(JSON.parse(fs.readFileSync(HOST_IMS_STATE, 'utf-8')) as ImsState);
-  const http2N5Available = await isKamailioHttp2Capable();
+  const http2N5Available = await http2N5AvailableForStack(readStack().stack);
 
   const report: SipTracingApplyReport = { enabled, instances: [], needsConfigure: false };
 
@@ -4096,18 +4312,169 @@ export async function setNatpingIntervalSeconds(seconds: number): Promise<void> 
     throw new Error('Saved IMS state has no rtpEngineIp — run Configure on the IMS page first');
   }
 
-  const entry = IMS_STATIC_TEMPLATES.find(e => e.template === 'kamailio_pcscf/kamailio_pcscf.cfg');
+  const stack = readStack().stack;
+  const entry = imsStaticTemplates(stack).find(e => e.template === 'kamailio_pcscf/kamailio_pcscf.cfg');
   if (!entry) throw new Error('P-CSCF template missing from IMS_STATIC_TEMPLATES');
   deployImsTemplate(entry.template, entry.dest,
     imsTemplateSubstitutions(entry.tokens, {
       RTPENGINE_IP: rtpEngineIp,
       NATPING_INTERVAL: String(seconds),
-    }) ?? {});
+    }) ?? {}, stack);
 
   await nsenter('systemctl', ['restart', 'kamailio-pcscf']);
 
   state.natpingIntervalSeconds = seconds;
   fs.writeFileSync(HOST_IMS_STATE, JSON.stringify(state, null, 2), 'utf-8');
+}
+
+// ── EasyCore migration entry points ──────────────────────────────────────────
+// For the migration orchestrator. Neither touches a live config directory
+// except deployEasycoreIms(), and that only after stack.json says easycore.
+
+/** Inputs for one render of the CSCF files, independent of any host read. */
+export interface ImsCscfRenderInput {
+  config: ImsConfigureFullInput;
+  natpingIntervalSeconds: number;
+  sipTracing: boolean;
+  smsDeliveryMode: 'sgs' | 'ims' | 'vectorcore';
+  cdrAccounting: boolean;
+  /** Set when Ro voice charging is on. */
+  ocsPeer?: { originHost: string; port: number };
+  http2N5Available: boolean;
+  pcrf: { fqdn: string; port: number };
+  /** S-CSCF dispatcher.list content; default: the bundled placeholder. */
+  scscfDispatcherList?: string;
+}
+
+/**
+ * Every CSCF file Configure writes from a template or a generator, as host
+ * paths (e.g. /etc/kamailio_pcscf/pcscf.cfg) and their exact content, for the
+ * given stack. Pure apart from reading the bundled templates.
+ */
+export function renderImsCscfFiles(stack: StackName, i: ImsCscfRenderInput): Array<{ path: string; content: string }> {
+  const c = i.config;
+  const strip = (p: string): string => p.replace(/^\/proc\/1\/root/, '');
+  const imsDomain = deriveImsDomain(c.mcc, c.mnc);
+  const epcDomain = deriveEpcDomain(c.mcc, c.mnc);
+  const additionalDomains = (c.additionalPlmns ?? []).map(p => deriveImsDomain(p.mcc, p.mnc));
+  const out: Array<{ path: string; content: string }> = [];
+  for (const entry of imsStaticTemplates(stack)) {
+    out.push({
+      path: strip(entry.dest),
+      content: renderImsTemplate(entry.template, imsTemplateSubstitutions(entry.tokens, {
+        RTPENGINE_IP: c.rtpEngineIp,
+        NATPING_INTERVAL: String(i.natpingIntervalSeconds),
+      }) ?? {}, stack),
+    });
+  }
+  const pc = strip(HOST_KAMAILIO_PCSCF_DIR), ic = strip(HOST_KAMAILIO_ICSCF_DIR), sc = strip(HOST_KAMAILIO_SCSCF_DIR);
+  out.push({ path: `${pc}/pcscf.cfg`, content: pcscfIncludeForStack(stack, {
+    pcscfIp: c.pcscfIp, pcscfPort: c.pcscfPort, imsDomain, epcDomain, additionalDomains,
+    http2N5Available: i.http2N5Available, icscfIp: c.icscfIp, icscfPort: c.icscfPort, rtpEngineIp: c.rtpEngineIp,
+    sipTracing: i.sipTracing,
+  }) });
+  out.push({ path: `${pc}/pcscf.xml`, content: pcscfDiameterXml({ pcscfIp: c.pcscfIp, imsDomain, pcrfFqdn: i.pcrf.fqdn, pcrfPort: i.pcrf.port }) });
+  out.push({ path: `${pc}/dispatcher.list`, content: pcscfDispatcherList(c.icscfIp, c.icscfPort) });
+  out.push({ path: `${ic}/icscf.cfg`, content: icscfIncludeForStack(stack, {
+    icscfIp: c.icscfIp, icscfPort: c.icscfPort, imsDomain, additionalDomains, sipTracing: i.sipTracing,
+  }) });
+  out.push({ path: `${ic}/icscf.xml`, content: icscfDiameterXmlForStack(stack, { icscfIp: c.icscfIp, imsDomain }) });
+  out.push({ path: `${sc}/scscf.cfg`, content: scscfIncludeForStack(stack, {
+    scscfIp: c.scscfIp, scscfPort: c.scscfPort, imsDomain, additionalDomains, mcc: c.mcc, mnc: c.mnc,
+    blockImsSms: i.smsDeliveryMode === 'sgs',
+    routeSmsToVectorcore: i.smsDeliveryMode === 'vectorcore' ? VECTORCORE_SMSC_SIP_ADDRESS : undefined,
+    voiceCharging: i.ocsPeer ? { ocsOriginHost: i.ocsPeer.originHost } : undefined,
+    cdrAccounting: i.cdrAccounting,
+    sipTracing: i.sipTracing,
+  }, { icscfIp: c.icscfIp, icscfPort: c.icscfPort }) });
+  out.push({ path: `${sc}/scscf.xml`, content: scscfDiameterXmlForStack(stack, {
+    scscfIp: c.scscfIp, imsDomain,
+    ocsPeer: i.ocsPeer ? { fqdn: i.ocsPeer.originHost, port: i.ocsPeer.port } : undefined,
+  }) });
+  out.push({ path: `${sc}/dispatcher.list`,
+    content: i.scscfDispatcherList ?? renderImsTemplate('kamailio_scscf/dispatcher.list', {}, stack) });
+  return out;
+}
+
+/** The render input for this host's saved IMS configuration. */
+async function imsRenderInputFromSavedState(
+  stack: StackName, opts: { http2N5Available?: boolean } = {},
+): Promise<ImsCscfRenderInput> {
+  if (!fs.existsSync(HOST_IMS_STATE)) throw new Error('IMS is not configured yet — configure IMS first');
+  const state = requireConfiguredState(JSON.parse(fs.readFileSync(HOST_IMS_STATE, 'utf-8')) as ImsState);
+  const cfg = readCurrentImsConfig();
+  if (!cfg) throw new Error('Saved IMS state has no complete configuration');
+  const ocs = state.voiceChargingEnabled === true ? getOcsPeerInfo() : null;
+  const mode = state.smsDeliveryMode === 'sgs' || state.smsDeliveryMode === 'vectorcore' ? state.smsDeliveryMode : 'ims';
+  return {
+    config: cfg,
+    natpingIntervalSeconds: getNatpingIntervalSeconds(),
+    sipTracing: state.sipTracingEnabled === true,
+    smsDeliveryMode: mode,
+    cdrAccounting: state.cdrAccountingEnabled === true,
+    ocsPeer: ocs ? { originHost: ocs.originHost, port: ocs.port } : undefined,
+    http2N5Available: opts.http2N5Available ?? await http2N5AvailableForStack(stack),
+    pcrf: readPcrfFreeDiameterInfo(),
+    scscfDispatcherList: formatPstnDispatcherEntry() ?? undefined,
+  };
+}
+
+/**
+ * Render the EasyCore CSCF configuration for this host's saved IMS settings
+ * into `dir` (dir + host path, e.g. <dir>/etc/kamailio_pcscf/...), for a
+ * `kamailio -c` pre-flight before anything live changes. Works on a host that
+ * is still legacy. Absolute host paths inside the files (dispatcher lists, the
+ * Cx XSD, the Diameter XMLs) are rewritten to point into `dir`, so the check
+ * reads the rendered copies rather than the live ones.
+ *
+ * `http2N5Available` defaults to what this host has now; pass true to check
+ * the configuration the EasyCore build (which ships nghttp2) will run.
+ * Returns the three main config files to check.
+ */
+export async function renderEasycoreImsToDir(
+  dir: string, opts: { http2N5Available?: boolean } = {},
+): Promise<{ files: string[]; mainCfgs: Record<'pcscf' | 'icscf' | 'scscf', string> }> {
+  const input = await imsRenderInputFromSavedState('easycore', opts);
+  const files = renderImsCscfFiles('easycore', input);
+  const root = dir.replace(/\/+$/, '');
+  const written: string[] = [];
+  for (const f of files) {
+    const content = f.content.replace(/(["= ])\/etc\/kamailio_(pcscf|icscf|scscf)\//g, `$1${root}/etc/kamailio_$2/`);
+    const dest = `${root}${f.path}`;
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, content, 'utf-8');
+    written.push(dest);
+  }
+  return {
+    files: written,
+    mainCfgs: {
+      pcscf: `${root}/etc/kamailio_pcscf/kamailio_pcscf.cfg`,
+      icscf: `${root}/etc/kamailio_icscf/kamailio_icscf.cfg`,
+      scscf: `${root}/etc/kamailio_scscf/kamailio_scscf.cfg`,
+    },
+  };
+}
+
+/**
+ * Deploy the EasyCore IMS configuration: a full Configure from the saved
+ * settings (templates, includes, Diameter XMLs, pyHSS config and units, the
+ * schema step, restarts), which on an easycore host selects every EasyCore
+ * file. Refuses unless stack.json already says easycore, so it cannot write
+ * EasyCore files onto a legacy host.
+ */
+export async function deployEasycoreIms(): Promise<{ imsDomain: string; warnings: string[] }> {
+  if (readStack().stack !== 'easycore') {
+    throw new Error('deployEasycoreIms: stack.json does not say easycore — write it first');
+  }
+  const cfg = readCurrentImsConfig();
+  if (!cfg) throw new Error('deployEasycoreIms: no saved IMS configuration to deploy');
+  return configureIms(cfg);
+}
+
+/** The EasyCore schema step on its own (idempotent; recreates pcscf_location
+ *  only on a version mismatch). deployEasycoreIms() already runs it. */
+export async function applyEasycoreImsSchemaStep(): Promise<void> {
+  await applyEasycoreImsSchema();
 }
 
 export async function setSmsWorkerInterval(seconds: number): Promise<void> {
@@ -4379,12 +4746,30 @@ export async function installIms(write: (s: string) => void): Promise<{ success:
     // build itself now, which would make this apt-get fail rather than
     // downgrade; skipping them outright keeps Install clean instead of noisy.
     const { isKamailioSourceBuildComplete, KAMAILIO_APT_PKGS } = await import('./kamailio-source-build-controller');
-    const srcBuilt = isKamailioSourceBuildComplete();
-    if (srcBuilt) {
+    // On an EasyCore host Kamailio is the EasyCore build (Kamailio module
+    // patches 0001-0046 + the NMS patches, kamailio-source-build.ts) and
+    // pyHSS is the EasyCore pyHSS tree (backup-restore/easycore/
+    // build-pyhss.sh, with the NMS fixes as source patches). Every step below
+    // that patches or rebuilds either of them in place is skipped there: run
+    // against those trees, each would overwrite a fork artefact with an
+    // upstream-shaped one (the same reason the legacy cdp.so step skips on a
+    // source build).
+    const easycore = readStack().stack === 'easycore';
+    const srcBuilt = isKamailioSourceBuildComplete() || easycore;
+    if (easycore) {
+      write('EasyCore stack — Kamailio is the EasyCore build; skipping the kamailio apt packages\n' +
+            'and every in-place Kamailio/pyHSS patch step below.\n');
+    } else if (srcBuilt) {
       write('A Kamailio 6.0.8 source build is active — skipping the kamailio apt packages\n' +
             `so this Install cannot downgrade over it (${KAMAILIO_APT_PKGS.length} packages skipped, and they are apt-held).\n`);
     }
-    const kamailioPkgs = srcBuilt ? '' : KAMAILIO_APT_PKGS.join(' ') + ' ';
+    // A fresh EasyCore host has no Kamailio at all yet. The distro packages go
+    // on first (the kamailio user, directories and the schema files Configure
+    // sources from /usr/share/kamailio/mysql), then the EasyCore build is
+    // installed over them below and they are apt-held, the same layering a
+    // migrated host has.
+    const easycoreFreshKamailio = easycore && !fs.existsSync('/proc/1/root/usr/sbin/kamailio');
+    const kamailioPkgs = srcBuilt && !easycoreFreshKamailio ? '' : KAMAILIO_APT_PKGS.join(' ') + ' ';
     const basePkgs = kamailioPkgs +
       'mariadb-server bind9 bind9utils mariadb-client dnsutils git dpkg-dev libxml2-dev';
     const pyhssPkgs = ' redis-server python3-pip python3-venv python3-dev';
@@ -4394,6 +4779,29 @@ export async function installIms(write: (s: string) => void): Promise<{ success:
     if (basePkgsExitCode !== 0) {
       write('\n⚠️ WARNING: one or more IMS packages failed to install (see errors above) — ' +
         'check which package apt could not locate/install and fix before re-running Install.\n');
+    }
+
+    // EasyCore: build and install whichever EasyCore IMS component is missing
+    // (a fresh host has neither; a migrated host has both and skips this).
+    if (easycore) {
+      const needKamailio = easycoreKamailioMissing().length > 0;
+      const needPyhss = !fs.existsSync(`/proc/1/root${EASYCORE_PYHSS_PYTHON}`);
+      if (needKamailio || needPyhss) {
+        write(`\n=== Building the EasyCore IMS software (${[needKamailio && 'Kamailio', needPyhss && 'pyHSS'].filter(Boolean).join(' + ')}) ===\n` +
+              'This builds from source and takes several minutes.\n');
+        const repoDir = hostRepoDir();
+        if (!repoDir) {
+          write('\n⚠️ WARNING: could not find the open5gs-nms checkout on the host (the compose working_dir label), ' +
+                'so the EasyCore IMS software cannot be built. Run backup-restore/easycore/kamailio/build-kamailio.sh ' +
+                'and build-pyhss.sh by hand, then re-run Install.\n');
+        } else {
+          const code = await spawnStream(easycoreImsSoftwareScript({ repoDir, needKamailio, needPyhss }));
+          write(code === 0
+            ? '✅ EasyCore IMS software installed.\n'
+            : '\n⚠️ WARNING: building/installing the EasyCore IMS software FAILED (see errors above). ' +
+              'IMS will not start until it succeeds; fix the cause and re-run Install.\n');
+        }
+      }
     }
 
     // Raise MariaDB's max_connections into a file apt will never own.
@@ -4589,8 +4997,14 @@ export async function installIms(write: (s: string) => void): Promise<{ success:
     // patch content. Idempotent (checks in-binary markers + .apt-original
     // presence), same build-now pattern as the cdp.so patch above.
     write('\n=== Patching ims_ipsec_pcscf.so / ims_registrar_pcscf.so (P-CSCF reg_state fixes) ===\n');
-    const kamailioImsModulesExitCode = await spawnStream(buildKamailioImsModulesScript());
-    if (kamailioImsModulesExitCode !== 0) {
+    if (easycore) {
+      write('EasyCore stack — skipping. The EasyCore Kamailio build carries the four P-CSCF\n' +
+            'modules from Kamailio master with these fixes applied.\n');
+    }
+    const kamailioImsModulesExitCode = easycore ? 0 : await spawnStream(buildKamailioImsModulesScript());
+    if (easycore) {
+      // nothing to report
+    } else if (kamailioImsModulesExitCode !== 0) {
       write('\n⚠️ WARNING: ims_ipsec_pcscf.so/ims_registrar_pcscf.so patch FAILED (see errors ' +
         'above). Real UEs may intermittently fail to originate calls or may appear to ' +
         'de-register (reg_state stuck/stomped to 0) even though their contact is otherwise ' +
@@ -4601,6 +5015,20 @@ export async function installIms(write: (s: string) => void): Promise<{ success:
     }
 
     write('\n=== Installing PyHSS ===\n');
+    if (easycore) {
+      // The EasyCore pyHSS is built and installed by the migration
+      // (build-pyhss.sh: a venv at /opt/pyhss/.venv, the EasyIMS and NMS
+      // patches applied as source patches). Install only checks it is there;
+      // the units Configure writes run its interpreter.
+      if (fs.existsSync(`/proc/1/root${EASYCORE_PYHSS_PYTHON}`)) {
+        write(`✅ EasyCore pyHSS present (${EASYCORE_PYHSS_PYTHON}).\n`);
+      } else {
+        write(`\n⚠️ WARNING: EasyCore stack but ${EASYCORE_PYHSS_PYTHON} is missing — pyHSS has not been\n` +
+              'built yet. Run the EasyCore migration (backup-restore/easycore/build-pyhss.sh) before Configure;\n' +
+              'the pyHSS units Configure writes start that interpreter.\n');
+      }
+    }
+    if (!easycore) {
     const pyhssInstalled = fs.existsSync('/proc/1/root/opt/pyhss');
     if (!pyhssInstalled) {
       write(`Cloning PyHSS at pinned commit ${PYHSS_COMMIT.slice(0, 12)}...\n`);
@@ -5138,6 +5566,7 @@ export async function installIms(write: (s: string) => void): Promise<{ success:
       write('✅ PyHSS diameterService.py/messagingAsync.py patched (pyhss-diameter hang hardening).\n');
       await nsenter('systemctl', ['restart', 'pyhss-diameter']).catch(() => {});
     }
+    } // end of the legacy-only pyHSS install and patch steps (!easycore)
 
     // Patch Open5GS SMF's "Late/overlapping Create Session Request" gap
     // (src/smf/gsm-sm.c): smf_gsm_state_operational() silently drops a
@@ -5408,7 +5837,12 @@ export function createImsRouter(
       // one in the build. Also surfaces the compiled-module patch state, which
       // had a verification function with no callers at all until now.
       const templates = checkImsTemplateStaleness(currentConfig?.rtpEngineIp, getNatpingIntervalSeconds());
-      const modulePatches = installed
+      // EasyCore's Kamailio carries the EasyIMS patches in its own build and has
+      // no .apt-original copies, so the legacy size comparison would read
+      // "unpatched"; report what the EasyCore build is checked for instead.
+      const modulePatches = installed && readStack().stack === 'easycore'
+        ? { easycoreBuild: true, missing: easycoreKamailioMissing() }
+        : installed
         ? await verifyKamailioImsModulesPatch().catch(() => undefined)
         : undefined;
 
@@ -6204,8 +6638,18 @@ export function createImsRouter(
     write('  daemon-reload complete.\n');
 
     // 8. Remove PyHSS
+    // On an EasyCore host /opt/pyhss is the stack's own pyHSS build (the
+    // venv build-pyhss.sh made, with the EasyIMS and NMS patches), and IMS
+    // Install there only checks for it -- it cannot rebuild it. Deleting it
+    // would leave a host with no way back to a working IMS from the UI. The
+    // software belongs to the stack (migrate-host.sh installs it and rolls it
+    // back); Remove keeps it and removes only what Configure recreates.
+    const removeKeepsStackSoftware = readStack().stack === 'easycore';
     write('\n=== Removing PyHSS ===\n');
-    try {
+    if (removeKeepsStackSoftware) {
+      write('  EasyCore stack: keeping /opt/pyhss (the EasyCore pyHSS build). Its config and units are removed;\n' +
+            '  Install + Configure bring IMS back up on it.\n');
+    } else try {
       fs.rmSync('/proc/1/root/opt/pyhss', { recursive: true, force: true });
       write('  Removed /opt/pyhss.\n');
     } catch (err) { write(`  Warning: ${String(err)}\n`); }
@@ -6219,8 +6663,13 @@ export function createImsRouter(
     // bind9/bind9utils/dnsutils deliberately excluded — see the removeSvcs comment above,
     // same reasoning: apt-get purge would wipe /etc/bind entirely (VoWiFi's zone, the DNS
     // migration wizard's zones, everything), not just IMS's own.
-    const basePurgePkgs = 'kamailio kamailio-ims-modules kamailio-mysql-modules kamailio-tls-modules kamailio-extra-modules kamailio-utils-modules ' +
-      'rtpengine mariadb-server mariadb-client mariadb-common';
+    // On EasyCore the kamailio* packages' files have been overwritten by the
+    // EasyCore Kamailio build (same paths), so purging them deletes the live
+    // Kamailio binary and modules, which Install there does not reinstall.
+    const kamailioPurgePkgs = removeKeepsStackSoftware ? '' :
+      'kamailio kamailio-ims-modules kamailio-mysql-modules kamailio-tls-modules kamailio-extra-modules kamailio-utils-modules ';
+    if (removeKeepsStackSoftware) write('  EasyCore stack: keeping the EasyCore Kamailio build (kamailio* packages not purged).\n');
+    const basePurgePkgs = kamailioPurgePkgs + 'rtpengine mariadb-server mariadb-client mariadb-common';
     await spawnStream(
       `DEBIAN_FRONTEND=noninteractive apt-get purge -y ${basePurgePkgs} redis-server 2>&1 || true`
     );
@@ -6253,7 +6702,9 @@ export function createImsRouter(
 
     await auditLogger.log({ action: 'ims_remove', user, details: 'Full IMS removal', success: true });
     write('\n✅ IMS removed successfully.\n');
-    write('   All services stopped, packages purged, configs deleted, subscriber IMS APNs cleared.\n');
+    write(removeKeepsStackSoftware
+      ? '   All services stopped, configs and databases deleted. The EasyCore Kamailio and pyHSS builds were kept.\n'
+      : '   All services stopped, packages purged, configs deleted, subscriber IMS APNs cleared.\n');
     write('   The L3 IP address has not been changed. You may reinstall from scratch.\n');
     res.end();
   }));
@@ -6363,3 +6814,14 @@ export function createImsRouter(
 
   return router;
 }
+
+/**
+ * Module-private generators, exposed for the stack golden tests
+ * (ims-stack-golden.test.ts) and nothing else. Exporting them individually
+ * would widen this module's real API for the sake of a test.
+ */
+export const __imsGeneratorsForTest = {
+  pcscfDispatcherList, pcscfSystemdUnit, icscfSystemdUnit, scscfSystemdUnit, smscSystemdUnit,
+  defaultShUserDataXml, pyhssConfigYamlForStack, pyhssUnitsForStack, renderImsTemplate,
+  imsTemplatesDir,
+};

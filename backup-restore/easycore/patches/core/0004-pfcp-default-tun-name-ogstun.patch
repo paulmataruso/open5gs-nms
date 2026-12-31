@@ -1,0 +1,18 @@
+diff --git a/lib/pfcp/context.c b/lib/pfcp/context.c
+index f8158f4c3..283eaf67d 100644
+--- a/lib/pfcp/context.c
++++ b/lib/pfcp/context.c
+@@ -134,7 +134,12 @@ static int ogs_pfcp_context_prepare(void)
+ {
+     self.pfcp_port = OGS_PFCP_UDP_PORT;
+ 
+-    self.tun_ifname = "glbxtun";
++    /* NMS-PATCH default-tun-ogstun: stock Open5GS's default TUN name. The
++     * NMS (NAT, accounting, FRR, DHCP refusal, tun management) and every
++     * existing deployment's upf.yaml assume ogstun when a session has no
++     * explicit dev:, so the fork's rebranded glbxtun would silently move UE
++     * traffic onto a new, unconfigured interface. */
++    self.tun_ifname = "ogstun";
+ 
+     return OGS_OK;
+ }

@@ -52,6 +52,7 @@
 // no-op.
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { EASYCORE_PATCHER_SKIP_GUARD } from '../../domain/services/easycore-stack';
 
 const execFileAsync = promisify(execFile);
 
@@ -87,7 +88,7 @@ export const MME_PATCH_MARKER_FILE = '/etc/open5gs-nms/mme-dup-release-access-be
 export function buildMmeDupReleaseAccessBearersPatchScript(): string {
   return `#!/bin/bash
 set -e
-
+${EASYCORE_PATCHER_SKIP_GUARD}
 MARKER="${MME_PATCH_MARKER_FILE}"
 PATCH_REV=${MME_DUP_RAB_PATCH_REV}
 SRC_DIR="${MME_SRC_DIR}"

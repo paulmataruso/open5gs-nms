@@ -1,0 +1,72 @@
+hss:
+  transport: "TCP"
+  bind_ip: ["127.0.1.3"]
+  bind_port: 3868
+  OriginHost: "hss.ims.mnc001.mcc001.3gppnetwork.org"
+  OriginRealm: "ims.mnc001.mcc001.3gppnetwork.org"
+  ProductName: "pyHSS"
+  MCC: "001"
+  MNC: "01"
+  scscf_pool:
+    - 'sip:scscf.ims.mnc001.mcc001.3gppnetwork.org:6060'
+    - 'sip:scscf.ims.mnc070.mcc999.3gppnetwork.org:6060'
+  client_socket_timeout: 300
+  diameter_request_timeout: 60
+  send_dwr: True
+  active_diameter_peers_timeout: 10
+  lock_provisioning: False
+  provisioning_key: "open5gs-nms"
+  SLh_enabled: False
+  CancelLocationRequest_Enabled: False
+  Default_iFC: 'pyhss/default_ifc.xml'
+  Default_Sh_UserData: 'pyhss/default_sh_user_data.xml'
+
+database:
+  db_type: mysql
+  server: 127.0.0.1
+  username: pyhss
+  password: ims_db_pass
+  database: ims_hss_db
+
+# Not actually used (single-HSS deployment, no geo-redundant peer) — but required
+# to exist regardless: database.py's Update_Serving_CSCF() (called on every
+# successful SIP REGISTER's Server-Assignment-Request) does an unguarded
+# config['geored']['sync_actions'] with no .get()/default, unlike every other
+# geored reference in the codebase — a missing section here throws KeyError:
+# 'geored' and silently fails every registration's SAR. Confirmed live,
+# 2026-07-17.
+geored:
+  enabled: False
+  sync_actions: []
+  endpoints: []
+
+redis:
+  host: localhost
+  port: 6379
+
+# metricService.py's own real Prometheus exporter (config.get('metric', {}),
+# confirmed against its live source) — without this section it silently
+# falls back to its own default 127.0.0.1:9191, which works but collides
+# with nothing declaring it explicitly. Own dedicated loopback, matching
+# this project's per-daemon-loopback convention (.1=icscf .2=scscf .3=hss
+# .4=pstn .5=vectorcore-smsc .6=gsm .7=asterisk-2g .8=hnbgw-mgw .9=osmo-
+# hnodeb .10=OCS Gy — .11 confirmed free, 2026-09-25).
+metric:
+  bind_ip: "127.0.1.11"
+  bind_port: 9191
+
+logging:
+  level: INFO
+  logfiles:
+    hss_logging_file: /var/log/pyhss_hss.log
+    diameter_logging_file: /var/log/pyhss_diameter.log
+    geored_logging_file: /var/log/pyhss_geored.log
+    metric_logging_file: /var/log/pyhss_metrics.log
+  sqlalchemy_sql_echo: False
+  sqlalchemy_pool_recycle: 300
+  sqlalchemy_pool_size: 30
+  sqlalchemy_max_overflow: 0
+
+api:
+  page_size: 200
+  enable_insecure_auc: True

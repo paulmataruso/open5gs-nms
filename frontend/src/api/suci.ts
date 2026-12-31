@@ -48,6 +48,16 @@ export const suciApi = {
     return res.json();
   },
 
+  // Convert a Profile B key the UDM cannot load (same key; restarts the UDM)
+  async repairKey(id: number): Promise<HnetKey> {
+    const res = await fetch(`${API_URL}/api/suci/keys/${id}/repair`, { method: 'POST' });
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.error || 'Failed to repair key');
+    }
+    return res.json();
+  },
+
   // Delete SUCI key
   async deleteKey(id: number, deleteFile: boolean): Promise<void> {
     const res = await fetch(`${API_URL}/api/suci/keys/${id}?deleteFile=${deleteFile}`, {

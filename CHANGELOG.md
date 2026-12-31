@@ -6,6 +6,52 @@ All notable changes to open5gs-nms are documented here.
 
 ## [Unreleased]
 
+### Added — the EasyCore core stack
+
+New installs now run [EasyCore-gOpen5GS](https://github.com/Easy5GCore/EasyCore-gOpen5GS)
+v2.8, the EasyCore ePDG, and an IMS built to match EasyIMS (Kamailio 6.0.8,
+pyHSS 2.0.2), each built from source at a pinned commit and installed where
+the stock packages install, under the same systemd units.
+`CORE_STACK=legacy` keeps the stock packages. The host's stack lives in
+`/etc/open5gs-nms/stack.json`, and the Dashboard shows it. Full guide:
+[docs/easycore.md](docs/easycore.md).
+
+- **Existing hosts are not migrated by an update.** `git pull && docker compose
+  build && up -d` leaves the core alone. Migration is a separate, scripted
+  procedure (`backup-restore/easycore/migrate-host.sh`) with one outage window
+  and a full rollback.
+- **EasyCore-only settings in the editors**, shown only on an EasyCore host:
+  UPF and SGW-U dataplane performance, SMF S2b peers, the TS 23.007 GTP-C
+  restart counter (SMF, SGW-C, MME), PCF reservation priorities, MME combined
+  attach without an SGs peer and T3396, and the AMF NAS timers.
+- **Metrics** for NRF, SCP, AUSF, UDM, UDR, NSSF, BSF, SGW-C and SGW-U on the
+  Metrics page and in Prometheus.
+- **Backups record which core made them**, and the restore dialog says when a
+  backup comes from the other one. Restoring across cores works both ways.
+
+### Fixed
+
+- **Validate checked the files on disk, not your edits, and Apply never
+  validated.** Validate now checks the pending edits, and Apply refuses an
+  edit that would introduce a validation error — writing nothing and
+  restarting nothing.
+- **Every Profile B (secp256r1) SUCI key the NMS generated was unusable by the
+  UDM**, which loads secp256r1 keys only as SEC1 `EC PRIVATE KEY`; the key
+  tool wrote PKCS#8. New keys are written correctly, and the SUCI page offers
+  **Repair** for an existing one: the same key is rewritten in the right form,
+  so provisioned SIMs keep working, and the UDM is restarted.
+- **VoWiFi Configure did not reload a running ePDG**, so changing the ePDG
+  address — from the VoWiFi page or the IP Plan tool — reported success while
+  the old address stayed in use. Configure now restarts AAA and the ePDG.
+- **Prometheus labelled NRF, SCP, AUSF, UDM, UDR, NSSF and BSF as `4g`**, so a
+  dashboard filtered to 5G hid them.
+- **Clearing an MME NAS timer left it in `mme.yaml`**; clearing an AMF/MME
+  "bound by interface" address left the interface binding in place.
+- The SEPP editor gained **Serving PLMNs**: without one, the SEPP drops every
+  request a roaming partner sends. Validate warns when a peer is configured
+  without it.
+- Major Events recognises the EasyCore MME's bearer-setup-failure log line.
+
 ### Changed — the CBRS SAS is now EasySASBench, and can be updated from the SAS page again
 
 SASBench was renamed EasySASBench upstream. The `sasbench` service now builds

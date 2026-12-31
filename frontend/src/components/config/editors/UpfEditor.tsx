@@ -1,3 +1,7 @@
+import { useCoreStack } from '../../../hooks/useCoreStack';
+import { DataplanePerformanceSection } from './DataplanePerformanceSection';
+import { performanceUpdate } from './dataplane-performance';
+import { useConfigStore } from '../../../stores';
 import { useState, useEffect } from 'react';
 import { Plus, X, Server, AlertTriangle, Info, Download, Copy, Check, Radio, ChevronDown } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -101,6 +105,8 @@ export function UpfEditor({ configs, onChange, onApply, editUpfData, onEditUpfDa
   const [applied, setApplied] = useState(false);
   const [generatorOpen, setGeneratorOpen] = useState(false);
   const [installStepsOpen, setInstallStepsOpen] = useState(false);
+  const coreStack = useCoreStack();
+  const loadedConfigs = useConfigStore((st) => st.loadedConfigs);
 
   // Pre-populate form when navigated here from SmfEditor
   useEffect(() => {
@@ -428,6 +434,10 @@ export function UpfEditor({ configs, onChange, onApply, editUpfData, onEditUpfDa
             </div>
           </div>
 
+          {coreStack?.stack === 'easycore' && (
+            <DataplanePerformanceSection nf="upf" value={upf.performance} onChange={(next) => updateUpf({ performance: performanceUpdate(next, loadedConfigs?.upf?.upf?.performance) })} />
+          )}
+
           <LoggerSection logger={upfFullYaml.logger || {}} onChange={updateUpfLogger} />
         </div>
       </div>
@@ -680,7 +690,17 @@ export function UpfEditor({ configs, onChange, onApply, editUpfData, onEditUpfDa
                 {installStepsOpen && (
                   <div className="px-3 pb-3 space-y-2">
                     <p className="font-semibold text-nms-text-dim">1. Install &amp; configure Open5GS UPF</p>
-                    <pre className="bg-nms-surface rounded p-2 text-nms-text font-mono overflow-x-auto">{`apt install open5gs-upf
+                    <pre className="bg-nms-surface rounded p-2 text-nms-text font-mono overflow-x-auto">{coreStack?.stack === 'easycore'
+                      // This host runs EasyCore; the remote one must too. The stock package
+                      // supplies the unit, user and default config, and EasyCore is installed
+                      // over it from the same pinned build this host uses.
+                      ? `apt install open5gs-upf
+git clone <this open5gs-nms checkout> && cd open5gs-nms/backup-restore/easycore
+sudo ./build-core.sh --stage /opt/easycore-stage/core
+sudo systemctl stop open5gs-upfd
+sudo ./install-stage.sh install /opt/easycore-stage/core /var/backups/easycore-upf
+cp upf.yaml /etc/open5gs/upf.yaml`
+                      : `apt install open5gs-upf
 cp upf.yaml /etc/open5gs/upf.yaml`}</pre>
 
                     <p className="font-semibold text-nms-text-dim">2. Assign gateway IP to TUN interface</p>

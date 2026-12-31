@@ -1,0 +1,196 @@
+ims_charging: upstream fixes made after 6.0.5, backported. Not EasyIMS
+code: the six commits below, applied in this order. They apply to 6.0.5
+with line offsets only (f7bd4bce8a with fuzz in one hunk), with no
+conflicts and no changes; the documentation hunk of 610e5dec4d is left
+out (the module docs are not built).
+
+  128af38513 (6.0 branch, cherry-pick of master 8d71214cdd)
+      ims_charging: Free avp after traversing
+      The redirect-server AVP list of a Final-Unit-Indication was freed
+      inside the loop that walked it.
+  b8da6efa25 (6.0 branch, cherry-pick of master 835e94e279)
+      ims_charging: check len before get_4bytes()
+      A short or empty Unsigned32 AVP in a CCA no longer reads past it.
+  632b54f3ad (master)
+      ims_charging: error if session cannot be put on wait
+  f7bd4bce8a (master)
+      ims_charging: drop Ro sessions locked on errors
+      The error paths of Ro_Send_CCR(), send_ccr_interim() and
+      send_ccr_stop_with_param() released the cdp session lock and then
+      dropped the session, which needs the lock held; a CCR that could
+      not be sent unlocked the session twice.
+  610e5dec4d (master)
+      ims_charging: count all killed calls
+      Adds ro_kill_call(): killed_calls counts every call the module ends
+      (after a failed or empty CCR-Update, or an Abort-Session-Request),
+      once, and only if the dialog was terminated.
+  d032c927bd (master)
+      ims_charging: avoid crash reading a faked reply
+      A BYE that ims_dialog sent and that timed out (tm's FAKED_REPLY)
+      crashed dlg_terminated().
+
+Re-diffed by open5gs-nms for Kamailio 6.0.8: the ccr.c hunks (128af38513,
+b8da6efa25) are already in 6.0.8 and are dropped; every other hunk is
+unchanged.
+
+--- a/src/modules/ims_charging/dialog.c
++++ b/src/modules/ims_charging/dialog.c
+@@ -179,6 +179,12 @@
+ 			LM_DBG("reason header is [%.*s]\n", h->body.len, h->body.s);
+ 			s_reason = h->body;
+ 		}
++	} else if(_params->rpl == FAKED_REPLY) {
++		/* tm's own final reply: a BYE this side sent that timed out or
++		 * could not be sent at all */
++		LM_DBG("Reply is a local one\n");
++		s_reason.s = "local BYE failure";
++		s_reason.len = sizeof("local BYE failure") - 1;
+ 	} else if(_params->rpl) {
+ 		LM_DBG("Reply is [%d - %.*s]\n",
+ 				_params->rpl->first_line.u.reply.statuscode,
+--- a/src/modules/ims_charging/ims_ro.c
++++ b/src/modules/ims_charging/ims_ro.c
+@@ -849,6 +849,7 @@
+ 
+ 	if(ret != 1) {
+ 		ccr = 0; // If an error is returned from cdp AAASendMessage, the message has been freed there
++		auth = 0; // and the session was unlocked before sending
+ 		goto error;
+ 	}
+ 	//    cdpb.AAASessionsUnlock(auth->hash);
+@@ -1182,6 +1183,8 @@
+ 	}
+ 
+ 	if(ret != 1) {
++		/* not sent - the session was unlocked, so look it up (locked) again */
++		auth = cdpb.AAAGetCCAccSession(ro_session->ro_session_id);
+ 		goto error1;
+ 	}
+ 
+@@ -1196,7 +1199,7 @@
+ 	Ro_free_CCR(ro_ccr_data);
+ 
+ 	if(auth) {
+-		cdpb.AAASessionsUnlock(auth->hash);
++		/* locked here - dropping the session releases the lock */
+ 		cdpb.AAADropCCAccSession(auth);
+ 	}
+ 
+@@ -1514,10 +1517,16 @@
+ 	if(ret != 1) {
+ 		LM_ERR("Failed to send Diameter CCR\n");
+ 		//        new_session->ccr_sent = 0;
++		/* not sent - the session was unlocked, so look it up (locked) again */
++		cc_acc_session = cdpb.AAAGetCCAccSession(new_session->ro_session_id);
+ 		goto error;
+ 	}
+ 
+ 	Ro_free_CCR(ro_ccr_data);
++	ro_ccr_data = 0;
++	/* sent - the session and ssd are left to the CCA callback */
++	cc_acc_session = NULL;
++	ssd = NULL;
+ 
+ 	LM_DBG("Registering for callbacks on Dialog [%p] and charging session "
+ 		   "[%p]\n",
+@@ -1551,7 +1560,7 @@
+ 						.s); // shm_malloc in cscf_get_public_identity_from_requri
+ 	Ro_free_CCR(ro_ccr_data);
+ 	if(cc_acc_session) {
+-		cdpb.AAASessionsUnlock(cc_acc_session->hash);
++		/* locked here - dropping the session releases the lock */
+ 		cdpb.AAADropSession(cc_acc_session);
+ 	}
+ 
+@@ -1788,7 +1797,7 @@
+ 
+ 	if((session = cdpb.AAAGetCCAccSession(*session_id))) {
+ 		LM_DBG("Found AAA CC App Auth session to delete.\n");
+-		cdpb.AAASessionsUnlock(session->hash);
++		/* dropping the session releases the lock */
+ 		cdpb.AAADropCCAccSession(session);
+ 	}
+ }
+@@ -1991,6 +2000,23 @@
+ }
+ 
+ /*!
++ * \brief Terminate the dialog of a Ro session and count it as killed
++ * \param ro_session Ro session whose dialog is terminated
++ * \param hdrs extra headers for the BYE, may be NULL
++ * \return 0 on success, -1 if the dialog could not be terminated
++ */
++int ro_kill_call(struct ro_session *ro_session, str *hdrs)
++{
++	if(dlgb.lookup_terminate_dlg(
++			   ro_session->dlg_h_entry, ro_session->dlg_h_id, hdrs)
++			< 0)
++		return -1;
++
++	counter_inc(ims_charging_cnts_h.killed_calls);
++	return 0;
++}
++
++/*!
+  * \brief Process session-abort request
+  * \param request Diameter request
+  * \return diameter response
+@@ -2014,9 +2040,7 @@
+ 			goto end;
+ 		}
+ 
+-		if(dlgb.lookup_terminate_dlg(
+-				   ro_session->dlg_h_entry, ro_session->dlg_h_id, NULL)
+-				< 0) {
++		if(ro_kill_call(ro_session, NULL) < 0) {
+ 			result_code = DIAMETER_UNABLE_TO_COMPLY;
+ 		}
+ 
+--- a/src/modules/ims_charging/ims_ro.h
++++ b/src/modules/ims_charging/ims_ro.h
+@@ -39,4 +39,6 @@
+ AAAMessage *ro_process_rar(AAAMessage *rtr);
+ AAAMessage *ro_process_asr(AAAMessage *rtr);
+ 
++int ro_kill_call(struct ro_session *ro_session, str *hdrs);
++
+ #endif /* CLIENT_RF_IMS_RO_H */
+--- a/src/modules/ims_charging/ro_session_hash.c
++++ b/src/modules/ims_charging/ro_session_hash.c
+@@ -156,7 +156,12 @@
+ 			session, session->ro_session_id.len, session->ro_session_id.s);
+ 	session->event_type = delayed_delete;
+ 	session->last_event_timestamp = get_current_time_micro();
+-	insert_ro_timer(&session->ro_tl, 120);
++	if(insert_ro_timer(&session->ro_tl, 120) != 0) {
++		LM_CRIT("Unable to insert session [%p] - [%.*s] on wait queue for "
++				"deletion\n",
++				session, STR_FMT(&session->ro_session_id));
++		return -1;
++	}
+ 
+ 	return 0;
+ }
+--- a/src/modules/ims_charging/ro_timer.c
++++ b/src/modules/ims_charging/ro_timer.c
+@@ -387,8 +387,7 @@
+ 			//unref_ro_session_unsafe(i_req->ro_session, 1, ro_session_entry);
+ 			ro_session_unlock(ro_session_table, ro_session_entry);
+ 
+-			dlgb.lookup_terminate_dlg(i_req->ro_session->dlg_h_entry,
+-					i_req->ro_session->dlg_h_id, NULL);
++			ro_kill_call(i_req->ro_session, NULL);
+ 			call_terminated = 1;
+ 		} else {
+ 			LM_DBG("No more credit for user - letting call run out of money in "
+@@ -548,9 +547,6 @@
+ 					   "session.\n");
+ 	}
+ 
+-	counter_inc(ims_charging_cnts_h.killed_calls);
+-
+-	dlgb.lookup_terminate_dlg(ro_session->dlg_h_entry, ro_session->dlg_h_id,
+-			&default_out_of_credit_hdrs);
++	ro_kill_call(ro_session, &default_out_of_credit_hdrs);
+ 	return;
+ }

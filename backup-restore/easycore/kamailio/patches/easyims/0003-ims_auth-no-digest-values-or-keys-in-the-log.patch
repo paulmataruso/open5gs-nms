@@ -1,0 +1,100 @@
+EasyIMS: keep digest values, HA1, XRES and CK out of the log (ims_auth
+logged the expected response and HA1 at INFO on every REGISTER).
+
+--- a/src/modules/ims_auth/authorize.c	2026-12-11 21:39:03.939435695 +0000
++++ b/src/modules/ims_auth/authorize.c	2026-12-11 21:39:03.969513815 +0000
+@@ -1017,11 +1017,9 @@
+ 				AUTH_VECTOR_SENT, &nonce, &aud_hash, NULL);
+ 	}
+ 
+-	LM_INFO("uri=%.*s nonce=%.*s response=%.*s qop=%.*s nc=%.*s cnonce=%.*s "
+-			"hbody=%.*s\n",
+-			uri.len, uri.s, nonce.len, nonce.s, response16.len, response16.s,
+-			qop_str.len, qop_str.s, nc.len, nc.s, cnonce.len, cnonce.s, 32,
+-			hbody);
++	/* EasyIMS: no digest values in the log (response, cnonce, body hash) */
++	LM_DBG("uri=%.*s nonce=%.*s qop=%.*s nc=%.*s\n", uri.len, uri.s, nonce.len,
++			nonce.s, qop_str.len, qop_str.s, nc.len, nc.s);
+ 
+ 	if(!av) {
+ 		LM_DBG("no matching auth vector found - maybe timer expired\n");
+@@ -1068,10 +1066,9 @@
+ 			calc_response(ha1, &(av->authenticate), &nc, &cnonce, &qop_str,
+ 					qop == QOP_AUTHINT, &msg->first_line.u.request.method, &uri,
+ 					hbody, expected);
+-			LM_INFO("UE said: %.*s and we expect %.*s ha1 %.*s (%.*s)\n",
+-					response16.len, response16.s,
+-					/*av->authorization.len,av->authorization.s,*/ 32, expected,
+-					32, ha1, msg->first_line.u.request.method.len,
++			/* EasyIMS: never log the expected response or HA1 */
++			LM_DBG("response to check for %.*s\n",
++					msg->first_line.u.request.method.len,
+ 					msg->first_line.u.request.method.s);
+ 			break;
+ 		case AUTH_SIP_DIGEST:
+@@ -1081,8 +1078,9 @@
+ 			calc_response(ha1, &(av->authenticate), &nc, &cnonce, &qop_str,
+ 					qop == QOP_AUTHINT, &msg->first_line.u.request.method, &uri,
+ 					hbody, expected);
+-			LM_INFO("UE said: %.*s and we expect %.*s ha1 %.*s (%.*s)\n",
+-					response16.len, response16.s, 32, expected, 32, ha1,
++			/* EasyIMS: never log the expected response or HA1 (here the
++			 * subscriber's password equivalent) */
++			LM_DBG("response to check for %.*s\n",
+ 					msg->first_line.u.request.method.len,
+ 					msg->first_line.u.request.method.s);
+ 			break;
+@@ -1164,27 +1162,10 @@
+ 
+ 
+ 	} else {
+-		char authorise[200];
+-		char authenticate_bin[200];
+-		char authenticate_hex[200];
+-		memset(authorise, 0, 200);
+-		memset(authenticate_bin, 0, 200);
+-		memset(authenticate_hex, 0, 200);
+-
+-		int authorise_len = bin_to_base16(
+-				av->authorization.s, av->authorization.len, authorise);
+-		int authenticate_len = base64_to_bin(
+-				av->authenticate.s, av->authenticate.len, authenticate_bin);
+-		int authenticate_hex_len = bin_to_base16(
+-				authenticate_bin, authenticate_len, authenticate_hex);
+ 		av->status =
+ 				AUTH_VECTOR_USELESS; /* first mistake, you're out! (but maybe it's synchronization) */
+-		LM_DBG("UE said: %.*s, but we expect %.*s : authenticate(b64) is "
+-			   "[%.*s], authenticate(hex) is [%.*s], authorise is [%d] "
+-			   "[%.*s]\n",
+-				response16.len, response16.s, 32, expected,
+-				av->authenticate.len, av->authenticate.s, authenticate_hex_len,
+-				authenticate_hex, authorise_len, authorise_len, authorise);
++		/* EasyIMS: the outcome only, never the response, XRES or vector */
++		LM_DBG("the UE's response does not match the expected one\n");
+ 		//        /* check for auts in authorization header - if it is then we need to resync */
+ 		auts = ims_get_auts(msg, realm, is_proxy_auth);
+ 		if(auts.len) {
+@@ -1395,8 +1376,6 @@
+ 		str authorization, str ck, str ik)
+ {
+ 	auth_vector *x = 0;
+-	char base16_ck[32 + 1] = {0};
+-	int base16_ck_len = 0;
+ 	x = shm_malloc(sizeof(auth_vector));
+ 	if(!x) {
+ 		LM_ERR("error allocating mem\n");
+@@ -1551,12 +1530,8 @@
+ 	x->status = AUTH_VECTOR_UNUSED;
+ 	x->expires = 0;
+ 
+-	if(x->ck.len > 0 && x->ck.s) {
+-		base16_ck_len = bin_to_base16(x->ck.s, 16, base16_ck);
+-		if(base16_ck_len)
+-			LM_DBG("new auth-vector with ck [%s] with status %d\n", base16_ck,
+-					x->status);
+-	}
++	/* EasyIMS: never log CK */
++	LM_DBG("new auth-vector with status %d\n", x->status);
+ 
+ done:
+ 	return x;

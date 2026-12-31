@@ -1,0 +1,31 @@
+ims_usrloc_scscf: a database connection for RPC processes too (db_mode
+write-through). EasyIMS fix, not upstream (master is the same as 6.0.5).
+
+With db_mode 1 the S-CSCF writes every change of a registration and of a
+reg-event subscription to its database. child_init() connected only the
+SIP workers, the timer and the main process; usrloc connects RPC
+processes too, ims_usrloc_scscf did not. The RPCs that end registrations
+(regscscf.dereg_impu, and patches/0011's regscscf.deactivate_impu, which
+scscf-profile-reset calls) run in the ctl process: each reg-event NOTIFY
+they queue bumps the subscription's version and CSeq, which
+update_subscriber() writes through, so every call logged three errors per
+subscription ("db_use_table(): invalid connection parameter", "Unable to
+use table [subscriber_scscf]", "Failed to insert subscriber into DB ...
+db will be out of sync!") and the stored subscription kept the old
+version (seen on the reference lab). With a connection the write succeeds.
+
+--- a/src/modules/ims_usrloc_scscf/ims_usrloc_scscf_mod.c
++++ b/src/modules/ims_usrloc_scscf/ims_usrloc_scscf_mod.c
+@@ -433,7 +433,11 @@
+ 		case WRITE_THROUGH:
+ 			/* we need connection from working SIP and TIMER and MAIN
+ 		 * processes only */
+-			if(rank <= 0 && rank != PROC_TIMER && rank != PROC_MAIN)
++			/* EasyIMS: and from RPC processes, as usrloc's: the RPCs
++			 * (regscscf.dereg_impu, deactivate_impu) change registrations
++			 * and reg-event subscriptions, which are written through */
++			if(rank <= 0 && rank != PROC_TIMER && rank != PROC_MAIN
++					&& rank != PROC_RPC)
+ 				return 0;
+ 			break;
+ 	}

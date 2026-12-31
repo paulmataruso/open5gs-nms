@@ -1,0 +1,84 @@
+From: EasyIMS
+Subject: [PATCH] Cx MAR: answer Digest-AKAv2-MD5 (RFC 4169)
+
+Some phones (Samsung, e.g. SM-G715U1, when they don't set up IPsec)
+register with Digest AKAv2-MD5. pyHSS answered every MAR that wasn't
+Digest-MD5 with a Digest-AKAv1-MD5 vector, so the S-CSCF either refused
+the phone or challenged it with AKAv1 and checked its AKAv2 answer
+against the AKAv1 password (XRES).
+
+When the S-CSCF asks for Digest-AKAv2-MD5, answer with that scheme and
+the AKAv2 credentials from the same AKA vector (RFC 4169 sections 2.1,
+2.2 and 3):
+- SIP-Authorization: base64(HMAC-MD5(XRES||IK||CK,
+  "http-digest-akav2-password")), the digest password the S-CSCF
+  (Kamailio ims_auth) checks the response with;
+- Confidentiality-Key and Integrity-Key: CK' = HMAC-MD5(CK,
+  "http-digest-akav2-cipherkey") and IK' = HMAC-MD5(IK,
+  "http-digest-akav2-integritykey"), because RFC 4169 forbids re-using
+  the original CK and IK.
+Every other scheme is answered as before.
+
+diff --git a/lib/diameter.py b/lib/diameter.py
+index d3f4400..81810ca 100755
+--- a/lib/diameter.py
++++ b/lib/diameter.py
+@@ -21,6 +21,26 @@ import requests
+ import traceback
+ import re
+ from baseModels import Peer, OutboundData
++
++
++def akav2_vector(xres, ck, ik):
++    """EasyIMS: the Digest AKAv2-MD5 credentials of an AKA vector (RFC 4169).
++
++    The server's digest password is base64(PRF(XRES||IK||CK,
++    "http-digest-akav2-password")) (RFC 4169 section 3), where the PRF of
++    AKAv2-MD5 is HMAC-MD5 (section 2.1) keyed with XRES||IK||CK. The
++    password is used as the base64 text, not as binary like AKAv1's. The
++    session keys are IK' = PRF(IK, "http-digest-akav2-integritykey") and
++    CK' = PRF(CK, "http-digest-akav2-cipherkey"); the original IK and CK
++    must not be re-used (section 2.2). Returns (password, CK', IK').
++    """
++    import base64, hashlib, hmac
++    def prf(key, data):
++        return hmac.new(bytes(key), data, hashlib.md5).digest()
++    password = base64.b64encode(prf(bytes(xres) + bytes(ik) + bytes(ck), b"http-digest-akav2-password"))
++    return password, prf(ck, b"http-digest-akav2-cipherkey"), prf(ik, b"http-digest-akav2-integritykey")
++
++
+ import pydantic_core
+ import xml.etree.ElementTree as ET
+ from pyhss_config import config
+@@ -3288,18 +3308,27 @@ class Diameter:
+ 
+             #diameter.3GPP-SIP-Auth-Data-Items:
+ 
++            #EasyIMS: Digest AKAv2-MD5 (RFC 4169) when the S-CSCF asks for it,
++            #AKAv1-MD5 otherwise. The AKA vector is the same; AKAv2 changes the
++            #digest password and the session keys (see akav2_vector).
++            scheme, sip_authorization, ck, ik = b'Digest-AKAv1-MD5', vector_dict['xres'], vector_dict['ck'], vector_dict['ik']
++            if auth_scheme == "Digest-AKAv2-MD5":
++                self.logTool.log(service='HSS', level='debug', message="Generating AKAv2-MD5 Auth Challenge (RFC 4169)", redisClient=self.redisMessaging)
++                scheme = b'Digest-AKAv2-MD5'
++                sip_authorization, ck, ik = akav2_vector(vector_dict['xres'], vector_dict['ck'], vector_dict['ik'])
++
+             #AVP Code: 613 3GPP-SIP-Item-Number
+             avp_SIP_Item_Number = self.generate_vendor_avp(613, "c0", 10415, format(int(0),"x").zfill(8))
+             #AVP Code: 608 3GPP-SIP-Authentication-Scheme
+-            avp_SIP_Authentication_Scheme = self.generate_vendor_avp(608, "c0", 10415, str(binascii.hexlify(b'Digest-AKAv1-MD5'),'ascii'))
++            avp_SIP_Authentication_Scheme = self.generate_vendor_avp(608, "c0", 10415, str(binascii.hexlify(scheme),'ascii'))
+             #AVP Code: 609 3GPP-SIP-Authenticate
+             avp_SIP_Authenticate = self.generate_vendor_avp(609, "c0", 10415, str(binascii.hexlify(vector_dict['SIP_Authenticate']),'ascii'))   #RAND + AUTN
+             #AVP Code: 610 3GPP-SIP-Authorization
+-            avp_SIP_Authorization = self.generate_vendor_avp(610, "c0", 10415, str(binascii.hexlify(vector_dict['xres']),'ascii'))  #XRES
++            avp_SIP_Authorization = self.generate_vendor_avp(610, "c0", 10415, str(binascii.hexlify(sip_authorization),'ascii'))  #XRES (AKAv1) or the AKAv2 password
+             #AVP Code: 625 Confidentiality-Key
+-            avp_Confidentialility_Key = self.generate_vendor_avp(625, "c0", 10415, str(binascii.hexlify(vector_dict['ck']),'ascii'))  #CK
++            avp_Confidentialility_Key = self.generate_vendor_avp(625, "c0", 10415, str(binascii.hexlify(ck),'ascii'))  #CK (AKAv2: CK')
+             #AVP Code: 626 Integrity-Key
+-            avp_Integrity_Key = self.generate_vendor_avp(626, "c0", 10415, str(binascii.hexlify(vector_dict['ik']),'ascii'))          #IK
++            avp_Integrity_Key = self.generate_vendor_avp(626, "c0", 10415, str(binascii.hexlify(ik),'ascii'))          #IK (AKAv2: IK')
+ 
+             auth_data_item = avp_SIP_Item_Number + avp_SIP_Authentication_Scheme + avp_SIP_Authenticate + avp_SIP_Authorization + avp_Confidentialility_Key + avp_Integrity_Key
+         avp += self.generate_vendor_avp(612, "c0", 10415, auth_data_item)    #3GPP-SIP-Auth-Data-Item

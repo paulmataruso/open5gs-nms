@@ -5,6 +5,7 @@ import { EXTRA_BACKUP_FILES } from '../../infrastructure/yaml/yaml-config-reposi
 import * as path from 'path';
 import * as fs from 'fs';
 import * as yaml from 'js-yaml';
+import { readStack, type StackName } from '../../domain/services/easycore-stack';
 
 export interface BackupListItem {
   name: string;
@@ -871,6 +872,10 @@ export class BackupRestoreUseCase {
       const manifest = JSON.stringify({
         version: '2.2',
         createdAt: now.toISOString(),
+        // Which Open5GS build wrote these configs. Restoring across cores is
+        // allowed (each tolerates the other's extra keys), but the restore UI
+        // says so.
+        coreStack: readStack().stack,
         categories,
         presentModules,
       }, null, 2);
@@ -922,7 +927,7 @@ export class BackupRestoreUseCase {
   }
 
   // ── Inspect an uploaded/existing archive without restoring anything ───────
-  async inspectFullBackup(archivePath: string): Promise<{ success: boolean; categories?: BackupCategoryInfo[]; createdAt?: string; presentModules?: string[]; error?: string }> {
+  async inspectFullBackup(archivePath: string): Promise<{ success: boolean; categories?: BackupCategoryInfo[]; createdAt?: string; presentModules?: string[]; coreStack?: StackName; hostCoreStack?: StackName; error?: string }> {
     const tmpDir = `/tmp/open5gs-full-inspect-${Date.now()}`;
     try {
       await this.validateArchiveMembers(archivePath);
@@ -954,9 +959,13 @@ export class BackupRestoreUseCase {
 
       let categories: BackupCategoryInfo[];
       let createdAt: string | undefined;
+      // Backups made before the EasyCore stack existed carry no field: they
+      // can only have come from the stock core.
+      let coreStack: StackName = 'legacy';
       if (fs.existsSync(manifestPath)) {
         const manifest = JSON.parse(await fs.promises.readFile(manifestPath, 'utf8'));
         createdAt = manifest.createdAt;
+        if ((manifest as { coreStack?: unknown }).coreStack === 'easycore') coreStack = 'easycore';
         if (manifest.categories) {
           categories = Object.values(manifest.categories);
         } else {
@@ -975,7 +984,7 @@ export class BackupRestoreUseCase {
       const presentModules = derivePresentModules(tmpDir);
 
       await this.hostExecutor.executeLocalCommand('rm', ['-rf', tmpDir]);
-      return { success: true, categories, createdAt, presentModules };
+      return { success: true, categories, createdAt, presentModules, coreStack, hostCoreStack: readStack().stack };
     } catch (err) {
       await this.hostExecutor.executeLocalCommand('rm', ['-rf', tmpDir]).catch(() => {});
       const error = err instanceof Error ? err.message : String(err);

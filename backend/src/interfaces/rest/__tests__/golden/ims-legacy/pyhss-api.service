@@ -1,0 +1,18 @@
+[Unit]
+Description=PyHSS REST API Service
+After=pyhss-hss.service
+Requires=pyhss-hss.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/pyhss
+Environment=PYTHONUNBUFFERED=1
+Environment=PYHSS_CONFIG=/opt/pyhss/config.yaml
+ExecStart=/usr/bin/python3 /opt/pyhss/services/apiService.py
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

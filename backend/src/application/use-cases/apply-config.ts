@@ -60,7 +60,25 @@ export class ApplyConfigUseCase {
       //     rollback: false,
       //   };
       // }
-      this.logger.info('Validation skipped - schemas need updating for new Open5GS format');
+      // The per-NF zod schemas above are still out of date, but the
+      // cross-service checks are not: refuse an edit that would ADD an error
+      // (a value the core refuses to start on, for one). Errors already in the
+      // files are left for the operator; they must not block every Apply.
+      const newErrors = await this.validateUseCase.newErrorsFrom(newConfigs as unknown as Record<string, unknown>);
+      if (newErrors.length > 0) {
+        this.logger.warn({ errors: newErrors }, 'Apply refused: the edits introduce validation errors');
+        await this.auditLogger.log({
+          action: 'config_apply', user: 'admin', details: 'Refused: the edits introduce validation errors',
+          validationResult: { valid: false, errors: newErrors.map((e) => e.message) }, success: false,
+        });
+        return {
+          success: false,
+          diff: '',
+          validationErrors: newErrors.map((e) => ({ field: e.field, message: e.message, service: e.service, severity: e.severity })),
+          restartResults: [],
+          rollback: false,
+        };
+      }
 
       // Step 2: Generate diff for all 16 services
       const currentConfigs = await this.configRepo.loadAll();

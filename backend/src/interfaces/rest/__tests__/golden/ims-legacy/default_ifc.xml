@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<IMSSubscription>
+  <PrivateID>{{ iFC_vars.imsi }}@ims.mnc001.mcc001.3gppnetwork.org</PrivateID>
+  <ServiceProfile>
+    <PublicIdentity>
+      <BarringIndication>0</BarringIndication>
+      <Identity>sip:{{ iFC_vars.msisdn }}@ims.mnc001.mcc001.3gppnetwork.org</Identity>
+    </PublicIdentity>
+    <PublicIdentity>
+      <BarringIndication>0</BarringIndication>
+      <Identity>tel:{{ iFC_vars.msisdn }}</Identity>
+    </PublicIdentity>
+    <PublicIdentity>
+      <BarringIndication>0</BarringIndication>
+      <Identity>sip:{{ iFC_vars.imsi }}@ims.mnc001.mcc001.3gppnetwork.org</Identity>
+    </PublicIdentity>
+
+    <!-- Route SIP MESSAGE to SMSC (SMS over IMS) -->
+    <InitialFilterCriteria>
+      <Priority>20</Priority>
+      <TriggerPoint>
+        <ConditionTypeCNF>1</ConditionTypeCNF>
+        <SPT>
+          <ConditionNegated>0</ConditionNegated>
+          <Group>0</Group>
+          <Method>MESSAGE</Method>
+          <Extension></Extension>
+        </SPT>
+        <SPT>
+          <ConditionNegated>1</ConditionNegated>
+          <Group>1</Group>
+          <SIPHeader>
+            <Header>Server</Header>
+          </SIPHeader>
+        </SPT>
+        <SPT>
+          <ConditionNegated>0</ConditionNegated>
+          <Group>2</Group>
+          <SessionCase>0</SessionCase>
+          <Extension></Extension>
+        </SPT>
+      </TriggerPoint>
+      <ApplicationServer>
+        <ServerName>sip:smsc.ims.mnc001.mcc001.3gppnetwork.org:7090</ServerName>
+        <DefaultHandling>0</DefaultHandling>
+      </ApplicationServer>
+    </InitialFilterCriteria>
+
+  </ServiceProfile>
+</IMSSubscription>

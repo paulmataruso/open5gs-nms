@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { spawn } from 'child_process';
+import { hostRepoDir } from '../../infrastructure/system/host-repo-dir';
 import * as fs from 'fs';
 import * as path from 'path';
 import pino from 'pino';
@@ -14,7 +15,11 @@ import {
   nsenter, BUILD_WORKDIR, RUNTIME_BIN_DIR, VECTORCORE_EPDG_CONFIG_DIR, VECTORCORE_AAA_CONFIG_DIR,
   VOWIFI_BUILD_STEPS, VowifiBuildStep, buildVowifiScript,
   VECTORCORE_EPDG_COMMIT, VECTORCORE_AAA_COMMIT, VECTORCORE_PATCH_REV,
+  EASYCORE_EPDG_PATCH_REV, EASYCORE_EPDG_BUILD_INFO, EASYCORE_EPDG_STATE_DIR, EASYCORE_EPDG_RESTART_COUNTER_FILE,
+  parseEasycoreEpdgBuildInfo, easycoreEpdgBuildStale,
 } from '../../application/use-cases/vowifi-build';
+import { isEasycore } from '../../domain/services/easycore-stack';
+import { EASYCORE_PINS } from '../../config/easycore-pins';
 
 // Bumped whenever configureVowifi()'s generated output changes (epdg.yaml/
 // aaa.config templates, systemd unit templates, DNS zone handling, cert
@@ -46,6 +51,8 @@ const HOST_EPDG_YAML        = `${HOST_EPDG_CONFIG_DIR}/epdg.yaml`;
 const HOST_AAA_CONFIG       = `${HOST_AAA_CONFIG_DIR}/aaa.config`;
 const HOST_EPDG_CERT_DIR    = `${HOST_EPDG_CONFIG_DIR}/certs`;
 const LOG_FILE              = '/var/log/open5gs-nms/vowifi-install.log'; // bind-mounted, host-visible
+const HOST_EASYCORE_BUILD_INFO = `/proc/1/root${EASYCORE_EPDG_BUILD_INFO}`;
+const HOST_EASYCORE_STATE_DIR  = `/proc/1/root${EASYCORE_EPDG_STATE_DIR}`;
 
 const DUMMY_IF_NAME = 'dummy-epdg';
 export const DEFAULT_EPDG_IP = '10.0.1.180';
@@ -107,6 +114,10 @@ export interface VowifiState {
   builtWithVectorcoreEpdgCommit: string | null;
   builtWithVectorcoreAaaCommit: string | null;
   builtWithVectorcorePatchRev: number | null;
+  // Set only by a Configure on an easycore host; absent means the configs on
+  // disk are the legacy ones. Deliberately not in defaultState(), so a legacy
+  // host's state file is unchanged.
+  configuredForStack?: 'easycore';
 }
 
 function defaultState(): VowifiState {
@@ -287,8 +298,22 @@ function removeZoneRecordLine(raw: string, name: string): string {
 export function epdgYamlConf(opts: {
   epdgIp: string; mcc: string; mnc: string; realm: string;
   aaaListenIp: string; smfGtpcIp: string; swmLocalIp: string;
+  // EasyCore-ePDG only (stack.json 'easycore'); absent/false renders the
+  // legacy file byte-for-byte (pinned by vowifi-legacy-golden.test.ts).
+  easycore?: boolean;
 }): string {
   const mncLength = opts.mnc.length;
+  // EasyCore-ePDG keys. metrics_imsi_label: false keeps one /metrics series
+  // per bearer class rather than per subscriber (also the fork's default).
+  const ecApi = opts.easycore ? '\n  metrics_imsi_label: false' : '';
+  // restart_counter_file: the GTPv2-C Restart Counter survives an ePDG
+  // restart, so the PGW sees a real restart and releases the old sessions
+  // (the unit's StateDirectory= and Configure both create the directory).
+  // release_on_error_indication: a GTP-U Error Indication from the PGW for a
+  // session it no longer has releases that session here too.
+  const ecGtp = opts.easycore
+    ? `\n  restart_counter_file: ${EASYCORE_EPDG_RESTART_COUNTER_FILE}\n  release_on_error_indication: true`
+    : '';
   return `epdg:
   name: epdg.${opts.realm}
   realm: ${opts.realm}
@@ -308,7 +333,7 @@ api:
   # admin API in mms-controller.ts.
   enabled: true
   listen_address: 127.0.0.1
-  listen_port: ${ADMIN_API_PORT}
+  listen_port: ${ADMIN_API_PORT}${ecApi}
 
 ikev2:
   listen_addr: ${opts.epdgIp}
@@ -341,7 +366,7 @@ gtp:
   pgw_gtpc: ${opts.smfGtpcIp}
   mtu: 1400
   validate_outer_peer: true
-  strict_peer_check: true
+  strict_peer_check: true${ecGtp}
 
 pgw_discovery:
   # Open5GS's SMF does not publish S-NAPTR PGW-discovery records — the vendor's own
@@ -385,7 +410,14 @@ shutdown:
 // are both accept-only here; only SWx (to the real HSS) is an active outbound peer.
 export function aaaConfigFile(opts: {
   aaaListenIp: string; realm: string; epdgFqdn: string; smfIdentity: string; hssSwxIp: string;
+  // EasyCore AAA only; absent/false renders the legacy file byte-for-byte.
+  easycore?: boolean;
 }): string {
+  // EasyCore (the fork's own deploy/aaa.config.in): okay 0, so a peer that
+  // reconnects (an ePDG or SMF restart) is served at once. With okay 3 Erlang
+  // diameter discards its requests for 3 watchdog rounds (~90 s at 30 s), and
+  // every VoWiFi authentication in that window fails.
+  const okay = opts.easycore ? 0 : 3;
   return `[%% ===========================================
  %% vectorcore_aaa standalone config
  %% ===========================================
@@ -399,7 +431,7 @@ export function aaaConfigFile(opts: {
      {proto, sctp},
      {connect_timer, 30000},
      {watchdog_timer, 30000},
-     {watchdog_config, [{okay, 3}, {suspect, 1}]},
+     {watchdog_config, [{okay, ${okay}}, {suspect, 1}]},
      {apps, [swm, s6b, swx]},
      {peers, [
        {epdg, [{host, "${opts.epdgFqdn}"}, {apps, [swm]}]},
@@ -461,7 +493,10 @@ function epdgCertGenScript(epdgFqdn: string): string {
 fi`;
 }
 
-function vectorcoreEpdgUnit(): string {
+export function vectorcoreEpdgUnit(opts: { easycore?: boolean } = {}): string {
+  // EasyCore: systemd creates /var/lib/epdg/state (gtp.restart_counter_file)
+  // before every start.
+  const stateDir = opts.easycore ? `\nStateDirectory=${EASYCORE_EPDG_STATE_DIR.replace(/^\/var\/lib\//, '')}` : '';
   return `[Unit]
 Description=VoWiFi ePDG (VectorCore) — managed by open5gs-nms
 After=network.target
@@ -469,7 +504,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=${RUNTIME_BIN_DIR}
-ExecStart=${RUNTIME_BIN_DIR}/epdg/bin/epdg -c ${VECTORCORE_EPDG_CONFIG_DIR}/epdg.yaml
+ExecStart=${RUNTIME_BIN_DIR}/epdg/bin/epdg -c ${VECTORCORE_EPDG_CONFIG_DIR}/epdg.yaml${stateDir}
 Restart=on-failure
 RestartSec=5
 
@@ -478,7 +513,7 @@ WantedBy=multi-user.target
 `;
 }
 
-function vectorcoreAaaUnit(): string {
+export function vectorcoreAaaUnit(): string {
   return `[Unit]
 Description=VoWiFi AAA (VectorCore) — managed by open5gs-nms
 After=network.target
@@ -495,8 +530,17 @@ WantedBy=multi-user.target
 `;
 }
 
-export function upsertSmfAaaPeer(raw: string, aaaFqdn: string, aaaListenIp: string): string {
-  const peerLine = `ConnectPeer = "${aaaFqdn}" { ConnectTo = "${aaaListenIp}"; No_TLS; };`;
+// EasyCore (opts.timers): TcTimer = 5 (reconnect 5 s after the AAA restarts,
+// not freeDiameter's default 30 s) and TwTimer = 6 (freeDiameter's minimum
+// watchdog, so a dead AAA is noticed in seconds), as EasyOpen5GS sets on its
+// AAA peers. Legacy output is unchanged.
+function aaaPeerLine(aaaFqdn: string, aaaListenIp: string, timers?: boolean): string {
+  const t = timers ? ' TcTimer = 5; TwTimer = 6;' : '';
+  return `ConnectPeer = "${aaaFqdn}" { ConnectTo = "${aaaListenIp}"; No_TLS;${t} };`;
+}
+
+export function upsertSmfAaaPeer(raw: string, aaaFqdn: string, aaaListenIp: string, opts: { timers?: boolean } = {}): string {
+  const peerLine = aaaPeerLine(aaaFqdn, aaaListenIp, opts.timers);
   // Unconditionally strip EVERY "aaa.*" ConnectPeer entry first — this slot is
   // exclusively owned by this function — then add exactly one clean line back.
   // Carried over verbatim from the archived backend's own hard-won fix: matching
@@ -522,8 +566,8 @@ export function removeSmfAaaPeer(raw: string, aaaFqdn: string): string {
 // connecting peer whose identity has no matching ConnectPeer entry ("no_connection"
 // on the AAA side, confirmed live), so this upsert is required for real Swx auth to
 // ever succeed, exactly like upsertSmfAaaPeer() above for S6b.
-export function upsertHssAaaPeer(raw: string, aaaFqdn: string, aaaListenIp: string): string {
-  const peerLine = `ConnectPeer = "${aaaFqdn}" { ConnectTo = "${aaaListenIp}"; No_TLS; };`;
+export function upsertHssAaaPeer(raw: string, aaaFqdn: string, aaaListenIp: string, opts: { timers?: boolean } = {}): string {
+  const peerLine = aaaPeerLine(aaaFqdn, aaaListenIp, opts.timers);
   const withoutAnyAaaPeer = raw.replace(/^[ \t]*ConnectPeer\s*=\s*"aaa\.[^"]*"[^\n]*\n?/gm, '');
   // Also drop a stale, wrong "epdg.localdomain" ConnectPeer entry found live in
   // hss.conf 2026-08-01 — predates this backend entirely (file untouched since
@@ -569,6 +613,40 @@ function isAllowedConfigPath(p: string): boolean {
 // ─── Install (detached build, mirrors frr-source-build-controller.ts and the
 // archived osmo-epdg backend's own install flow) ─────────────────────────────
 
+// What the installed build should be, per stack. Legacy: the NMS-patched
+// upstream VectorCore pins. EasyCore: EPDG_REF (the AAA is vendored in that
+// same commit, so its pin follows from it) and the NMS patch rev.
+export function currentVowifiBuildPins(easycore: boolean): { epdg: string; aaa: string | null; patchRev: number } {
+  return easycore
+    ? { epdg: EASYCORE_PINS.EPDG_REF, aaa: null, patchRev: EASYCORE_EPDG_PATCH_REV }
+    : { epdg: VECTORCORE_EPDG_COMMIT, aaa: VECTORCORE_AAA_COMMIT, patchRev: VECTORCORE_PATCH_REV };
+}
+
+function readEasycoreBuildInfo(): Record<string, string> {
+  try { return parseEasycoreEpdgBuildInfo(fs.readFileSync(HOST_EASYCORE_BUILD_INFO, 'utf-8')); } catch { return {}; }
+}
+
+// Legacy: compares the commits this NMS recorded at its own Install (behaviour
+// unchanged). EasyCore: compares the build-info the stage installed next to
+// the binaries, so a build installed by the migration (install-stage.sh, not
+// this module's Install) is judged by what is really on disk.
+function computeBuildStale(state: VowifiState, installedOnDisk: boolean, easycore: boolean): boolean {
+  if (!installedOnDisk) return false;
+  if (easycore) return easycoreEpdgBuildStale(readEasycoreBuildInfo());
+  return state.builtWithVectorcoreEpdgCommit !== VECTORCORE_EPDG_COMMIT ||
+    state.builtWithVectorcoreAaaCommit !== VECTORCORE_AAA_COMMIT ||
+    state.builtWithVectorcorePatchRev !== VECTORCORE_PATCH_REV;
+}
+
+// configStale also flags configs written for the other stack: after the
+// migration switches the host to easycore, the epdg.yaml/aaa.config/peer lines
+// on disk are still the legacy ones until VoWiFi is configured again.
+export function computeConfigStale(state: Pick<VowifiState, 'configured' | 'configuredWithVersion' | 'configuredForStack'>, easycore: boolean): boolean {
+  if (!state.configured) return false;
+  if (state.configuredWithVersion !== VOWIFI_CONFIG_GEN_VERSION) return true;
+  return (state.configuredForStack === 'easycore') !== easycore;
+}
+
 async function verifyInstall(): Promise<void> {
   const s = loadState();
   const epdgExists = fs.existsSync(HOST_EPDG_RUNTIME_BIN);
@@ -576,7 +654,12 @@ async function verifyInstall(): Promise<void> {
   const ok = epdgExists && aaaExists;
   s.installStatus = ok ? 'complete' : 'failed';
   s.installCompletedAt = new Date().toISOString();
-  if (ok) {
+  if (ok && isEasycore()) {
+    const info = readEasycoreBuildInfo();
+    s.builtWithVectorcoreEpdgCommit = info.epdg_ref ?? null;
+    s.builtWithVectorcoreAaaCommit = info.aaa_upstream_pin ?? null;
+    s.builtWithVectorcorePatchRev = info.nms_patch_rev ? Number(info.nms_patch_rev) : null;
+  } else if (ok) {
     s.builtWithVectorcoreEpdgCommit = VECTORCORE_EPDG_COMMIT;
     s.builtWithVectorcoreAaaCommit = VECTORCORE_AAA_COMMIT;
     s.builtWithVectorcorePatchRev = VECTORCORE_PATCH_REV;
@@ -592,7 +675,22 @@ async function verifyInstall(): Promise<void> {
 // 'complete'/'failed' (see the /install/log/stream route for the existing
 // polling pattern this mirrors).
 export function startInstall(logger: pino.Logger): void {
-  const script = buildVowifiScript();
+  let script: string;
+  if (isEasycore()) {
+    try {
+      script = buildVowifiScript({ stack: 'easycore', repoDir: hostRepoDir() ?? undefined });
+    } catch (err) {
+      const s = loadState();
+      s.installStatus = 'failed';
+      s.installCompletedAt = new Date().toISOString();
+      s.installError = String(err instanceof Error ? err.message : err);
+      saveState(s);
+      appendLog(`\n==BUILD:${s.installError}==\n`);
+      return;
+    }
+  } else {
+    script = buildVowifiScript();
+  }
   fs.mkdirSync(HOST_BUILD_WORKDIR, { recursive: true });
   fs.writeFileSync(`${HOST_BUILD_WORKDIR}/run.sh`, script, { mode: 0o755 });
 
@@ -752,20 +850,22 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
   // do not re-prepend "epc." here or in any of the Diameter FQDNs derived from it below,
   // that produces a real, confirmed-live "epc.epc...." double-domain bug.
   const epdgFqdn = `epdg.${realm}`;
+  const easycore = isEasycore();
 
   // 3. epdg.yaml + certs
   fs.mkdirSync(HOST_EPDG_CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(HOST_EPDG_YAML, epdgYamlConf({ epdgIp, mcc, mnc, realm, aaaListenIp, smfGtpcIp, swmLocalIp: EPDG_SWM_LOCAL_IP }), 'utf-8');
+  fs.writeFileSync(HOST_EPDG_YAML, epdgYamlConf({ epdgIp, mcc, mnc, realm, aaaListenIp, smfGtpcIp, swmLocalIp: EPDG_SWM_LOCAL_IP, easycore }), 'utf-8');
   fs.mkdirSync(HOST_EPDG_CERT_DIR, { recursive: true });
   await nsenter('bash', ['-c', epdgCertGenScript(epdgFqdn)], 30000);
+  if (easycore) fs.mkdirSync(HOST_EASYCORE_STATE_DIR, { recursive: true });
 
   // 4. aaa.config
   fs.mkdirSync(HOST_AAA_CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(HOST_AAA_CONFIG, aaaConfigFile({ aaaListenIp, realm, epdgFqdn, smfIdentity, hssSwxIp }), 'utf-8');
+  fs.writeFileSync(HOST_AAA_CONFIG, aaaConfigFile({ aaaListenIp, realm, epdgFqdn, smfIdentity, hssSwxIp, easycore }), 'utf-8');
 
   // 6. systemd units
   fs.mkdirSync(HOST_SYSTEMD_DIR, { recursive: true });
-  fs.writeFileSync(`${HOST_SYSTEMD_DIR}/vowifi-vectorcore-epdg.service`, vectorcoreEpdgUnit(), 'utf-8');
+  fs.writeFileSync(`${HOST_SYSTEMD_DIR}/vowifi-vectorcore-epdg.service`, vectorcoreEpdgUnit({ easycore }), 'utf-8');
   fs.writeFileSync(`${HOST_SYSTEMD_DIR}/vowifi-vectorcore-aaa.service`, vectorcoreAaaUnit(), 'utf-8');
   await nsenter('systemctl', ['daemon-reload']);
 
@@ -777,7 +877,7 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
       smfConfHadBackup = true;
     }
     const smfRaw = fs.readFileSync(HOST_SMF_CONF, 'utf-8');
-    fs.writeFileSync(HOST_SMF_CONF, upsertSmfAaaPeer(smfRaw, aaaFqdn, aaaListenIp), 'utf-8');
+    fs.writeFileSync(HOST_SMF_CONF, upsertSmfAaaPeer(smfRaw, aaaFqdn, aaaListenIp, { timers: easycore }), 'utf-8');
     await nsenter('systemctl', ['restart', 'open5gs-smfd']);
     await new Promise(r => setTimeout(r, 3000));
   }
@@ -793,7 +893,7 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
       hssConfHadBackup = true;
     }
     const hssRaw = fs.readFileSync(HOST_HSS_CONF, 'utf-8');
-    fs.writeFileSync(HOST_HSS_CONF, upsertHssAaaPeer(hssRaw, aaaFqdn, aaaListenIp), 'utf-8');
+    fs.writeFileSync(HOST_HSS_CONF, upsertHssAaaPeer(hssRaw, aaaFqdn, aaaListenIp, { timers: easycore }), 'utf-8');
     await nsenter('systemctl', ['restart', 'open5gs-hssd']);
     await new Promise(r => setTimeout(r, 3000));
   }
@@ -861,18 +961,26 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
   // unconditional restart) — this brings VoWiFi in line rather than
   // leaving it as the one exception two different real incidents this
   // session both tripped over.
-  await nsenter('systemctl', ['enable', '--now', 'vowifi-vectorcore-aaa']).catch(() => {});
+  //
+  // RESTART, not `enable --now`: `--now` only starts a stopped unit, so on a
+  // host where VoWiFi was already running, the files written above were never
+  // loaded -- an IP Plan change of the ePDG address reported "applied-live"
+  // while the ePDG kept serving the old address.
+  await nsenter('systemctl', ['enable', 'vowifi-vectorcore-aaa', 'vowifi-vectorcore-epdg']).catch(() => {});
+  await nsenter('systemctl', ['restart', 'vowifi-vectorcore-aaa']).catch(() => {});
   await new Promise(r => setTimeout(r, 1500));
   // 35s, not the 20s default — see POST /start's own identical comment:
   // the epdg unit's ExecStartPost polls up to 20s for its tun device to
   // appear before systemd reports the unit started.
-  await nsenter('systemctl', ['enable', '--now', 'vowifi-vectorcore-epdg'], 35000).catch(() => {});
+  await nsenter('systemctl', ['restart', 'vowifi-vectorcore-epdg'], 35000).catch(() => {});
 
   const newState: VowifiState = {
     ...state, configured: true, configuredAt: new Date().toISOString(),
     configuredWithVersion: VOWIFI_CONFIG_GEN_VERSION,
     epdgIp, epdgInterfaceMode: interfaceMode, aaaListenIp, aaaFqdn, smfConfHadBackup, hssConfHadBackup,
   };
+  if (easycore) newState.configuredForStack = 'easycore';
+  else delete newState.configuredForStack;
   saveState(newState);
 
   return { epdgIp, interfaceMode, aaaListenIp, aaaFqdn, hssSwxIp, smfGtpcIp, smfActive, hssActive, dnsConfigured };
@@ -895,11 +1003,8 @@ export interface VowifiStalenessResult {
 export function getVowifiStaleness(): VowifiStalenessResult {
   const state = loadState();
   const installedOnDisk = fs.existsSync(HOST_EPDG_RUNTIME_BIN) && fs.existsSync(HOST_AAA_RUNTIME_BIN);
-  const buildStale = installedOnDisk &&
-    (state.builtWithVectorcoreEpdgCommit !== VECTORCORE_EPDG_COMMIT ||
-     state.builtWithVectorcoreAaaCommit !== VECTORCORE_AAA_COMMIT ||
-     state.builtWithVectorcorePatchRev !== VECTORCORE_PATCH_REV);
-  const configStale = state.configured && state.configuredWithVersion !== VOWIFI_CONFIG_GEN_VERSION;
+  const buildStale = computeBuildStale(state, installedOnDisk, isEasycore());
+  const configStale = computeConfigStale(state, isEasycore());
   return {
     installedOnDisk,
     installStatus: state.installStatus,
@@ -961,23 +1066,26 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
       const derivedAaaListenIp = state.aaaListenIp ?? readEpdgSwmPeerAddr();
       const derivedEpdgInterfaceMode = state.epdgInterfaceMode ?? (dummyInterfaceUp ? 'dummy' : 'existing');
 
-      const buildStale = installedOnDisk &&
-        (state.builtWithVectorcoreEpdgCommit !== VECTORCORE_EPDG_COMMIT ||
-         state.builtWithVectorcoreAaaCommit !== VECTORCORE_AAA_COMMIT ||
-         state.builtWithVectorcorePatchRev !== VECTORCORE_PATCH_REV);
+      const easycore = isEasycore();
+      const pins = currentVowifiBuildPins(easycore);
+      const buildStale = computeBuildStale(state, installedOnDisk, easycore);
 
-      const configStale = state.configured &&
-        state.configuredWithVersion !== VOWIFI_CONFIG_GEN_VERSION;
+      const configStale = computeConfigStale(state, easycore);
 
       res.json({
         success: true,
         installedOnDisk,
         builtWithVectorcoreEpdgCommit: state.builtWithVectorcoreEpdgCommit,
-        currentVectorcoreEpdgCommit: VECTORCORE_EPDG_COMMIT,
+        currentVectorcoreEpdgCommit: pins.epdg,
         builtWithVectorcoreAaaCommit: state.builtWithVectorcoreAaaCommit,
-        currentVectorcoreAaaCommit: VECTORCORE_AAA_COMMIT,
+        currentVectorcoreAaaCommit: pins.aaa ?? state.builtWithVectorcoreAaaCommit,
         builtWithVectorcorePatchRev: state.builtWithVectorcorePatchRev,
-        currentVectorcorePatchRev: VECTORCORE_PATCH_REV,
+        currentVectorcorePatchRev: pins.patchRev,
+        stack: easycore ? 'easycore' : 'legacy',
+        // EasyCore: the installed ePDG build, as its build-info records it (the
+        // builtWithVectorcore* fields above describe the legacy build only).
+        easycoreEpdgRef: easycore ? (readEasycoreBuildInfo().epdg_ref ?? null) : null,
+        easycoreEpdgPatchRev: easycore ? (readEasycoreBuildInfo().nms_patch_rev ?? null) : null,
         buildStale,
         installStatus: state.installStatus,
         installStartedAt: state.installStartedAt,

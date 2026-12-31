@@ -1,0 +1,36 @@
+ims_ipsec_pcscf: read the whole flags value of ipsec_create() and
+ipsec_forward(). EasyIMS fix, not upstream (master still has it).
+
+unit_fixup() converts the flags parameter to an unsigned int, but w_create()
+and w_forward() read it through a char pointer: only its first byte, sign
+extended. With the P-CSCF's IPSEC_FORWARD_FLAGS 897 (0x381) the module got
+0xffffff81 (seen live: "processing with flags: 0xffffff81"): the flags it
+knows came out as intended only because 0x81 has its top bit set. A value
+whose low byte is below 0x80 lost every flag above it, and any other value
+set every bit above 0x80. The wrappers now read the unsigned int; for 897
+the module acts on the same flags as before (bits 0, 7, 8 and 9).
+
+--- a/src/modules/ims_ipsec_pcscf/ims_ipsec_pcscf_mod.c
++++ b/src/modules/ims_ipsec_pcscf/ims_ipsec_pcscf_mod.c
+@@ -580,7 +580,10 @@
+ static int w_create(struct sip_msg *_m, char *_d, char *_cflags)
+ {
+ 	if(_cflags) {
+-		return ipsec_create(_m, (udomain_t *)_d, ((int)(*_cflags)));
++		/* unit_fixup() stores an unsigned int: read all of it, not its
++		 * first byte (sign-extended, which set every flag above 0x80) */
++		return ipsec_create(
++				_m, (udomain_t *)_d, (int)(*(unsigned int *)_cflags));
+ 	}
+ 	return ipsec_create(_m, (udomain_t *)_d, 0);
+ }
+@@ -588,7 +591,8 @@
+ static int w_forward(struct sip_msg *_m, char *_d, char *_cflags)
+ {
+ 	if(_cflags) {
+-		return ipsec_forward(_m, (udomain_t *)_d, ((int)(*_cflags)));
++		return ipsec_forward(
++				_m, (udomain_t *)_d, (int)(*(unsigned int *)_cflags));
+ 	}
+ 	return ipsec_forward(_m, (udomain_t *)_d, 0);
+ }

@@ -1,0 +1,435 @@
+ims_charging: event_route[ims_charging:outofcredit], a warning before the
+module ends a call. EasyIMS change, not upstream.
+
+New module parameters:
+  outofcredit_warning (int, seconds, default 0 = off)
+  event_callback (str): with a KEMI script, the function run instead of
+      the event_route; it gets "ims_charging:outofcredit" as its argument.
+
+When the module is going to end a call (its credit is final: a
+Final-Unit-Indication, a refused or zero-grant CCR-Update, a failed
+CCR-Update with either ccfh_midcall setting), it runs the event_route
+outofcredit_warning seconds before the end, or at once if less time is
+left. Once per session. The route runs in the timer process with a faked
+message and these AVPs, removed again afterwards (with any the route
+added):
+  $avp(s:ro_callid)     Call-ID of the call
+  $avp(s:ro_from_tag)   From-tag of the dialog (the caller's)
+  $avp(s:ro_to_tag)     To-tag of the dialog (the callee's), if known
+  $avp(s:ro_remaining)  seconds until the module ends the call (int)
+  $avp(s:ro_direction)  "orig", "term" or "fwd": whose session it is
+It does not run when the call is over already. With outofcredit_warning
+set and neither the route nor event_callback, the module logs a warning
+at startup and runs nothing.
+
+Kamailio's cfg parser takes no '_' before the ':' of an event_route name:
+it reads event_route[ims_charging:outofcredit] as
+event_route[charging:outofcredit], and prints "ims_" to standard output
+once while it reads the config. The module looks the route up under both
+names, so it runs either way.
+
+To do that the module now remembers when it ends such a call and lets
+its timer fire at the warning point first. A call that ran out of time at
+once after a CCR-Update (nothing left) was ended in the cdp worker; with
+the warning on it is handed to the timer process, which runs the route
+and then ends the call. With the warning off, calls end at the same
+moment as before. Also, a Re-Auth-Request for a call on its final
+credit fired its timer early, which ended the call at once; the timer is
+now set again for the rest of the time.
+
+--- a/src/modules/ims_charging/dialog.c
++++ b/src/modules/ims_charging/dialog.c
+@@ -87,9 +87,22 @@
+ 			(int)session->reserved_secs, (int)session->valid_for,
+ 			(int)time_since_last_event);
+ 	// valid_for might not be included in the answer from the charging server
+-	if(session->valid_for == 0
+-			|| session->reserved_secs
+-					   < (session->valid_for - time_since_last_event)) {
++	if(session->is_final_allocation) {
++		/* EasyIMS: the CCA-Initial's credit is final (Final-Unit-Indication
++		 * TERMINATE): the module ends the call when it runs out, after the
++		 * out-of-credit warning (outofcredit_warning). The same timeouts as
++		 * below. */
++		session->event_type = no_more_credit;
++		ret = ro_schedule_end(session,
++				(session->valid_for == 0
++						|| session->reserved_secs
++								   < (session->valid_for
++										   - time_since_last_event))
++						? session->reserved_secs
++						: session->valid_for);
++	} else if(session->valid_for == 0
++			  || session->reserved_secs
++						 < (session->valid_for - time_since_last_event)) {
+ 		if(session->reserved_secs
+ 				> session->ro_timer_buffer /*TIMEOUTBUFFER*/) {
+ 			ret = insert_ro_timer(&session->ro_tl,
+--- a/src/modules/ims_charging/ims_charging_mod.c
++++ b/src/modules/ims_charging/ims_charging_mod.c
+@@ -21,6 +21,7 @@
+ #include "ro_db_handler.h"
+ #include "ims_charging_stats.h"
+ #include "../../core/kemi.h"
++#include "../../core/route.h" /* EasyIMS: event_route[ims_charging:outofcredit] */
+ 
+ MODULE_VERSION
+ 
+@@ -90,6 +91,11 @@
+  * RO_CCFH_CONTINUE lets it go on uncharged for ccfh_midcall_cap seconds */
+ int ccfh_midcall = RO_CCFH_TERMINATE;
+ int ccfh_midcall_cap = 3600;
++/* EasyIMS: run event_route[ims_charging:outofcredit] (or the KEMI
++ * event_callback) this many seconds before the module ends a call; 0: off */
++int outofcredit_warning = 0;
++int outofcredit_route = -1;
++str outofcredit_callback = STR_NULL;
+ 
+ /** module functions */
+ static int mod_init(void);
+@@ -182,6 +188,8 @@
+ 	{"node_func", PARAM_INT, &cfg.node_func}, /* node functionality */
+ 	{"ccfh_midcall", PARAM_INT, &ccfh_midcall}, /* EasyIMS */
+ 	{"ccfh_midcall_cap", PARAM_INT, &ccfh_midcall_cap}, /* EasyIMS */
++	{"outofcredit_warning", PARAM_INT, &outofcredit_warning}, /* EasyIMS */
++	{"event_callback", PARAM_STR, &outofcredit_callback}, /* EasyIMS (KEMI) */
+ 	{0, 0, 0}
+ };
+ 
+@@ -259,6 +267,27 @@
+ 			   "second\n");
+ 		return 0;
+ 	}
++	if(outofcredit_warning < 0) {
++		LM_ERR("outofcredit_warning: invalid value - must be 0 (off) or "
++			   "seconds\n");
++		return 0;
++	}
++	if(outofcredit_callback.len <= 0) {
++		/* Kamailio's cfg parser takes no '_' before the ':' of an
++		 * event_route name: of event_route[ims_charging:outofcredit] it
++		 * skips "ims_" (and echoes it to stdout) and registers the route
++		 * as "charging:outofcredit". Look for both names. */
++		outofcredit_route = route_lookup(&event_rt, "ims_charging:outofcredit");
++		if(outofcredit_route < 0 || event_rt.rlist[outofcredit_route] == NULL)
++			outofcredit_route = route_lookup(&event_rt, "charging:outofcredit");
++		if(outofcredit_route >= 0 && event_rt.rlist[outofcredit_route] == NULL)
++			outofcredit_route = -1;
++	}
++	if(outofcredit_warning > 0 && outofcredit_route < 0
++			&& outofcredit_callback.len <= 0) {
++		LM_WARN("outofcredit_warning is set but there is no "
++				"event_route[ims_charging:outofcredit] - no warnings\n");
++	}
+ 
+ 	init_custom_user(custom_user_spec.s ? &custom_user_avp : 0);
+ 	init_app_provided_party(
+--- a/src/modules/ims_charging/ro_session_hash.h
++++ b/src/modules/ims_charging/ro_session_hash.h
+@@ -89,6 +89,11 @@
+ 	int ro_timer_buffer;
+ 	str sub_id; /* EasyIMS: custom_user_avp's identity (shm), or empty */
+ 	int ccfh_continued; /* EasyIMS: uncharged after a failed CCR-Update */
++	/* EasyIMS: the module ends the call at oc_end (ticks), when oc_end_set;
++	 * oc_warned: the out-of-credit warning route ran */
++	unsigned int oc_end;
++	int oc_end_set;
++	int oc_warned;
+ };
+ 
+ /*! entries in the main ro_session table */
+--- a/src/modules/ims_charging/ro_timer.c
++++ b/src/modules/ims_charging/ro_timer.c
+@@ -19,12 +19,22 @@
+ #include "ims_charging_mod.h"
+ #include "ims_charging_stats.h"
+ #include "../../core/counters.h"
++/* EasyIMS: event_route[ims_charging:outofcredit] */
++#include "../ims_dialog/dlg_hash.h"
++#include "../../core/action.h"
++#include "../../core/route.h"
++#include "../../core/fmsg.h"
++#include "../../core/kemi.h"
++#include "../../core/usr_avp.h"
+ 
+ extern int interim_request_credits;
+ extern int ro_timer_buffer;
+ extern int ro_db_mode;
+ extern int ccfh_midcall;	 /* EasyIMS */
+ extern int ccfh_midcall_cap; /* EasyIMS */
++extern int outofcredit_warning;	  /* EasyIMS */
++extern int outofcredit_route;	  /* EasyIMS */
++extern str outofcredit_callback; /* EasyIMS */
+ extern ims_dlg_api_t dlgb;
+ extern struct ims_charging_counters_h ims_charging_cnts_h;
+ 
+@@ -298,6 +308,196 @@
+ 	}
+ }
+ 
++/* EasyIMS: is the out-of-credit warning on? */
++static int ro_oc_warning_on(void)
++{
++	return outofcredit_warning > 0
++		   && (outofcredit_route >= 0 || outofcredit_callback.len > 0);
++}
++
++/*!
++ * \brief EasyIMS: the module ends the call of a session in left seconds
++ * (its credit is final, or ccfh_midcall_cap). Remembers when, and with the
++ * out-of-credit warning on fires the timer at the warning point first (at
++ * once if less time is left). Called with the session locked, at the
++ * places that inserted the session's last timer; the caller takes the
++ * timer's reference when it returns 0.
++ */
++int ro_schedule_end(struct ro_session *ro_session, int left)
++{
++	int first;
++
++	if(left < 0)
++		left = 0;
++	ro_session->oc_end = get_ticks() + left;
++	ro_session->oc_end_set = 1;
++	first = left;
++	if(ro_oc_warning_on() && !ro_session->oc_warned)
++		first = (left > outofcredit_warning) ? left - outofcredit_warning : 0;
++	LM_DBG("Ro session [%.*s]: the call ends in %d seconds, timer in %d\n",
++			ro_session->ro_session_id.len, ro_session->ro_session_id.s, left,
++			first);
++	return insert_ro_timer(&ro_session->ro_tl, first);
++}
++
++static void ro_oc_avp_str(char *name, str *val)
++{
++	int_str avp_name, avp_val;
++
++	avp_name.s.s = name;
++	avp_name.s.len = strlen(name);
++	avp_val.s = *val;
++	if(add_avp(AVP_NAME_STR | AVP_VAL_STR, avp_name, avp_val) < 0)
++		LM_ERR("cannot add AVP %s\n", name);
++}
++
++/*!
++ * \brief EasyIMS: run event_route[ims_charging:outofcredit] (or the KEMI
++ * event_callback) for a session whose call the module ends in left
++ * seconds, in the timer process, with a faked message and the dialog's
++ * Call-ID and tags in AVPs, which are removed again afterwards (the
++ * route's own AVPs too). Called without locks; the caller holds the timer's
++ * reference.
++ */
++static void ro_run_outofcredit_route(struct ro_session *ro_session, int left)
++{
++	struct dlg_cell *dlg;
++	struct dlg_cell_out *out;
++	avp_list_t avps_from = 0, avps_to = 0;
++	avp_list_t *backup_from, *backup_to;
++	int_str avp_name, avp_val;
++	sip_msg_t *fmsg;
++	int backup_rt;
++	sr_kemi_eng_t *keng = NULL;
++	str evname = str_init("ims_charging:outofcredit");
++	str dir = str_init("orig");
++
++	if(outofcredit_callback.len > 0) {
++		keng = sr_kemi_eng_get();
++		if(keng == NULL) {
++			LM_DBG("event callback (%.*s) set, but no cfg engine\n",
++					outofcredit_callback.len, outofcredit_callback.s);
++			return;
++		}
++	}
++	if(faked_msg_init() < 0) {
++		LM_ERR("faked_msg_init() failed\n");
++		return;
++	}
++	dlg = dlgb.get_dlg_hash(ro_session->dlg_h_entry, ro_session->dlg_h_id);
++	if(dlg == NULL) {
++		LM_DBG("no dialog for Ro session [%.*s] - no warning\n",
++				ro_session->ro_session_id.len, ro_session->ro_session_id.s);
++		return;
++	}
++	if(dlg->state == DLG_STATE_DELETED) {
++		LM_DBG("the call of Ro session [%.*s] is over - no warning\n",
++				ro_session->ro_session_id.len, ro_session->ro_session_id.s);
++		dlgb.release_dlg(dlg);
++		return;
++	}
++	if(ro_session->direction == RO_TERM_DIRECTION) {
++		dir.s = "term";
++		dir.len = 4;
++	} else if(ro_session->direction == RO_FWD_DIRECTION) {
++		dir.s = "fwd";
++		dir.len = 3;
++	}
++
++	backup_from = set_avp_list(AVP_TRACK_FROM | AVP_CLASS_USER, &avps_from);
++	backup_to = set_avp_list(AVP_TRACK_TO | AVP_CLASS_USER, &avps_to);
++
++	ro_oc_avp_str("ro_callid", &dlg->callid);
++	ro_oc_avp_str("ro_from_tag", &dlg->from_tag);
++	lock_get(dlg->dlg_out_entries_lock);
++	for(out = dlg->dlg_entry_out.first; out; out = out->next) {
++		if(!out->deleted && out->to_tag.len > 0)
++			break;
++	}
++	if(out)
++		ro_oc_avp_str("ro_to_tag", &out->to_tag);
++	lock_release(dlg->dlg_out_entries_lock);
++	dlgb.release_dlg(dlg);
++	avp_name.s.s = "ro_remaining";
++	avp_name.s.len = 12;
++	avp_val.n = left;
++	if(add_avp(AVP_NAME_STR, avp_name, avp_val) < 0)
++		LM_ERR("cannot add AVP ro_remaining\n");
++	ro_oc_avp_str("ro_direction", &dir);
++
++	LM_DBG("running event_route[ims_charging:outofcredit] for call [%.*s], "
++		   "%d seconds left\n",
++			ro_session->callid.len, ro_session->callid.s, left);
++	fmsg = faked_msg_next();
++	fmsg->parsed_orig_ruri_ok = 0;
++	backup_rt = get_route_type();
++	set_route_type(EVENT_ROUTE);
++	if(keng != NULL) {
++		if(sr_kemi_route(keng, fmsg, EVENT_ROUTE, &outofcredit_callback,
++				   &evname)
++				< 0) {
++			LM_ERR("error running event route kemi callback\n");
++		}
++	} else {
++		run_top_route(event_rt.rlist[outofcredit_route], fmsg, 0);
++	}
++	set_route_type(backup_rt);
++
++	destroy_avp_list(&avps_from);
++	destroy_avp_list(&avps_to);
++	set_avp_list(AVP_TRACK_FROM | AVP_CLASS_USER, backup_from);
++	set_avp_list(AVP_TRACK_TO | AVP_CLASS_USER, backup_to);
++}
++
++/*!
++ * \brief EasyIMS: the timer of a session whose call the module ends at
++ * oc_end fired: at the warning point (runs the warning route, once), early
++ * (a RAR re-armed it), or at the end.
++ * \return 1: end the call now; 0: the timer is set again, or the call is
++ * over and the fired timer's reference was released
++ */
++static int ro_end_step(struct ro_session *ro_session)
++{
++	struct ro_session_entry *ro_session_entry;
++	unsigned int now;
++	int left, next, ret;
++
++	now = get_ticks();
++	left = (ro_session->oc_end > now) ? (int)(ro_session->oc_end - now) : 0;
++	if(ro_oc_warning_on() && !ro_session->oc_warned
++			&& left <= outofcredit_warning) {
++		ro_session->oc_warned = 1;
++		ro_run_outofcredit_route(ro_session, left);
++		now = get_ticks();
++		left = (ro_session->oc_end > now) ? (int)(ro_session->oc_end - now)
++										  : 0;
++	}
++	if(left <= 0)
++		return 1;
++
++	next = left;
++	if(ro_oc_warning_on() && !ro_session->oc_warned
++			&& left > outofcredit_warning)
++		next = left - outofcredit_warning;
++	ro_session_entry = &(ro_session_table->entries[ro_session->h_entry]);
++	ro_session_lock(ro_session_table, ro_session_entry);
++	if(ro_session->active < 0 || ro_session->ccr_sent) {
++		/* the call ended meanwhile */
++		unref_ro_session_unsafe(ro_session, 1, ro_session_entry);
++		ro_session_unlock(ro_session_table, ro_session_entry);
++		return 0;
++	}
++	ret = insert_ro_timer(&ro_session->ro_tl, next);
++	ro_session_unlock(ro_session_table, ro_session_entry);
++	if(ret != 0) {
++		LM_CRIT("unable to insert timer for Ro Session [%.*s] - ending the "
++				"call now\n",
++				ro_session->ro_session_id.len, ro_session->ro_session_id.s);
++		return 1;
++	}
++	return 0;
++}
++
+ void resume_ro_session_ontimeout(
+ 		struct interim_ccr *i_req, int timeout_or_error)
+ {
+@@ -379,7 +579,7 @@
+ 		counter_inc(ims_charging_cnts_h.ccfh_midcall_continued);
+ 		i_req->ro_session->ccfh_continued = 1;
+ 		i_req->ro_session->event_type = no_more_credit;
+-		if(insert_ro_timer(&i_req->ro_session->ro_tl, ccfh_midcall_cap) != 0) {
++		if(ro_schedule_end(i_req->ro_session, ccfh_midcall_cap) != 0) {
+ 			LM_CRIT("unable to insert timer for Ro Session [%.*s]\n",
+ 					i_req->ro_session->ro_session_id.len,
+ 					i_req->ro_session->ro_session_id.s);
+@@ -404,7 +604,7 @@
+ 				   "seconds\n",
+ 					i_req->new_credit);
+ 			i_req->ro_session->event_type = no_more_credit;
+-			ret = insert_ro_timer(&i_req->ro_session->ro_tl, i_req->new_credit);
++			ret = ro_schedule_end(i_req->ro_session, i_req->new_credit); /* EasyIMS */
+ 		} else {
+ 			int timer_timeout = i_req->new_credit;
+ 
+@@ -454,7 +654,7 @@
+ 					i_req->ro_session->callid.len, i_req->ro_session->callid.s,
+ 					what, whatsleft > 0 ? whatsleft : 0);
+ 		}
+-		if(whatsleft <= 0) {
++		if(whatsleft <= 0 && !ro_oc_warning_on()) {
+ 			// TODO we need to handle this situation more precisely.
+ 			// in case CCR times out, we get a call shutdown but the error message assumes it was due to a lack of credit.
+ 			//
+@@ -478,10 +678,12 @@
+ 			unref_ro_session(i_req->ro_session, 1, 1);
+ 			call_terminated = 1;
+ 		} else {
++			/* EasyIMS: with the warning on, also when nothing is left: the
++			 * timer process runs the warning route at once, then ends it */
+ 			LM_DBG("No more credit for user - letting call run out of money in "
+ 				   "[%i] seconds\n",
+ 					whatsleft);
+-			int ret = insert_ro_timer(&i_req->ro_session->ro_tl, whatsleft);
++			int ret = ro_schedule_end(i_req->ro_session, whatsleft); /* EasyIMS */
+ 			if(ret != 0) {
+ 				LM_CRIT("unable to insert timer for Ro Session [%.*s]\n",
+ 						i_req->ro_session->ro_session_id.len,
+@@ -541,6 +743,12 @@
+ 	//		return;
+ 	//	}
+ 
++	/* EasyIMS: a call the module ends at oc_end (ro_schedule_end()) */
++	if(ro_session->event_type == no_more_credit && ro_session->oc_end_set) {
++		if(ro_end_step(ro_session) == 0)
++			return;
++		goto end_call;
++	}
+ 
+ 	if(ro_session->is_final_allocation) {
+ 		now = get_current_time_micro();
+@@ -638,6 +846,7 @@
+ 					   "session.\n");
+ 	}
+ 
++end_call:
+ 	/* EasyIMS: unless the call ended already, end it; then release the
+ 	 * fired timer's reference, which dlg_terminated() does not (see
+ 	 * resume_ro_session_ontimeout()) */
+--- a/src/modules/ims_charging/ro_timer.h
++++ b/src/modules/ims_charging/ro_timer.h
+@@ -92,4 +92,8 @@
+ void resume_ro_session_ontimeout(
+ 		struct interim_ccr *i_req, int timeour_or_error);
+ 
++/* EasyIMS: the module ends the call of a session (locked) in left seconds */
++struct ro_session;
++int ro_schedule_end(struct ro_session *ro_session, int left);
++
+ #endif /* RO_TIMER_H */

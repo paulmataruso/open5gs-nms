@@ -1,0 +1,99 @@
+ims_usrloc_scscf: the reference the expiry timer takes on a contact is given
+back when a REGISTER, an explicit de-registration or an RTR changes the
+contact's state meanwhile. EasyIMS change, not upstream.
+
+When a contact's time is up, the timer moves it to
+CONTACT_EXPIRE_PENDING_NOTIFY and takes a reference on it, so the contact
+outlives the reg-event NOTIFY; the reference was given back only when the
+timer itself moved the contact on to CONTACT_DELETED. A REGISTER in that
+window put the contact back to CONTACT_VALID, an explicit de-registration or
+an RTR to CONTACT_DELETE_PENDING or CONTACT_DELETED; the timer then never
+saw the contact in the expiry states again, the reference stayed, and the
+contact outlived the last link from its IMPU: in memory and in the database
+`contact` table for ever, linked to no IMPU, never deleted (about 1.5% of
+the contacts of a re-REGISTER/de-registration/RTR stress test whose
+contacts expire in 10 s).
+
+The contact now carries expiry_ref (1 while the timer holds that reference;
+last member of ucontact_t, so older modules' offsets do not change). The
+timer, on each pass, gives the reference back to a contact that has left
+CONTACT_EXPIRE_PENDING_NOTIFY and CONTACT_NOTIFY_READY, and deletes only
+through that flag, once. A contact registered again between the timer
+collecting it and deleting it (state valid) is no longer marked deleted.
+
+--- a/src/modules/ims_usrloc_scscf/udomain.c
++++ b/src/modules/ims_usrloc_scscf/udomain.c
+@@ -314,6 +314,24 @@
+ 			lock_contact_slot_i(i);
+ 			contact_ptr = contact_list->slot[i].first;
+ 			while(contact_ptr) {
++				/* EasyIMS: the reference taken at the expiry belongs to the
++				 * states CONTACT_EXPIRE_PENDING_NOTIFY and
++				 * CONTACT_NOTIFY_READY. A REGISTER or an explicit
++				 * de-registration (or an RTR) that overwrote the state
++				 * since then (the contact is valid again, or deleted) left
++				 * that reference with nobody to give it back: the contact
++				 * stayed in memory and in the database for ever, linked to
++				 * no IMPU. Give it back here. */
++				if(contact_ptr->expiry_ref
++						&& contact_ptr->state != CONTACT_EXPIRE_PENDING_NOTIFY
++						&& contact_ptr->state != CONTACT_NOTIFY_READY) {
++					LM_DBG("contact [%.*s] left the expiry states (now %s): "
++						   "giving back the expiry reference\n",
++							contact_ptr->c.len, contact_ptr->c.s,
++							get_contact_state_as_string(contact_ptr->state));
++					contact_ptr->expiry_ref = 0;
++					unref_contact_unsafe(contact_ptr);
++				}
+ 				if(num_expired_contacts >= numcontacts) {
+ 					LM_WARN("we don't have enough space to expire all contacts "
+ 							"in this pass - will continue in next pass\n");
+@@ -399,6 +417,7 @@
+ 								contact_ptr->aor.len, contact_ptr->aor.s,
+ 								contact_ptr->c.len, contact_ptr->c.s);
+ 						contact_ptr->state = CONTACT_EXPIRE_PENDING_NOTIFY;
++						contact_ptr->expiry_ref = 1;
+ 						ref_contact_unsafe(contact_ptr);
+ 						expired_contacts[num_expired_contacts] = contact_ptr;
+ 						num_expired_contacts++;
+@@ -470,7 +489,13 @@
+ 						expired_contacts[i]->aor.s, expired_contacts[i]->c.len,
+ 						expired_contacts[i]->c.s);
+ 			} else {
+-				if(expired_contacts[i]->state != CONTACT_DELAYED_DELETE) {
++				if(expired_contacts[i]->state == CONTACT_VALID) {
++					/* EasyIMS: registered again since it was collected */
++					LM_DBG("contact [%.*s] is valid again: not deleting it\n",
++							expired_contacts[i]->c.len,
++							expired_contacts[i]->c.s);
++				} else if(expired_contacts[i]->state
++						  != CONTACT_DELAYED_DELETE) {
+ 					LM_DBG("Setting contact state from '%s' to CONTACT_DELETED "
+ 						   "for contact [%.*s](%.*s)\n",
+ 							get_contact_state_as_string(
+@@ -480,7 +505,10 @@
+ 							expired_contacts[i]->c.len,
+ 							expired_contacts[i]->c.s);
+ 					expired_contacts[i]->state = CONTACT_DELETED;
+-					unref_contact_unsafe(expired_contacts[i]);
++					if(expired_contacts[i]->expiry_ref) {
++						expired_contacts[i]->expiry_ref = 0;
++						unref_contact_unsafe(expired_contacts[i]);
++					}
+ 				} else {
+ 					LM_DBG("deleting contact [%.*s](%.*s)\n",
+ 							expired_contacts[i]->aor.len,
+--- a/src/modules/ims_usrloc_scscf/usrloc.h
++++ b/src/modules/ims_usrloc_scscf/usrloc.h
+@@ -392,6 +392,11 @@
+ 
+ 	struct ucontact *next; /*!< Next contact in the linked list */
+ 	struct ucontact *prev; /*!< Previous contact in the linked list */
++
++	/*! EasyIMS: 1 while the expiry timer holds a reference on this contact
++	 * (taken when it moves to CONTACT_EXPIRE_PENDING_NOTIFY, given back when
++	 * the timer deletes it). Kept at the end of the structure. */
++	int expiry_ref;
+ } ucontact_t;
+ 
+ /*! \brief Informations related to a contact (used mainly for passing data around */

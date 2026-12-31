@@ -1,0 +1,102 @@
+ims_qos: count lost signalling paths (statistic ims_qos.signalling_lost).
+EasyIMS addition, not upstream (master d19465636a has no such counter).
+
+The P-CSCF's Rx session for a registration subscribes to the signalling
+path status. The PCRF reports the path lost with a RAR
+whose Specific-Action is INDICATION_OF_LOSS_OF_BEARER or
+INDICATION_OF_RELEASE_OF_BEARER (TS 29.214 4.4.6.3), or ends it with an
+ASR when the IP-CAN session carrying the signalling ends. Either way the
+P-CSCF ends the registration's session and the UE has to register again.
+
+ims_qos counted ASRs ("asrs", for every session) but nothing told a lost
+signalling path apart. signalling_lost counts each signalling session
+reported lost, once whatever the PCRF sends after (a RAR and then an ASR,
+or both Specific-Actions in one RAR). EasyIMS shows it on the Health page
+as "Rx signalling lost" and counts it in the Overview's errors, as it does
+with N5's n5_signalling_lost. An ASR on a signalling session is now
+logged at INFO with its Abort-Cause.
+
+--- a/src/modules/ims_qos/ims_qos_stats.c
++++ b/src/modules/ims_qos/ims_qos_stats.c
+@@ -79,6 +79,10 @@
+ 				"total number of registration AARs"},
+ 		{&ims_qos_cnts_h.asrs, "asrs", 0, 0, 0,
+ 				"total number of registration ASRs"},
++		{&ims_qos_cnts_h.signalling_lost, "signalling_lost", 0, 0, 0,
++				"signalling paths the PCRF reported lost (RAR loss or "
++				"release of the signalling bearer, or ASR), once per "
++				"session"},
+ 		{&ims_qos_cnts_h.successful_registration_aars,
+ 				"successful_registration_aars", 0, 0, 0,
+ 				"total number of successful registration AARs"},
+--- a/src/modules/ims_qos/ims_qos_stats.h
++++ b/src/modules/ims_qos/ims_qos_stats.h
+@@ -18,6 +18,7 @@
+ 	counter_handle_t failed_registration_aars;
+ 	counter_handle_t registration_aars;
+ 	counter_handle_t asrs;
++	counter_handle_t signalling_lost;
+ 	counter_handle_t successful_registration_aars;
+ 	counter_handle_t active_registration_rx_sessions;
+ 	counter_handle_t media_aar_avg_response_time;
+--- a/src/modules/ims_qos/rx_asr.c
++++ b/src/modules/ims_qos/rx_asr.c
+@@ -65,6 +65,14 @@
+ 
+ extern struct ims_qos_counters_h ims_qos_cnts_h;
+ 
++void rx_count_signalling_lost(rx_authsessiondata_t *data)
++{
++	if(data->signalling_lost_counted)
++		return;
++	data->signalling_lost_counted = 1;
++	counter_inc(ims_qos_cnts_h.signalling_lost);
++}
++
+ /*
+  * Called upon receipt of an ASR. Terminates the user session and returns the ASA.
+  * Terminates the corresponding dialog
+@@ -98,8 +106,14 @@
+ 
+ 
+ 	p_session_data = (rx_authsessiondata_t *)session->u.auth.generic_data;
+-	if(p_session_data->subscribed_to_signaling_path_status) {
++	if(p_session_data && p_session_data->subscribed_to_signaling_path_status) {
+ 		LM_DBG("This is a subscription to signalling status\n");
++		/* the IP-CAN session carrying the UE's signalling ended:
++		 * the registration's Rx session ends with it */
++		LM_INFO("PCRF aborted signalling Rx session [%.*s] (Abort-Cause "
++				"%u)\n",
++				session->id.len, session->id.s, code);
++		rx_count_signalling_lost(p_session_data);
+ 	} else {
+ 		LM_DBG("This is a normal media bearer -  bearer is released by CDP "
+ 			   "callbacks\n");
+--- a/src/modules/ims_qos/rx_authdata.h
++++ b/src/modules/ims_qos/rx_authdata.h
+@@ -112,10 +112,15 @@
+ 	 * without bearer */
+ 	unsigned int released_media;
+ 	time_t release_deadline; /* when released_media still there end the session */
++	/* the loss of this signalling path was counted (signalling_lost) */
++	int signalling_lost_counted;
+ 	flow_description_t *first_current_flow_description;
+ 	flow_description_t *first_new_flow_description;
+ } rx_authsessiondata_t;
+ 
++/* Counts a signalling path the PCRF reported lost, once per session. */
++void rx_count_signalling_lost(rx_authsessiondata_t *data);
++
+ int create_new_regsessiondata(str *domain, str *aor, str *ip, int ip_version,
+ 		int recv_port, unsigned short recv_proto, str *via_host,
+ 		unsigned short via_port, unsigned short via_proto,
+--- a/src/modules/ims_qos/rx_rar.c
++++ b/src/modules/ims_qos/rx_rar.c
+@@ -273,6 +273,7 @@
+ 					/* TS 29.214 4.4.6.3: the AF may terminate the session */
+ 					LM_INFO("signalling bearer of Rx session [%.*s] lost\n",
+ 							auth->id.len, auth->id.s);
++					rx_count_signalling_lost(data);
+ 					data->released_media = ALL_MEDIA;
+ 					data->release_deadline = time(NULL);
+ 				} else {

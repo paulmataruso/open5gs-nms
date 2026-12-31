@@ -11,6 +11,8 @@ interface FullRestoreSelectionModalProps {
   categories: BackupCategoryInfo[];
   createdAt?: string;
   presentModules: string[];
+  coreStack?: 'legacy' | 'easycore';
+  hostCoreStack?: 'legacy' | 'easycore';
   onClose: () => void;
   // Called once the restore pipeline reaches a terminal 'complete' state
   // with no top-level failure, so the parent can refresh its backup list.
@@ -54,7 +56,7 @@ function StatusIcon({ success, skipped }: { success: boolean; skipped: boolean }
 }
 
 export const FullRestoreSelectionModal: React.FC<FullRestoreSelectionModalProps> = ({
-  uploadId, categories, createdAt, presentModules, onClose, onRestored,
+  uploadId, categories, createdAt, presentModules, coreStack, hostCoreStack, onClose, onRestored,
 }) => {
   // Escape closes this dialog. Its backdrop already closes on click, which
   // has no keyboard equivalent -- and a focusable backdrop would be worse.
@@ -152,6 +154,15 @@ export const FullRestoreSelectionModal: React.FC<FullRestoreSelectionModalProps>
             </h2>
             {createdAt && (
               <p className="text-xs text-nms-text-dim">Backup taken: {new Date(createdAt).toLocaleString()}</p>
+            )}
+            {coreStack && hostCoreStack && coreStack !== hostCoreStack && phase === 'selecting' && (
+              <p className="text-xs text-nms-amber mt-1 max-w-xl">
+                This backup came from a host running the {coreStack === 'easycore' ? 'EasyCore' : 'stock Open5GS'} core;
+                this host runs {hostCoreStack === 'easycore' ? 'EasyCore' : 'stock Open5GS'}. Restoring is supported —
+                {hostCoreStack === 'easycore'
+                  ? ' EasyCore reads the stock configs as they are.'
+                  : ' the stock core ignores EasyCore-only settings (logging a warning for each), so those settings do not take effect.'}
+              </p>
             )}
           </div>
           {phase !== 'running' && (

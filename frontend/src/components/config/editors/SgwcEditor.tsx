@@ -1,3 +1,6 @@
+import { useCoreStack } from '../../../hooks/useCoreStack';
+import { useConfigStore } from '../../../stores';
+import { RestartCounterToggle } from './EasycoreSettings';
 import { useState } from 'react';
 import { Plus, X, AlertTriangle, Info, Map } from 'lucide-react';
 import type { AllConfigs } from '../../../types';
@@ -49,6 +52,8 @@ function parseHexList(v: string): string | string[] {
 }
 
 export function SgwcEditor({ configs, onChange, onEditSgwu }: Props): JSX.Element {
+  const isEasycore = useCoreStack()?.stack === 'easycore';
+  const loadedConfigs = useConfigStore((st) => st.loadedConfigs);
   const fullYaml = configs.sgwc;
   const sgwc = fullYaml?.sgwc || {};
 
@@ -419,6 +424,11 @@ export function SgwcEditor({ configs, onChange, onEditSgwu }: Props): JSX.Elemen
           </button>
         </div>
       </div>
+
+      {isEasycore && (
+        <RestartCounterToggle nf="sgwc" gtpc={sgwc.gtpc} loaded={loadedConfigs?.sgwc?.sgwc?.gtpc?.restart_counter}
+          onChange={(v) => updateSgwc({ gtpc: { ...sgwc.gtpc, restart_counter: v } })} />
+      )}
 
       <LoggerSection logger={fullYaml.logger || {}} onChange={updateLogger} />
     </div>

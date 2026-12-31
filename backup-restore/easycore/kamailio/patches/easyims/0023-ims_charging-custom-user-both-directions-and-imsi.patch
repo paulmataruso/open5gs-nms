@@ -1,0 +1,140 @@
+ims_charging: custom_user_avp for terminating CCRs too, and IMSI
+identities. EasyIMS change, not upstream.
+
+custom_user_avp set the subscription identity (Subscription-Id and
+User-Name) of originating CCRs only; a terminating CCR always took the
+called party. It is now the identity of the CCR in either direction, and
+the CCR-Updates and the CCR-Termination of the session send the same
+identity (they took it from the asserted or called identity again, so a
+custom identity was lost after the CCR-Initial). In originating CCRs it
+stays the calling party, as before.
+
+A value "imsi:<digits>" is sent as Subscription-Id-Type END_USER_IMSI (1)
+with the digits as Subscription-Id-Data and User-Name; it is not used as
+the calling party. tel: values stay END_USER_E164 (strip_plus_from_e164
+applies), anything else END_USER_SIP_URI, as before. Origin-Host and
+Origin-Realm are not touched.
+
+The identity is kept with the Ro session in shared memory. With db_mode
+it is not written to the database (a session restored from it falls back
+to the asserted or called identity).
+
+--- a/src/modules/ims_charging/ims_ro.c
++++ b/src/modules/ims_charging/ims_ro.c
+@@ -146,7 +146,14 @@
+ static void format_subscription_id(
+ 		str *subscription_id, int *subscription_id_type)
+ {
+-	if(strncasecmp(subscription_id->s, "tel:", 4) == 0) {
++	if(subscription_id->len > 5
++			&& strncasecmp(subscription_id->s, "imsi:", 5) == 0) {
++		/* EasyIMS: an "imsi:<digits>" custom_user_avp value is an
++		 * END_USER_IMSI identity, sent (and as User-Name) as the digits */
++		*subscription_id_type = Subscription_Type_IMSI;
++		subscription_id->s += 5;
++		subscription_id->len -= 5;
++	} else if(strncasecmp(subscription_id->s, "tel:", 4) == 0) {
+ 		*subscription_id_type = Subscription_Type_MSISDN;
+ 		subscription_id->s += 4;
+ 		subscription_id->len -= 4;
+@@ -753,7 +760,10 @@
+ 
+ 	event_type = 0;
+ 
+-	if(ro_session->direction == RO_ORIG_DIRECTION) {
++	if(ro_session->sub_id.len > 0) {
++		/* EasyIMS: the custom_user_avp identity of the CCR-Initial */
++		subscr.id = ro_session->sub_id;
++	} else if(ro_session->direction == RO_ORIG_DIRECTION) {
+ 		subscr.id = ro_session->asserted_identity;
+ 
+ 
+@@ -1083,7 +1093,10 @@
+ 
+ 	event_type = 0;
+ 
+-	if(ro_session->direction == RO_ORIG_DIRECTION) {
++	if(ro_session->sub_id.len > 0) {
++		/* EasyIMS: the custom_user_avp identity of the CCR-Initial */
++		subscr.id = ro_session->sub_id;
++	} else if(ro_session->direction == RO_ORIG_DIRECTION) {
+ 		subscr.id = ro_session->asserted_identity;
+ 
+ 
+@@ -1289,6 +1302,8 @@
+ 	int cc_event_number = 0; //According to IOT tests this should start at 0
+ 	int cc_event_type = RO_CC_START;
+ 	int free_called_asserted_identity = 0;
++	str custom_user = {0, 0};
++	int have_custom_user = 0;
+ 
+ 	sdp_session_cell_t *msg_sdp_session;
+ 	sdp_stream_cell_t *msg_sdp_stream;
+@@ -1312,7 +1327,16 @@
+ 	}
+ 
+ 	//getting asserted identity
+-	if(get_custom_user(msg, &asserted_identity) == -1) {
++	/* EasyIMS: custom_user_avp is the subscription identity (Subscription-Id,
++	 * User-Name) in either direction; it was used for originating CCRs only.
++	 * It stays the calling party of originating CCRs, as before, except an
++	 * imsi: value, which is no party address. */
++	have_custom_user = (get_custom_user(msg, &custom_user) == 0);
++	if(have_custom_user && dir != RO_TERM_DIRECTION
++			&& !(custom_user.len > 5
++					&& strncasecmp(custom_user.s, "imsi:", 5) == 0)) {
++		asserted_identity = custom_user;
++	} else {
+ 		if((asserted_identity = cscf_get_asserted_identity(msg, 0)).len == 0) {
+ 			LM_DBG("No P-Asserted-Identity hdr found. Using From hdr for "
+ 				   "asserted_identity\n");
+@@ -1337,7 +1361,10 @@
+ 		free_called_asserted_identity = 1;
+ 	}
+ 
+-	if(dir == RO_ORIG_DIRECTION) {
++	if(have_custom_user) {
++		/* EasyIMS: see above */
++		subscription_id = custom_user;
++	} else if(dir == RO_ORIG_DIRECTION) {
+ 		subscription_id.s = asserted_identity.s;
+ 		subscription_id.len = asserted_identity.len;
+ 
+@@ -1416,6 +1443,15 @@
+ 	}
+ 	LM_DBG("new session created\n");
+ 
++	if(have_custom_user) {
++		/* EasyIMS: the CCR-Updates and the CCR-Termination send the same
++		 * identity (they took it from the asserted or called identity) */
++		if(shm_str_dup(&new_session->sub_id, &custom_user) != 0) {
++			SHM_MEM_ERROR;
++			goto error;
++		}
++	}
++
+ 	if(sr_kemi_eng_get()) {
+ 		str *tmp = shm_malloc(sizeof(str));
+ 		if(tmp == NULL) {
+--- a/src/modules/ims_charging/ro_session_hash.c
++++ b/src/modules/ims_charging/ro_session_hash.c
+@@ -183,6 +183,9 @@
+ 	if(ro_session->origin_host.s && (ro_session->origin_host.len > 0)) {
+ 		shm_free(ro_session->origin_host.s);
+ 	}
++	if(ro_session->sub_id.s) { /* EasyIMS */
++		shm_free(ro_session->sub_id.s);
++	}
+ 
+ 	shm_free(ro_session);
+ }
+--- a/src/modules/ims_charging/ro_session_hash.h
++++ b/src/modules/ims_charging/ro_session_hash.h
+@@ -87,6 +87,7 @@
+ 	unsigned int ccr_sent;
+ 	str origin_host;
+ 	int ro_timer_buffer;
++	str sub_id; /* EasyIMS: custom_user_avp's identity (shm), or empty */
+ };
+ 
+ /*! entries in the main ro_session table */

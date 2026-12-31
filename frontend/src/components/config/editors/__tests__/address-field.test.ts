@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   addressToText, textToAddress, isAddressList, firstAddress, firstOf, asList,
 } from '../address-field';
+import { rememberBoundAddress, addressReplacedByDev } from '../address-field';
 
 /**
  * Open5GS's scalar-or-list convention.
@@ -133,5 +134,25 @@ describe('asList', () => {
 
   it('keeps 0 as a one-element list', () => {
     expect(asList(0)).toEqual([0]);
+  });
+});
+
+describe('address replaced by an interface binding', () => {
+  it('gives back the address that dev replaced, list shape intact', () => {
+    rememberBoundAddress('t.list', { address: ['10.0.1.155'] });
+    rememberBoundAddress('t.list', { dev: 'eth0' });
+    expect(addressReplacedByDev('t.list')).toEqual(['10.0.1.155']);
+  });
+
+  it('does not overwrite the remembered address with an empty one', () => {
+    rememberBoundAddress('t.empty', { address: '10.0.1.175' });
+    rememberBoundAddress('t.empty', { address: '' });
+    rememberBoundAddress('t.empty', { address: [] });
+    expect(addressReplacedByDev('t.empty')).toBe('10.0.1.175');
+  });
+
+  it('is empty when no address was ever bound', () => {
+    rememberBoundAddress('t.none', { dev: 'eth0' });
+    expect(addressReplacedByDev('t.none')).toBe('');
   });
 });

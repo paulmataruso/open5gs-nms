@@ -1,0 +1,24 @@
+diff --git a/src/smf/gsm-sm.c b/src/smf/gsm-sm.c
+index 7e5e8d2bd..e12755f45 100644
+--- a/src/smf/gsm-sm.c
++++ b/src/smf/gsm-sm.c
+@@ -1178,7 +1178,18 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
+             break;
+ 
+         default:
+-            ogs_error("Not implemented(type:%d)", gtp2_message->h.type);
++            if (gtp2_message->h.type == OGS_GTP2_CREATE_SESSION_REQUEST_TYPE) {
++                smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
++                ogs_error("Late/overlapping Create Session Request for an "
++                        "already-operational session [IMSI:%s,APN:%s]",
++                        smf_ue ? smf_ue->imsi_bcd : "(unknown)",
++                        sess->session.name);
++                ogs_gtp2_send_error_message(gtp_xact, sess->sgw_s5c_teid,
++                        OGS_GTP2_CREATE_SESSION_RESPONSE_TYPE,
++                        OGS_GTP2_CAUSE_LATE_OVERLAPPING_REQUEST);
++            } else {
++                ogs_error("Not implemented(type:%d)", gtp2_message->h.type);
++            }
+         }
+         break;
+ 

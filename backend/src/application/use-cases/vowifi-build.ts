@@ -1,5 +1,7 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { EASYCORE_PINS } from '../../config/easycore-pins';
+import type { StackName } from '../../domain/services/easycore-stack';
 
 const execFileAsync = promisify(execFile);
 
@@ -35,6 +37,63 @@ export const RUNTIME_BIN_DIR = '/opt/vectorcore';
 export const VECTORCORE_EPDG_CONFIG_DIR = '/etc/vectorcore/epdg';
 export const VECTORCORE_AAA_CONFIG_DIR = '/etc/vectorcore/aaa';
 
+// ─── EasyCore stack (stack.json says 'easycore') ─────────────────────────────
+// On an easycore host the ePDG is EasyCore-ePDG at EASYCORE_PINS.EPDG_REF and
+// the AAA is that repo's vendored deploy/aaa (upstream pin + its patches),
+// built by backup-restore/easycore/build-epdg.sh into a stage and installed
+// with install-stage.sh (atomic rename). The NMS's own Go/BPF/Erlang sed patch
+// stack above (VECTORCORE_PATCH_REV) does NOT apply to it: the fork covers
+// LocalIPFor/ListenAddr, detectNAT's SPI, the half-open reaper and both AAA
+// fixes; the NATTSrcPort workaround is dropped (it only papered over the
+// detectNAT bug); handoverIP is the fork's behaviour (it requests the UE's
+// address on handover, which the EasyCore SMF honours). Two NMS patches remain
+// and live in backup-restore/easycore/patches/epdg/: the scoped XFRM cleanup
+// (B1: the fork flushed the WHOLE host's XFRM state on every start) and the
+// uplink ringbuf (the PGW is on this host; in-kernel redirect cannot reach it).
+//
+// Bump EASYCORE_EPDG_PATCH_REV with build-epdg.sh's NMS_PATCH_REV whenever
+// patches/epdg changes; vowifi-build-easycore.test.ts fails if they drift.
+export const EASYCORE_EPDG_PATCH_REV = 1;
+export const EASYCORE_EPDG_STAGE_DIR = '/opt/easycore-stage/epdg';
+export const EASYCORE_EPDG_WORK_DIR = '/opt/easycore-src/epdg';
+// Written by the stage (it is in FILES), so whichever path installed the
+// binaries (the migration's install-stage.sh or this module's Install), the
+// live file describes what is on disk. The staleness check reads it.
+export const EASYCORE_EPDG_BUILD_INFO = '/etc/open5gs-nms/easycore-epdg.build-info';
+// GTPv2-C Restart Counter persistence (gtp.restart_counter_file).
+export const EASYCORE_EPDG_STATE_DIR = '/var/lib/epdg/state';
+export const EASYCORE_EPDG_RESTART_COUNTER_FILE = `${EASYCORE_EPDG_STATE_DIR}/restart-counter`;
+// Where Install on an easycore host keeps install-stage.sh's rollback material.
+export const EASYCORE_EPDG_BACKUP_ROOT = '/etc/open5gs-nms/easycore-backups';
+
+/** Pure: parse the key=value build-info the stage writes. */
+export function parseEasycoreEpdgBuildInfo(text: string | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of (text ?? '').split('\n')) {
+    const i = line.indexOf('=');
+    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return out;
+}
+
+/** Pure: is an installed easycore build (its build-info) out of date against the pins? */
+export function easycoreEpdgBuildStale(info: Record<string, string>): boolean {
+  return info.epdg_ref !== EASYCORE_PINS.EPDG_REF || info.nms_patch_rev !== String(EASYCORE_EPDG_PATCH_REV);
+}
+
+/**
+ * The host command that builds the easycore ePDG + AAA stage. repoDir is the
+ * open5gs-nms checkout on the HOST (the compose project's working_dir); the
+ * build script lives there because it is shared with bootstrap-fresh-host.sh.
+ * Stage-only: nothing live is touched. validateConfig, when given, is a host
+ * path of an epdg.yaml the staged binary checks with `epdg -validate`.
+ */
+export function easycoreEpdgStageBuildCommand(repoDir: string, validateConfig?: string): string[] {
+  const args = ['bash', `${repoDir}/backup-restore/easycore/build-epdg.sh`, '--stage', EASYCORE_EPDG_STAGE_DIR, '--work', EASYCORE_EPDG_WORK_DIR, '--jobs', '2'];
+  if (validateConfig) args.push('--validate-config', validateConfig);
+  return args;
+}
+
 export const VOWIFI_BUILD_STEPS = [
   'preparing', 'installing_apt_deps', 'installing_vectorcore_epdg', 'installing_vectorcore_aaa', 'verifying',
 ] as const;
@@ -47,7 +106,8 @@ export type VowifiBuildStep = typeof VOWIFI_BUILD_STEPS[number];
 // certs) is a separate step, done by configureVowifi() in vowifi-controller.ts, not
 // here — same split the archived osmo-epdg build used (build produces binaries +
 // the pristine example config as a template; Configure patches that template).
-export function buildVowifiScript(): string {
+export function buildVowifiScript(opts: { stack?: StackName; repoDir?: string } = {}): string {
+  if (opts.stack === 'easycore') return buildEasycoreVowifiScript(opts.repoDir);
   return `#!/bin/bash
 set -e
 echo "==STEP:preparing=="
@@ -824,6 +884,44 @@ mkdir -p /var/log/vectorcore/aaa
 echo "==STEP:verifying=="
 test -x ${RUNTIME_BIN_DIR}/epdg/bin/epdg
 test -x ${RUNTIME_BIN_DIR}/aaa/bin/vectorcore-aaa
+echo "==STEP:done=="
+`;
+}
+
+// Install on an easycore host: build the stage with the shared build script,
+// then install it with install-stage.sh (atomic same-directory rename, a
+// backup that install-stage.sh rollback undoes). The running units keep their
+// old inode until the caller (Configure/Start) restarts them. Same step
+// markers as the legacy script, so the controller's progress polling and
+// verifyInstall() work unchanged; build-epdg.sh's own markers are prefixed
+// "epdg_" and never "done".
+function buildEasycoreVowifiScript(repoDir?: string): string {
+  if (!repoDir || !repoDir.startsWith('/') || /[\s'"$`\\]/.test(repoDir)) {
+    throw new Error(`EasyCore VoWiFi install needs the open5gs-nms checkout path on the host (got ${JSON.stringify(repoDir)})`);
+  }
+  const buildCmd = easycoreEpdgStageBuildCommand(repoDir).join(' ');
+  return `#!/bin/bash
+set -euo pipefail
+echo "==STEP:preparing=="
+mkdir -p ${BUILD_WORKDIR}
+test -f ${repoDir}/backup-restore/easycore/build-epdg.sh || { echo "ERROR: ${repoDir}/backup-restore/easycore/build-epdg.sh not found"; exit 1; }
+
+echo "==STEP:installing_apt_deps=="
+echo "==STEP:installing_vectorcore_epdg=="
+${buildCmd}
+
+echo "==STEP:installing_vectorcore_aaa=="
+backup=${EASYCORE_EPDG_BACKUP_ROOT}/vowifi-install-$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p ${EASYCORE_EPDG_BACKUP_ROOT}
+bash ${repoDir}/backup-restore/easycore/install-stage.sh install ${EASYCORE_EPDG_STAGE_DIR} "$backup"
+echo "rollback: bash ${repoDir}/backup-restore/easycore/install-stage.sh rollback $backup"
+mkdir -p ${VECTORCORE_EPDG_CONFIG_DIR} ${VECTORCORE_AAA_CONFIG_DIR} /var/log/vectorcore/epdg /var/log/vectorcore/aaa ${EASYCORE_EPDG_STATE_DIR}
+
+echo "==STEP:verifying=="
+test -x ${RUNTIME_BIN_DIR}/epdg/bin/epdg
+test -x ${RUNTIME_BIN_DIR}/aaa/bin/vectorcore-aaa
+${RUNTIME_BIN_DIR}/epdg/bin/epdg -v
+grep -q '^epdg_ref=${EASYCORE_PINS.EPDG_REF}$' ${EASYCORE_EPDG_BUILD_INFO}
 echo "==STEP:done=="
 `;
 }

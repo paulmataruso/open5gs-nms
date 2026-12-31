@@ -1,0 +1,38 @@
+ims_registrar_scscf: answer a reg-event SUBSCRIBE with this S-CSCF as
+Contact. EasyIMS fix, not upstream.
+
+subscribe_to_reg() put the subscribed IMPU in the 200 OK's Contact, so the
+subscriber's in-dialog SUBSCRIBEs (refresh, un-SUBSCRIBE) were addressed to
+the IMPU and routed through the home domain, i.e. the I-CSCF, which has no
+dialog state and relayed them to itself once the IMPU was de-registered
+(seen live: 483 Too Many Hops after 70 hops). TS 24.229 5.4.2.1.1 step 3
+lets the S-CSCF set the Contact to an identifier generated within the
+S-CSCF; the module already uses its scscf_name for the NOTIFY and PUBLISH
+Contact. Subsequent SUBSCRIBEs find their subscription by Call-ID and tags,
+not by the Request-URI, so nothing else changes.
+
+--- a/src/modules/ims_registrar_scscf/registrar_notify.c
++++ b/src/modules/ims_registrar_scscf/registrar_notify.c
+@@ -1375,8 +1375,12 @@
+ 
+ 		ret = CSCF_RETURN_TRUE;
+ 		LM_DBG("Sending 200 OK to subscribing user\n");
++		/* EasyIMS: this S-CSCF, not the IMPU, is the dialog's remote
++		 * target (TS 24.229 5.4.2.1.1 step 3; the NOTIFYs already carry
++		 * it). With the IMPU, in-dialog SUBSCRIBEs went to the home
++		 * domain's I-CSCF instead of back here. */
+ 		subscribe_reply(
+-				msg, 200, MSG_REG_SUBSCRIBE_OK, &expires, &presentity_uri);
++				msg, 200, MSG_REG_SUBSCRIBE_OK, &expires, &scscf_name_str);
+ 
+ 		if(event_type == IMS_REGISTRAR_SUBSCRIBE
+ 				|| event_type == IMS_REGISTRAR_SUBSEQUENT_SUBSCRIBE) {
+@@ -1427,7 +1431,7 @@
+ 		ret = CSCF_RETURN_TRUE;
+ 		LM_DBG("Sending 200 OK to subscribing user\n");
+ 		subscribe_reply(
+-				msg, 200, MSG_REG_UNSUBSCRIBE_OK, &expires, &presentity_uri);
++				msg, 200, MSG_REG_UNSUBSCRIBE_OK, &expires, &scscf_name_str);
+ 	}
+ 
+ doneorerror:

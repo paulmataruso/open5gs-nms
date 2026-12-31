@@ -1,3 +1,4 @@
+import { useCoreStack } from '../../hooks/useCoreStack';
 import { useCallback, useEffect, useState } from 'react';
 import { clsx } from 'clsx';
 import { Activity, Users, Wifi, AlertTriangle, Play, Square, Zap, Clock, Radio, Shield, ShieldCheck, ShieldOff, Globe, PhoneCall, Phone, MessageSquare, Smartphone, Lock } from 'lucide-react';
@@ -168,6 +169,7 @@ function BlockGenButton({ icon: Icon, label, count, disabled, blockTitle, unbloc
 }
 
 export function DashboardPage(): JSX.Element {
+  const coreStack = useCoreStack();
   const statuses = useServiceStore((s) => s.statuses) || [];
   const fetchStatuses = useServiceStore((s) => s.fetchStatuses);
   const fetchSubscribers = useSubscriberStore((s) => s.fetchSubscribers);
@@ -1083,9 +1085,23 @@ export function DashboardPage(): JSX.Element {
       {/* Service Status Table */}
       <div className="nms-card">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-sm font-semibold font-display uppercase tracking-wider text-nms-text-dim">
-            Network Functions
-          </h2>
+          <div className="flex items-baseline gap-3 flex-wrap">
+            <h2 className="text-sm font-semibold font-display uppercase tracking-wider text-nms-text-dim">
+              Network Functions
+            </h2>
+            {coreStack && (
+              <span
+                className="text-xs text-nms-text-dim"
+                title={coreStack.stack === 'easycore'
+                  ? `EasyCore-gOpen5GS ${coreStack.pins.CORE_REF ?? ''}${coreStack.migratedAt ? ` — installed ${coreStack.migratedAt}` : ''}`
+                  : 'The stock Open5GS packages'}
+              >
+                Core: {coreStack.stack === 'easycore'
+                  ? <>EasyCore <code className="font-mono">{(coreStack.pins.CORE_REF ?? '').slice(0, 7)}</code></>
+                  : 'stock Open5GS'}
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <div className="status-dot-active" />
             <span className="text-xs text-nms-text-dim">{activeCount} active</span>

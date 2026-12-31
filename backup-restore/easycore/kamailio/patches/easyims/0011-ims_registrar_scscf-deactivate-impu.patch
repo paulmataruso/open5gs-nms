@@ -1,0 +1,241 @@
+ims_registrar_scscf: regscscf.deactivate_impu, network-initiated
+de-registration with the reg-event "deactivated". EasyIMS addition, not
+upstream.
+
+The S-CSCF keeps the service profile (the iFC) it got at registration and,
+in 6.0.5, keeps it when the UE registers again; EasyIMS drops the stored
+registrations when the HSS's default iFC changed (scscf-profile-reset).
+Until now the UEs were not told: they stayed registered at the P-CSCF and
+in their own view, unreachable through the S-CSCF until their next
+re-registration.
+
+regscscf.deactivate_impu ends an IMPU's contacts the way regscscf.dereg_impu
+does, but its reg-event NOTIFYs carry the contact state "terminated" with
+the event "deactivated" (TS 24.229 5.4.1.5): the P-CSCF removes the
+registration, and the UE starts an initial registration (TS 24.229
+5.1.1.7), which loads the new profile. dereg_impu and Cx RTR keep
+"unregistered". The new RPC answers 404 for an IMPU that is not registered
+and returns the number of contacts ended. scscf-profile-reset calls it from
+the S-CSCF's ExecStop when the default iFC changed.
+
+The reg-event workers build each NOTIFY's (full) reginfo when they send
+it, from usrloc; by then an ended contact is gone, and dereg_impu's
+NOTIFYs listed no contact at all (seen on the reference lab). The RPC therefore
+passes the contact as explicitly ended, as a UE's own de-registration
+does, and the notification remembers the event, so the contact is listed
+with "deactivated" (a UE's own de-registration keeps "expired").
+
+--- a/src/modules/ims_registrar_scscf/reg_rpc.c
++++ b/src/modules/ims_registrar_scscf/reg_rpc.c
+@@ -31,13 +31,22 @@
+ 
+ extern usrloc_api_t ul;
+ 
+-static void reg_rpc_dereg_impu(rpc_t *rpc, void *ctx)
++static const char *reg_rpc_deactivate_impu_doc[2] = {
++		"EasyIMS: end an IMPU's registration and tell its reg-event "
++		"subscribers it was deactivated, so the UE registers again",
++		0};
++
++/* EasyIMS: dereg_impu's body, with the reg-event that the NOTIFYs carry.
++ * With IMS_REGISTRAR_CONTACT_DEACTIVATED the caller is told when the
++ * IMPU is not registered here and how many contacts were ended. */
++static void reg_rpc_end_impu(rpc_t *rpc, void *ctx, int event)
+ {
+ 	str impu;
+ 	int res;
+ 	udomain_t *domain;
+ 	struct impurecord *impu_rec;
+ 	impu_contact_t *impucontact;
++	int ended = 0;
+ 
+ 	if(rpc->scan(ctx, "S", &impu) < 1) {
+ 		rpc->fault(ctx, 400, "required IMPU argument");
+@@ -58,6 +67,8 @@
+ 		LM_ERR("Trying to de-register '%.*s' Not found in usrloc\n", impu.len,
+ 				impu.s);
+ 		ul.unlock_udomain(domain, &impu);
++		if(event == IMS_REGISTRAR_CONTACT_DEACTIVATED)
++			rpc->fault(ctx, 404, "IMPU not found");
+ 		return;
+ 	}
+ 
+@@ -69,17 +80,44 @@
+ 		impucontact->contact->state = CONTACT_DELETE_PENDING;
+ 		if(impu_rec->shead) {
+ 			//send NOTIFY to all subscribers of this IMPU.
+-			notify_subscribers(impu_rec, impucontact->contact, 0, 0,
+-					IMS_REGISTRAR_CONTACT_UNREGISTERED);
++			if(event == IMS_REGISTRAR_CONTACT_DEACTIVATED) {
++				/* EasyIMS: the NOTIFY is built once the contact is gone;
++				 * listed as ended, it still carries it, "deactivated" */
++				str ended_contact = impucontact->contact->c;
++				notify_subscribers(impu_rec, impucontact->contact,
++						&ended_contact, 1, event);
++			} else {
++				notify_subscribers(
++						impu_rec, impucontact->contact, 0, 0, event);
++			}
+ 		}
+ 		impucontact->contact->state = CONTACT_DELETED;
+ 		ul.unlock_contact_slot_i(impucontact->contact->sl);
+ 		impucontact = impucontact->next;
++		ended++;
+ 	}
+ 
+ 	ul.unlock_udomain(domain, &impu);
++	if(event == IMS_REGISTRAR_CONTACT_DEACTIVATED) {
++		LM_INFO("IMPU <%.*s> deactivated: %d contact(s) ended, reg-event "
++				"subscribers notified\n",
++				impu.len, impu.s, ended);
++		rpc->add(ctx, "d", ended);
++	}
++}
++
++static void reg_rpc_dereg_impu(rpc_t *rpc, void *ctx)
++{
++	reg_rpc_end_impu(rpc, ctx, IMS_REGISTRAR_CONTACT_UNREGISTERED);
++}
++
++static void reg_rpc_deactivate_impu(rpc_t *rpc, void *ctx)
++{
++	reg_rpc_end_impu(rpc, ctx, IMS_REGISTRAR_CONTACT_DEACTIVATED);
+ }
+ 
+ rpc_export_t reg_rpc[] = {
+ 		{"regscscf.dereg_impu", reg_rpc_dereg_impu, reg_rpc_dereg_impu_doc, 0},
++		{"regscscf.deactivate_impu", reg_rpc_deactivate_impu,
++				reg_rpc_deactivate_impu_doc, 0},
+ 		{0, 0, 0, 0}};
+--- a/src/modules/ims_registrar_scscf/registrar_notify.c
++++ b/src/modules/ims_registrar_scscf/registrar_notify.c
+@@ -546,6 +546,7 @@
+ 			//richard: we only use reg unreg expired and refresh
+ 		case IMS_REGISTRAR_CONTACT_UNREGISTERED:
+ 		case IMS_REGISTRAR_CONTACT_DEREGISTERED:
++		case IMS_REGISTRAR_CONTACT_DEACTIVATED:
+ 		case IMS_REGISTRAR_CONTACT_UNREGISTERED_IMPLICIT:
+ 		case IMS_REGISTRAR_CONTACT_REGISTERED:
+ 		case IMS_REGISTRAR_CONTACT_REFRESHED:
+@@ -1804,6 +1805,7 @@
+ 					num_explit_dereg_contact);
+ 			if(n) {
+ 				n->_d = _t;
++				n->explit_dereg_event = event_type;
+ 				LM_DBG("Notification exists - about to add it\n");
+ 				add_notification(n);
+ 			} else {
+@@ -1885,6 +1887,7 @@
+ static str r_refreshed = {"refreshed", 9};
+ static str r_expired = {"expired", 7};
+ static str r_unregistered = {"unregistered", 12};
++static str r_deactivated = {"deactivated", 11};
+ static str contact_s = {"\t\t<contact id=\"%p\" state=\"%.*s\" event=\"%.*s\" "
+ 						"expires=\"%d\">\n",
+ 		59};
+@@ -1906,14 +1909,18 @@
+ static str uri_e = {"</uri>\n", 7};
+ 
+ static void process_xml_for_explit_dereg_contact(
+-		str *buf, str *pad, str explit_dereg_contact)
++		str *buf, str *pad, str explit_dereg_contact, int event_type)
+ {
++	/* EasyIMS: a contact the network deactivated says so */
++	str event = event_type == IMS_REGISTRAR_CONTACT_DEACTIVATED
++						? r_deactivated
++						: r_expired;
+ 
+ 	LM_DBG("Processing XML for explicit dereg contact address: <%.*s>\n",
+ 			explit_dereg_contact.len, explit_dereg_contact.s);
+ 
+ 	sprintf(pad->s, contact_s_q.s, 1, r_terminated.len, r_terminated.s,
+-			r_expired.len, r_expired.s, 0);
++			event.len, event.s, 0);
+ 
+ 	pad->len = strlen(pad->s);
+ 	STR_APPEND(*buf, *pad);
+@@ -2016,7 +2023,8 @@
+  */
+ str generate_reginfo_full(udomain_t *_t, str *impu_list, int num_impus,
+ 		str *explit_dereg_contact, str *watcher_contact,
+-		int num_explit_dereg_contact, unsigned int reginfo_version)
++		int num_explit_dereg_contact, unsigned int reginfo_version,
++		int explit_dereg_event)
+ {
+ 	str x = {0, 0};
+ 	str buf, pad;
+@@ -2137,8 +2145,8 @@
+ 			LM_DBG("Scrolling through list of provided "
+ 				   "num_explit_dereg_contact: [%.*s]\n",
+ 					explit_dereg_contact[k].len, explit_dereg_contact[k].s);
+-			process_xml_for_explit_dereg_contact(
+-					&buf, &pad, explit_dereg_contact[k]);
++			process_xml_for_explit_dereg_contact(&buf, &pad,
++					explit_dereg_contact[k], explit_dereg_event);
+ 		}
+ 
+ 		impucontact = r->linked_contacts.head;
+@@ -2245,7 +2253,8 @@
+ 		if( //richard we only use expired and unregistered
+ 				(event_type == IMS_REGISTRAR_CONTACT_EXPIRED
+ 						|| event_type == IMS_REGISTRAR_CONTACT_UNREGISTERED
+-						|| event_type == IMS_REGISTRAR_CONTACT_DEREGISTERED)) {
++						|| event_type == IMS_REGISTRAR_CONTACT_DEREGISTERED
++						|| event_type == IMS_REGISTRAR_CONTACT_DEACTIVATED)) {
+ 			//check if impu record has any other active contacts - if not then set this to terminated - if so then keep this active
+ 			//check if asserted is present in any of the path headers
+ 
+@@ -2301,6 +2310,13 @@
+ 					event = r_unregistered;
+ 					expires = 0;
+ 					break;
++				case IMS_REGISTRAR_CONTACT_DEACTIVATED:
++					/* EasyIMS: the UE starts an initial registration
++					 * (TS 24.229 5.1.1.7) */
++					state = r_terminated;
++					event = r_deactivated;
++					expires = 0;
++					break;
+ 				default:
+ 					state = r_active;
+ 					event = r_registered;
+@@ -2533,7 +2549,8 @@
+ 
+ 	content = generate_reginfo_full(domain, n->impus, n->num_impus,
+ 			n->explit_dereg_contact, &n->watcher_contact,
+-			n->num_explit_dereg_contact, n->reginfo_s_version);
++			n->num_explit_dereg_contact, n->reginfo_s_version,
++			n->explit_dereg_event);
+ 
+ 	if(content.len > MAX_REGINFO_SIZE) {
+ 		LM_ERR("content size (%d) exceeds MAX_REGINFO_SIZE (%d)!\n",
+--- a/src/modules/ims_registrar_scscf/registrar_notify.h
++++ b/src/modules/ims_registrar_scscf/registrar_notify.h
+@@ -82,6 +82,7 @@
+ 
+ 	str *explit_dereg_contact;
+ 	int num_explit_dereg_contact;
++	int explit_dereg_event; /**< EasyIMS: the event of the ended contacts */
+ 
+ 	struct _reg_notification *next; /**< next notification in the list	*/
+ 	struct _reg_notification *prev; /**< previous notification in the list	*/
+@@ -123,6 +124,9 @@
+ 	IMS_REGISTRAR_CONTACT_UNREGISTERED_IMPLICIT, /**< User unregistered implicitly, ie not via explicit deregister	*/
+ 	IMS_REGISTRAR_SUBSEQUENT_SUBSCRIBE,
+ 	IMS_REGISTRAR_CONTACT_DEREGISTERED, /**< User's registration was terminated with RTR				*/
++	/* EasyIMS: the network ended the registration and expects the UE to
++	 * register again (reg-info event "deactivated", TS 24.229 5.4.1.5) */
++	IMS_REGISTRAR_CONTACT_DEACTIVATED,
+ } IMS_Registrar_events_enum_t;
+ 
+ extern IMS_Registrar_events_enum_t IMS_Registrar_events;
+@@ -149,7 +153,8 @@
+ 
+ str generate_reginfo_full(udomain_t *_t, str *impu_list, int new_subscription,
+ 		str *explit_dereg_contact, str *watcher_contact,
+-		int num_explit_dereg_contact, unsigned int reginfo_version);
++		int num_explit_dereg_contact, unsigned int reginfo_version,
++		int explit_dereg_event);
+ 
+ str get_reginfo_partial(impurecord_t *r, ucontact_t *c, int event_type,
+ 		unsigned int reginfo_version);

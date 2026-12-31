@@ -1,0 +1,15 @@
+[Unit]
+Description=Kamailio SMSC (SMS over IMS)
+After=network.target mariadb.service kamailio-scscf.service
+
+[Service]
+Type=simple
+RuntimeDirectory=kamailio_smsc
+RuntimeDirectoryMode=0755
+ExecStartPre=/bin/mkdir -p /run/kamailio_smsc
+ExecStart=/usr/sbin/kamailio -f /etc/kamailio_smsc/kamailio_smsc.cfg -m 32 -M 1024 -DD -E -e
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

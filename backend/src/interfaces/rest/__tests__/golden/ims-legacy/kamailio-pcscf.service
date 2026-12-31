@@ -1,0 +1,15 @@
+[Unit]
+Description=Kamailio P-CSCF SIP Server
+After=network.target mariadb.service named.service rtpengine-daemon.service kamailio-icscf.service kamailio-scscf.service
+
+[Service]
+Type=simple
+RuntimeDirectory=kamailio_pcscf
+RuntimeDirectoryMode=0755
+ExecStartPre=/bin/mkdir -p /run/kamailio_pcscf
+ExecStart=/usr/sbin/kamailio -f /etc/kamailio_pcscf/kamailio_pcscf.cfg -m 32 -M 1024 -DD -E -e
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

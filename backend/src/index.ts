@@ -20,6 +20,7 @@ import { ApplyConfigUseCase } from './application/use-cases/apply-config';
 import { MmeMobilitySupportUseCase } from './application/use-cases/mme-mobility-support';
 import { HighAvailabilityUseCase } from './application/use-cases/high-availability';
 import { createHighAvailabilityRouter } from './interfaces/rest/high-availability-controller';
+import { createEasycoreRouter } from './interfaces/rest/easycore-controller';
 import { buildMmeDupReleaseAccessBearersPatchScript } from './application/use-cases/mme-dup-release-access-bearers-patch';
 import { ServiceMonitorUseCase } from './application/use-cases/service-monitor';
 import { SubscriberManagementUseCase } from './application/use-cases/subscriber-management';
@@ -880,6 +881,7 @@ async function main() {
   app.use('/api/vectorcore-smsc', createVectorcoreSmscRouter(logger, auditLogger));
   app.use('/api/ims',        createImsRouter(subscriberRepo, logger, auditLogger, imsCallStatsMonitor));
   app.use('/api/vowifi',     createVowifiRouter(logger, auditLogger));
+  app.use('/api/easycore',   createEasycoreRouter(logger, auditLogger));
   app.use('/api/secgw',      createSecgwRouter(logger, auditLogger));
   app.use('/api/pstn',       createPstnRouter(subscriberRepo, config.mongodbUri, logger, auditLogger, hostExecutor));
   app.use('/api/asterisk-2g', createAsterisk2gRouter(subscriberRepo, config.mongodbUri, logger, auditLogger));

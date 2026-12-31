@@ -1,0 +1,40 @@
+diff --git a/src/smf/gx-path.c b/src/smf/gx-path.c
+index 92f22647c..66760e376 100644
+--- a/src/smf/gx-path.c
++++ b/src/smf/gx-path.c
+@@ -198,6 +198,35 @@ void smf_gx_send_ccr(smf_sess_t *sess, ogs_pool_id_t xact_id,
+ 
+         ogs_debug("    Allocate new session: [%s]", sess_data->gx_sid);
+ 
++        /*
++         * Pin the very first (INITIAL_REQUEST) Gx CCR to the PCRF peer
++         * explicitly via Destination-Host, rather than leaving it to
++         * freeDiameter's realm + Auth-Application-Id candidate selection.
++         * Subsequent CCRs on this same session already do this further
++         * below (learned from the first CCA's own Origin-Host) -- the gap
++         * is only here, on the very first request, before any response has
++         * been seen yet. This deployment's freeDiameter config advertises
++         * multiple peers sharing this same realm (pcrf/aaa/ocs all use
++         * cnf_diamrlm), and at least one of them also advertises the Gx
++         * Application-Id in its own CER -- confirmed live via a real Gx
++         * CCR for this exact session-id pattern captured mid-flight tagged
++         * to that other peer's connection instead of PCRF's, with PCRF's
++         * own log then showing it never arrived there at all, leaving the
++         * session hung until the UE's own GTP retransmit timer gave up and
++         * tore the whole attach down. PCRF's identity is always
++         * "pcrf." + this SMF's configured Diameter realm in this
++         * deployment's own naming convention -- not read from a dedicated
++         * smf.yaml key since none exists for it.
++         */
++        {
++            char pcrf_host[256];
++            ogs_snprintf(pcrf_host, sizeof(pcrf_host), "pcrf.%s",
++                    fd_g_config->cnf_diamrlm);
++            sess_data->peer_host = (os0_t)ogs_strdup(pcrf_host);
++            if (!sess_data->peer_host)
++                ogs_error("ogs_strdup() for peer_host failed");
++        }
++
+         /*
+          * Save Session-Id to SMF Session Context
+          *

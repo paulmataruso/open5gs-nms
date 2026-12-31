@@ -125,13 +125,25 @@ export function SeppEditor({ configs, onChange }: Props): JSX.Element {
     updatePeer({ n32f: { ...peer.n32f, ...partial } });
   };
 
+  type ServingRow = { plmn_id?: { mcc?: string; mnc?: string } };
+  const servingPlmns: ServingRow[] = Array.isArray(sepp.serving) ? sepp.serving : [];
+  const setServing = (rows: ServingRow[]) => updateSepp({ serving: rows });
+  // The 5G core's first PLMN, offered as a one-click serving entry.
+  const amfPlmn = configs.amf?.amf?.plmn_support?.[0]?.plmn_id;
+  const corePlmn = amfPlmn?.mcc && amfPlmn?.mnc ? { mcc: String(amfPlmn.mcc), mnc: String(amfPlmn.mnc) } : null;
+
   const setTlsEnabled = (enabled: boolean) => {
     updateSepp({
       n32: {
         server: [{ ...n32Server, scheme: enabled ? 'https' : 'http', n32f: { ...n32f, scheme: enabled ? 'https' : 'http' } }],
         client: { sepp: [{ ...peer, uri: peer.uri, n32f: peer.n32f }] },
       },
-      default: enabled ? { ...sepp.default, tls: TLS_PATHS } : undefined,
+      // Keep whatever TLS paths the file already names (the stock install uses
+      // sepp1.key/sepp1.crt/ca.crt); fill in the NMS-generated cert paths only
+      // when there are none. Turning TLS off leaves them in place: they are only
+      // read under https, and toggling back on must not swap the operator's
+      // certificates for different files.
+      default: sepp.default?.tls ? sepp.default : (enabled ? { ...sepp.default, tls: TLS_PATHS } : sepp.default),
     });
   };
 
@@ -142,6 +154,8 @@ export function SeppEditor({ configs, onChange }: Props): JSX.Element {
       const r = await seppApi.generateCerts(n32Server.sender);
       if (r.success && r.cert) {
         setExistingCert(r.cert);
+        // The generated cert is written to the NMS paths, so point the config at them.
+        if (tlsEnabled) updateSepp({ default: { ...sepp.default, tls: TLS_PATHS } });
         toast.success('Certificate generated — remember to Save & Apply so the paths take effect');
       } else {
         toast.error(r.error || 'Certificate generation failed');
@@ -387,6 +401,39 @@ export function SeppEditor({ configs, onChange }: Props): JSX.Element {
             </div>
           </div>
         )}
+      </div>
+
+      <div>
+        <h3 className="text-sm font-semibold font-display text-nms-accent mb-1">Serving PLMNs (our home network)</h3>
+        <p className="text-xs text-nms-text-dim mb-3">
+          The PLMNs this SEPP answers for. A request arriving from a roaming peer is relayed into
+          this network only when its target is in one of these PLMNs, so with none listed every
+          inbound N32 request is dropped.
+        </p>
+        <div className="space-y-2">
+          {servingPlmns.map((row, i) => (
+            <div key={i} className="flex items-center gap-2">
+              <input aria-label={`Serving PLMN ${i + 1} MCC`} className="nms-input font-mono text-sm w-24"
+                value={row.plmn_id?.mcc ?? ''} placeholder="MCC"
+                onChange={(e) => setServing(servingPlmns.map((r, j) => j === i ? { plmn_id: { ...r.plmn_id, mcc: e.target.value.trim() } } : r))} />
+              <input aria-label={`Serving PLMN ${i + 1} MNC`} className="nms-input font-mono text-sm w-24"
+                value={row.plmn_id?.mnc ?? ''} placeholder="MNC"
+                onChange={(e) => setServing(servingPlmns.map((r, j) => j === i ? { plmn_id: { ...r.plmn_id, mnc: e.target.value.trim() } } : r))} />
+              <button type="button" className="nms-btn-ghost text-xs" aria-label={`Remove serving PLMN ${i + 1}`}
+                onClick={() => setServing(servingPlmns.filter((_, j) => j !== i))}>Remove</button>
+            </div>
+          ))}
+          <div className="flex gap-2">
+            <button type="button" className="nms-btn-ghost text-xs"
+              onClick={() => setServing([...servingPlmns, { plmn_id: { mcc: '', mnc: '' } }])}>Add PLMN</button>
+            {corePlmn && !servingPlmns.some(r => r.plmn_id?.mcc === corePlmn.mcc && r.plmn_id?.mnc === corePlmn.mnc) && (
+              <button type="button" className="nms-btn-ghost text-xs"
+                onClick={() => setServing([...servingPlmns, { plmn_id: { mcc: corePlmn.mcc, mnc: corePlmn.mnc } }])}>
+                Add the core's PLMN ({corePlmn.mcc}-{corePlmn.mnc})
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       <div>

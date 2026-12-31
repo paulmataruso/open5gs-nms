@@ -1,0 +1,49 @@
+[%% ===========================================
+ %% vectorcore_aaa standalone config
+ %% ===========================================
+ {vectorcore_aaa,
+  [{diameter,
+    [{origin_host, "aaa.epc.mnc001.mcc001.3gppnetwork.org"},
+     {origin_realm, "epc.mnc001.mcc001.3gppnetwork.org"},
+     {vendor_id, 0},
+     {listen_ip, "127.0.0.11"},
+     {listen_port, 3868},
+     {proto, sctp},
+     {connect_timer, 30000},
+     {watchdog_timer, 30000},
+     {watchdog_config, [{okay, 3}, {suspect, 1}]},
+     {apps, [swm, s6b, swx]},
+     {peers, [
+       {epdg, [{host, "epdg.epc.mnc001.mcc001.3gppnetwork.org"}, {apps, [swm]}]},
+       {smf, [{host, "smf.epc.mnc001.mcc001.3gppnetwork.org"}, {apps, [s6b]}]},
+       {hss, [{host, "hss.epc.mnc001.mcc001.3gppnetwork.org"}, {ip, "127.0.0.8"}, {port, 3868}, {connect, true}, {apps, [swx]}]}
+     ]}
+    ]},
+   {eap_aka_prime_network_name, "wlan.epc.mnc001.mcc001.3gppnetwork.org"}
+  ]},
+ %% ===========================================
+ %% Lager logging config
+ %% ===========================================
+  {lager, [
+    {log_root, "/var/log/vectorcore/aaa"},
+    {colored, true},
+    {handlers,
+      [{lager_console_backend, [{level, info}]},
+      {lager_file_backend,
+        [{file, "console.log"}, {level, debug}, {size, 104857600}, {date, "$D0"}, {count, 10}]},
+      {lager_file_backend,
+        [{file, "error.log"}, {level, error}, {size, 104857600}, {date, "$D0"}, {count, 10}]}]},
+    {crash_log, "crash.log"},
+    {crash_log_msg_size, 65536},
+    {crash_log_size, 104857600},
+    {crash_log_date, "$D0"},
+    {crash_log_count, 10},
+    {error_logger_redirect, true}
+  ]},
+  {kernel, [
+   {logger, [{handler, debug, logger_std_h,
+              #{config => #{file => "/var/log/vectorcore/aaa/erlang.log"}}
+            }]
+    }
+  ]}
+].

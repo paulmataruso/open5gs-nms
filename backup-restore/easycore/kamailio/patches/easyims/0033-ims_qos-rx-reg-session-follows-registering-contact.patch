@@ -1,0 +1,80 @@
+ims_qos: a registration's Rx session follows the contact that registers,
+and ends when a contact holding one goes in any state. EasyIMS addition,
+not upstream (master d19465636a is the same).
+
+1. callback_pcscf_contact_cb sent no STR for a contact in state
+   REG_PENDING or REG_PENDING_AAR ("no QoS was ever successfully
+   registered"). The AAA of a successful AAR sets the contact to
+   REG_PENDING_AAR, so a contact whose REGISTER got the AAA and then
+   failed, or got another challenge, went with its session open at the
+   PCRF until the session's lifetime ran out. The STR now goes whenever the
+   contact holds an Rx session (rx_session_id, set by that AAA); a contact
+   without one sends none, as before.
+
+2. w_rx_aar_register() and the AAA callback looked the REGISTER's contact
+   up oldest first. A UE that registers again with new IPsec SAs keeps its
+   Via and Contact port (port-s) and sends the protected REGISTER from its
+   new port-c: pcscf_save_pending() adds a new pending contact for it (new
+   received port), and the contact it replaces matches the search by Via
+   port too. The older contact was found: its session was refreshed, the new
+   contact got none, and when the old contact was deleted after the 200 OK
+   its STR ended the UE's only registration session. From then on the PCRF
+   had no session to report the UE's access changes on or to end when the
+   UE's IP-CAN session went (patch 0031 worked around the second). Both
+   searches take the newest matching contact now (reverse_search), which is
+   the REGISTER's own: the new contact gets its own session, the old one's
+   ends with it.
+
+The P-CSCF config sends the AAR only for the REGISTER that answers the
+challenge (TS 23.228 5.2.2.3 step 15). Before, the first, unauthenticated
+REGISTER of each registration opened a session too, for a pending contact
+on its unprotected port that never registered: 1. now ends such a session
+when the contact expires, and the config no longer opens one.
+
+--- a/src/modules/ims_qos/ims_qos_mod.c
++++ b/src/modules/ims_qos/ims_qos_mod.c
+@@ -691,8 +691,12 @@
+ 
+ 	if(type == PCSCF_CONTACT_EXPIRE || type == PCSCF_CONTACT_DELETE) {
+ 		// we don't need to send STR if no QoS was ever successfully registered!
+-		if(must_send_str && (c->reg_state != PCONTACT_REG_PENDING)
+-				&& (c->reg_state != PCONTACT_REG_PENDING_AAR)) {
++		/* EasyIMS (patch 0033): that is when the contact holds no Rx
++		 * session. Its state does not tell: the AAA of a successful AAR sets
++		 * the contact to PENDING_AAR, and a contact whose REGISTER then
++		 * failed (or got a new challenge) goes in that state. Its session
++		 * stayed open at the PCRF until its lifetime ran out. */
++		if(must_send_str && c->rx_session_id.len > 0 && c->rx_session_id.s) {
+ 			LM_DBG("Received notification of contact (in state [%s] deleted "
+ 				   "for signalling bearer with  with Rx session ID: [%.*s]\n",
+ 					reg_state_to_string(c->reg_state), c->rx_session_id.len,
+@@ -1582,7 +1586,14 @@
+ 				contact_info.received_host.len = 0;
+ 				contact_info.reg_state = PCONTACT_ANY; //search for any state
+ 
+-				if(ul.get_pcontact(domain_t, &contact_info, &pcontact, 0)
++				/* EasyIMS (patch 0033): newest first. A UE that registers
++				 * again with new IPsec SAs keeps its Via port (port-s): the
++				 * REGISTER's own pending contact (new received port) and the
++				 * contact it replaces both match, and the older one was
++				 * found. Its session was refreshed, the new contact got
++				 * none, and the old contact's deletion after the 200 OK
++				 * ended the UE's only session. */
++				if(ul.get_pcontact(domain_t, &contact_info, &pcontact, 1)
+ 						!= 0) {
+ 					LM_ERR("This contact does not exist in PCSCF usrloc - "
+ 						   "error in cfg file\n");
+--- a/src/modules/ims_qos/rx_aar.c
++++ b/src/modules/ims_qos/rx_aar.c
+@@ -393,7 +393,10 @@
+ 		contact_info.via_prot = local_data->via_proto;
+ 		contact_info.reg_state = PCONTACT_ANY;
+ 
+-		if(ul.get_pcontact(domain_t, &contact_info, &pcontact, 0) != 0) {
++		/* EasyIMS (patch 0033): newest first, as in w_rx_aar_register(): the
++		 * search by the Via port (recv_mode 1) also matches the contact a
++		 * re-registration with new IPsec SAs replaces. */
++		if(ul.get_pcontact(domain_t, &contact_info, &pcontact, 1) != 0) {
+ 			LM_ERR("Shouldn't get here, can't find contact....\n");
+ 			ul.unlock_udomain(domain_t, &local_data->via_host,
+ 					local_data->via_port, local_data->via_proto);

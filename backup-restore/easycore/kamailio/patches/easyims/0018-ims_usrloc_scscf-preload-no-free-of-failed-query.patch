@@ -1,0 +1,49 @@
+ims_usrloc_scscf: preload_udomain() frees a contact or subscriber result
+only when the query returned one. EasyIMS addition, not upstream (master
+is the same as 6.0.5).
+
+When the query for an IMPU's contacts or subscribers failed,
+preload_udomain() freed the result pointer anyway: unset on the first
+IMPU, or the previous IMPU's result, already freed. db_mysql's
+free_result then crashed every S-CSCF child at start (seen on the reference lab: a
+schema mismatch made the subscriber query fail with "Unknown column
+'s.presentity_uri'", and three core dumps show SIGSEGV in
+db_mysql_free_result <- preload_udomain <- init_child). The pointers are
+now reset before each query and a failed query frees nothing; the IMPU is
+skipped with the error logged, as before.
+
+--- a/src/modules/ims_usrloc_scscf/usrloc_db.c
++++ b/src/modules/ims_usrloc_scscf/usrloc_db.c
+@@ -999,11 +999,16 @@
+ 			p_contact = query_buffer.s + query_contact.len;
+ 			snprintf(p_contact, impu_id_len + 1, "%d", impu_id);
+ 			query_buffer.len = query_contact.len + impu_id_len;
++			/* A failed query leaves no result (or one already freed):
++			 * freeing the previous IMPU's, or an unset pointer, crashed
++			 * the S-CSCF's children at start. */
++			contact_rs = NULL;
+ 			if(ul_dbf.raw_query(_c, &query_buffer, &contact_rs) != 0) {
+ 				LM_ERR("Unable to query DB for contacts associated with impu "
+ 					   "[%.*s]\n",
+ 						impu.len, impu.s);
+-				ul_dbf.free_result(_c, contact_rs);
++				if(contact_rs)
++					ul_dbf.free_result(_c, contact_rs);
+ 			} else {
+ 				if(RES_ROW_N(contact_rs) == 0) {
+ 					LM_DBG("no contacts associated with impu [%.*s]\n",
+@@ -1096,11 +1101,13 @@
+ 			p_subscriber = query_buffer.s + query_subscriber.len;
+ 			snprintf(p_subscriber, impu_id_len + 1, "%d", impu_id);
+ 			query_buffer.len = query_subscriber.len + impu_id_len;
++			subscriber_rs = NULL;
+ 			if(ul_dbf.raw_query(_c, &query_buffer, &subscriber_rs) != 0) {
+ 				LM_ERR("Unable to query DB for subscriber associated with impu "
+ 					   "[%.*s]\n",
+ 						impu.len, impu.s);
+-				ul_dbf.free_result(_c, subscriber_rs);
++				if(subscriber_rs)
++					ul_dbf.free_result(_c, subscriber_rs);
+ 				unlock_udomain(_d, &impu);
+ 				unref_subscription(subscription);
+ 				continue;

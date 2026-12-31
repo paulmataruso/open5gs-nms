@@ -1,0 +1,269 @@
+ims_dialog: dlg_set_timeout(seconds), a hard limit on how long a call
+lasts. EasyIMS change, not upstream. Applies on top of 0014.
+
+dlg_set_timeout(seconds), an integer or a pseudo-variable, usable in
+request, failure, onreply and branch routes (and from KEMI as
+KSR.ims_dialog.dlg_set_timeout(seconds)), sets the lifetime of the dialog
+of the current request or reply. It returns 1, or -1 when there is no
+dialog (or the value is not positive). EasyIMS uses it to end a call that
+goes on uncharged when the charging system cannot be reached at setup,
+in the route an INVITE resumes in after Ro_CCR()'s answer (t_continue()),
+where the dialog exists but is not confirmed yet.
+
+If the dialog is not confirmed, the lifetime counts from when it is (the
+200 OK). If it is confirmed already, its timer is set again: the call ends
+that many seconds from now. When the time is up ims_dialog ends the call
+as on its normal timeout: it sends a BYE both ways ("Reason:
+dialog_timeout") if the call is confirmed (ACKed). A 200 OK that is never
+ACKed is not sent BYEs (ims_dialog's behaviour, unchanged).
+
+The lifetime set this way is a hard limit: ims_dialog restarts a dialog's
+timer with its lifetime on every in-dialog request (it is an inactivity
+timeout), so a session-timer refresh would have pushed the end out again
+and again; the timer is now never restarted past the limit. Dialogs
+without dlg_set_timeout() behave as before.
+
+Which dialog: the current one (dlg_manage(), reply and failure routes),
+else the newest dialog with the message's Call-ID and tags. With
+detect_spirals 0 each pass of a spiral through the S-CSCF has its own
+dialog, and the route an INVITE resumes in after t_continue() has no
+current dialog; the pass being resumed is the newest (the next pass starts
+only when this one's INVITE is relayed), where a lookup by Call-ID and
+tags would find the oldest.
+
+The two new fields are added at the end of struct dlg_cell, so modules
+built against the old layout (e.g. the packaged ims_qos) still read the
+fields before them correctly. They are not written to the database
+(db_mode).
+
+--- a/src/modules/ims_dialog/dlg_handlers.c
++++ b/src/modules/ims_dialog/dlg_handlers.c
+@@ -1196,7 +1196,16 @@
+ 
+ 		if((new_state != DLG_STATE_EARLY)
+ 				&& (old_state != DLG_STATE_CONFIRMED || reset)) {
+-			if(update_dlg_timer(&dlg->tl, dlg->lifetime) == -1) {
++			/* EasyIMS: restart it, but never past dlg_set_timeout()'s end */
++			timeout = dlg->lifetime;
++			if(dlg->cap_end) {
++				unsigned int now = get_ticks();
++				if(dlg->cap_end <= now)
++					timeout = 0;
++				else if(dlg->cap_end - now < (unsigned int)timeout)
++					timeout = dlg->cap_end - now;
++			}
++			if(update_dlg_timer(&dlg->tl, timeout) == -1) {
+ 				LM_ERR("failed to update dialog lifetime\n");
+ 			} else {
+ 				dlg->dflags |= DLG_FLAG_CHANGED;
+@@ -1532,6 +1541,9 @@
+ 		if(dlg_db_mode == DB_MODE_REALTIME)
+ 			update_dialog_dbinfo(dlg);
+ 
++		/* EasyIMS: dlg_set_timeout()'s limit counts from here */
++		if(dlg->cap_set)
++			dlg->cap_end = get_ticks() + dlg->lifetime;
+ 		if(0 != insert_dlg_timer(&dlg->tl, dlg->lifetime)) {
+ 			LM_CRIT("Unable to insert dlg %p [%u:%u] on event %d [%d->%d] "
+ 					"with clid '%.*s' and tags '%.*s' \n",
+@@ -2109,6 +2121,75 @@
+ }
+ 
+ /*!
++ * \brief EasyIMS: the dialog of the current message for dlg_set_timeout():
++ * the context's (set by dlg_manage() and in reply and failure routes), else
++ * the newest one with its Call-ID and tags. get_dlg() returns the oldest:
++ * with detect_spirals 0 each pass of a spiral through the S-CSCF has its own
++ * dialog with the same Call-ID and tags, and in the route a suspended
++ * INVITE resumes in (t_continue(), e.g. after Ro_CCR()'s CCA) the context
++ * is reset; the pass being resumed is the newest, as the next pass starts
++ * only when its INVITE is relayed.
++ * \param msg SIP message
++ * \return dialog with a reference, or NULL
++ */
++static struct dlg_cell *dlg_get_msg_dialog_newest(sip_msg_t *msg)
++{
++	struct dlg_cell *dlg;
++	str callid, ftag, ttag;
++
++	dlg = dlg_get_ctx_dialog();
++	if(dlg != NULL)
++		return dlg;
++
++	if(pre_match_parse(msg, &callid, &ftag, &ttag, 0) < 0)
++		return NULL;
++	return get_dlg_newest(&callid, &ftag, &ttag);
++}
++
++/*!
++ * \brief EasyIMS: dlg_set_timeout(): set the lifetime of the current
++ * message's dialog to timeout seconds, as a hard limit: counted from its
++ * confirmation (from now if it is confirmed already) and not extended by
++ * in-dialog requests, which restart the timer with the lifetime. At the
++ * end ims_dialog ends the call as on its normal timeout (dlg_ontimeout():
++ * BYE both ways when confirmed).
++ * \return 1 on success, -1 when there is no dialog (or a bad timeout)
++ */
++int dlg_set_timeout(sip_msg_t *msg, int timeout)
++{
++	struct dlg_cell *dlg;
++	struct dlg_entry *d_entry;
++	int confirmed;
++
++	if(timeout <= 0) {
++		LM_ERR("invalid timeout %d\n", timeout);
++		return -1;
++	}
++	dlg = dlg_get_msg_dialog_newest(msg);
++	if(dlg == NULL) {
++		LM_DBG("no dialog\n");
++		return -1;
++	}
++	d_entry = &(d_table->entries[dlg->h_entry]);
++	dlg_lock(d_table, d_entry);
++	dlg->lifetime = timeout;
++	dlg->cap_set = 1;
++	dlg->dflags |= DLG_FLAG_CHANGED;
++	confirmed = (dlg->state == DLG_STATE_CONFIRMED_NA
++				 || dlg->state == DLG_STATE_CONFIRMED);
++	if(confirmed)
++		dlg->cap_end = get_ticks() + timeout;
++	dlg_unlock(d_table, d_entry);
++	if(confirmed && update_dlg_timer(&dlg->tl, timeout) < 0)
++		LM_ERR("failed to update the timer of dialog [%u:%u]\n", dlg->h_entry,
++				dlg->h_id);
++	LM_DBG("dialog [%u:%u] lifetime set to %d seconds (%s)\n", dlg->h_entry,
++			dlg->h_id, timeout, confirmed ? "from now" : "from confirmation");
++	dlg_release(dlg);
++	return 1;
++}
++
++/*!
+  * \brief Get dialog based on hash entry and id
+  * \param h_entry number of the hash table entry
+  * \param h_id id of the hash table entry
+--- a/src/modules/ims_dialog/dlg_handlers.h
++++ b/src/modules/ims_dialog/dlg_handlers.h
+@@ -212,6 +212,9 @@
+  */
+ struct dlg_cell *dlg_get_msg_dialog(sip_msg_t *msg);
+ 
++/* EasyIMS: dlg_set_timeout() */
++int dlg_set_timeout(sip_msg_t *msg, int timeout);
++
+ /*!
+  * \brief Get dialog based on hash entry and id
+  * \param h_entry number of the hash table entry
+--- a/src/modules/ims_dialog/dlg_hash.c
++++ b/src/modules/ims_dialog/dlg_hash.c
+@@ -1004,6 +1004,31 @@
+ }
+ 
+ /*!
++ * \brief EasyIMS: like get_dlg(), but the newest matching dialog that is
++ * not deleted (get_dlg() returns the oldest; see dlg_set_timeout())
++ * \return dialog with a reference, or NULL
++ */
++struct dlg_cell *get_dlg_newest(str *callid, str *ftag, str *ttag)
++{
++	struct dlg_cell *dlg, *found = NULL;
++	struct dlg_entry *d_entry;
++	unsigned int dir;
++
++	d_entry = &(d_table->entries[core_hash(callid, 0, d_table->size)]);
++	dlg_lock(d_table, d_entry);
++	for(dlg = d_entry->first; dlg; dlg = dlg->next) {
++		dir = DLG_DIR_NONE;
++		if(dlg->state != DLG_STATE_DELETED
++				&& match_dialog(dlg, callid, ftag, ttag, &dir) == 1)
++			found = dlg;
++	}
++	if(found)
++		ref_dlg_unsafe(found, 1);
++	dlg_unlock(d_table, d_entry);
++	return found;
++}
++
++/*!
+  * \brief Link a dialog structure
+  * \param dlg dialog
+  * \param dlg_out dialog out
+--- a/src/modules/ims_dialog/dlg_hash.h
++++ b/src/modules/ims_dialog/dlg_hash.h
+@@ -132,6 +132,11 @@
+ 			transaction; /*!< ptr to associated transaction for this dialog TM module cell ptr */
+ 	gen_lock_t *dlg_out_entries_lock; /*!< lock for dialog_out linked list */
+ 	unsigned int from_rr_nb;		  /*!< information from record routing */
++	/* EasyIMS: dlg_set_timeout() made the lifetime a hard limit (cap_set);
++	 * cap_end: the latest end (ticks) once confirmed, 0 if none. Appended,
++	 * so modules built with the old layout still read the fields above. */
++	unsigned int cap_set;
++	unsigned int cap_end;
+ } dlg_cell_t;
+ 
+ struct dlg_cell_out
+@@ -362,6 +367,9 @@
+  */
+ struct dlg_cell *get_dlg(str *callid, str *ftag, str *ttag, unsigned int *dir);
+ 
++/* EasyIMS: the newest matching dialog, see dlg_set_timeout() */
++struct dlg_cell *get_dlg_newest(str *callid, str *ftag, str *ttag);
++
+ 
+ /*!
+  * \brief Link a dialog structure
+--- a/src/modules/ims_dialog/ims_dialog.c
++++ b/src/modules/ims_dialog/ims_dialog.c
+@@ -90,6 +90,7 @@
+ static int w_dlg_terminate(struct sip_msg *, char *, char *);
+ static int w_dlg_get(struct sip_msg *, char *, char *, char *);
+ static int w_is_known_dlg(struct sip_msg *);
++static int w_dlg_set_timeout(struct sip_msg *, char *, char *); /* EasyIMS */
+ static int pv_get_dlg_count(
+ 		struct sip_msg *msg, pv_param_t *param, pv_value_t *res);
+ 
+@@ -124,6 +125,8 @@
+ 	{"dlg_get", (cmd_function)w_dlg_get, 3, fixup_dlg_bridge, fixup_free_spve_null, ANY_ROUTE},
+ 	{"is_known_dlg", (cmd_function)w_is_known_dlg, 0, NULL, 0,
+ 		REQUEST_ROUTE | FAILURE_ROUTE | ONREPLY_ROUTE | BRANCH_ROUTE},
++	{"dlg_set_timeout", (cmd_function)w_dlg_set_timeout, 1, fixup_igp_null, fixup_free_igp_null,
++		REQUEST_ROUTE | FAILURE_ROUTE | ONREPLY_ROUTE | BRANCH_ROUTE}, /* EasyIMS */
+ 	{"load_ims_dlg", (cmd_function)load_ims_dlg, 0, 0, 0, 0},
+ 	{0, 0, 0, 0, 0, 0}
+ };
+@@ -804,6 +807,23 @@
+ 	return w_get_profile_size3(msg, profile, result, NULL);
+ }
+ 
++/* EasyIMS: dlg_set_timeout(seconds) */
++static int w_dlg_set_timeout(struct sip_msg *msg, char *p1, char *p2)
++{
++	int timeout;
++
++	if(fixup_get_ivalue(msg, (gparam_p)p1, &timeout) != 0) {
++		LM_ERR("no timeout value\n");
++		return -1;
++	}
++	return dlg_set_timeout(msg, timeout);
++}
++
++static int ki_dlg_set_timeout(sip_msg_t *msg, int timeout)
++{
++	return dlg_set_timeout(msg, timeout);
++}
++
+ static int w_dlg_setflag(struct sip_msg *msg, char *flag, char *s2)
+ {
+ 	dlg_ctx_t *dctx;
+@@ -1199,6 +1219,11 @@
+ 		{ SR_KEMIP_STR, SR_KEMIP_STR, SR_KEMIP_STR,
+ 			SR_KEMIP_NONE, SR_KEMIP_NONE, SR_KEMIP_NONE }
+ 	},
++	{ str_init("ims_dialog"), str_init("dlg_set_timeout"),
++		SR_KEMIP_INT, ki_dlg_set_timeout,
++		{ SR_KEMIP_INT, SR_KEMIP_NONE, SR_KEMIP_NONE,
++			SR_KEMIP_NONE, SR_KEMIP_NONE, SR_KEMIP_NONE }
++	}, /* EasyIMS */
+ 
+ 	{ {0, 0}, {0, 0}, 0, NULL, { 0, 0, 0, 0, 0, 0 } }
+ };

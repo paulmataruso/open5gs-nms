@@ -1,0 +1,64 @@
+nghttp2: do not send the default 204 after the script replied. Upstream
+commit 2397e1eeb0 (master, 2026-11-02); in no release Ubuntu ships yet.
+
+on_request_recv() always submitted a 204 after event_route[nghttp2:request].
+When the route had replied with a body, the 204 went out as a second
+HEADERS frame on the same stream and the client reset it (PROTOCOL_ERROR).
+The default 204 is now sent only if the route did not reply.
+
+diff --git a/src/modules/nghttp2/nghttp2_mod.c b/src/modules/nghttp2/nghttp2_mod.c
+index cf9c70e66a4..390d733a687 100644
+--- a/src/modules/nghttp2/nghttp2_mod.c
++++ b/src/modules/nghttp2/nghttp2_mod.c
+@@ -322,6 +322,7 @@ static int ksr_nghttp2_send_reply(sip_msg_t *msg, str *rcode, str *sbody)
+ 			LM_ERR("Fatal error: %s", nghttp2_strerror(rv));
+ 			return -1;
+ 		}
++		_ksr_nghttp2_ctx.replied = 1;
+ 		return 1;
+ 	}
+ 
+@@ -356,6 +357,7 @@ static int ksr_nghttp2_send_reply(sip_msg_t *msg, str *rcode, str *sbody)
+ 		close(pipefd[0]);
+ 		return -1;
+ 	}
++	_ksr_nghttp2_ctx.replied = 1;
+ 	return 1;
+ }
+ 
+diff --git a/src/modules/nghttp2/nghttp2_server.c b/src/modules/nghttp2/nghttp2_server.c
+index e2c1665caf6..97bf23e2d01 100644
+--- a/src/modules/nghttp2/nghttp2_server.c
++++ b/src/modules/nghttp2/nghttp2_server.c
+@@ -518,6 +518,7 @@ static int on_request_recv(nghttp2_session *session,
+ 	LM_DBG("%s GET %s\n", session_data->client_addr, stream_data->request_path);
+ 
+ 	_ksr_nghttp2_ctx.rplhdrs_n = 0;
++	_ksr_nghttp2_ctx.replied = 0;
+ 
+ 	_ksr_nghttp2_ctx.session = session;
+ 	_ksr_nghttp2_ctx.session_data = session_data;
+@@ -552,7 +553,10 @@ static int on_request_recv(nghttp2_session *session,
+ 
+ 	ksr_event_route();
+ 
+-	if(send_response_204(session, stream_data->stream_id) != 0) {
++	/* default response only if the script did not reply: a second response
++	 * on a stream still sending the first one's body is a protocol error */
++	if(!_ksr_nghttp2_ctx.replied
++			&& send_response_204(session, stream_data->stream_id) != 0) {
+ 		return NGHTTP2_ERR_CALLBACK_FAILURE;
+ 	}
+ 
+diff --git a/src/modules/nghttp2/nghttp2_server.h b/src/modules/nghttp2/nghttp2_server.h
+index 63650db53af..6fd01fcafa1 100644
+--- a/src/modules/nghttp2/nghttp2_server.h
++++ b/src/modules/nghttp2/nghttp2_server.h
+@@ -108,6 +108,7 @@ typedef struct ksr_nghttp2_ctx
+ 	http2_stream_data *stream_data;
+ 	nghttp2_nv rplhdrs_v[KSR_NGHTTP2_RPLHDRS_SIZE];
+ 	int rplhdrs_n;
++	int replied; /* the script sent the response */
+ 	str method;
+ 	str path;
+ 	str pathfull;
