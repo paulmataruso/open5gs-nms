@@ -157,8 +157,9 @@ sudo systemctl status mongod
 > **Which core?** `backup-restore/bootstrap-fresh-host.sh` installs the
 > **EasyCore** build of Open5GS by default (`CORE_STACK=legacy` selects the
 > stock packages instead). The manual steps below install the stock Open5GS
-> packages. See [docs/easycore.md](docs/easycore.md) for the difference, and
-> for moving a stock host to EasyCore later.
+> packages. See [docs/easycore.md](docs/easycore.md) for the difference. A
+> host installed with the stock packages is moved onto EasyCore automatically
+> when the NMS starts, unless `.env` sets `CORE_STACK=legacy`.
 
 ```bash
 # Note: If MongoDB is running in Docker, either build Open5GS from source,
@@ -575,9 +576,14 @@ docker compose build
 docker compose up -d
 ```
 
-Upgrading never changes the Open5GS core: a host on the stock packages stays
-on them. Moving it to EasyCore is a separate, deliberate step — see
-[docs/easycore.md](docs/easycore.md).
+On a host still running the stock Open5GS packages, the upgraded backend
+then moves the core to EasyCore by itself: it builds and checks everything
+while the stock core keeps serving, switches over in one short window (the
+core NFs are down for about two minutes), and removes the stock packages. A
+switch-over that fails rolls itself back to the stock core. Follow it at
+`GET /api/easycore/status` or in `/var/log/open5gs-nms/easycore-migrate.log`
+on the host. To stay on the stock packages, set `CORE_STACK=legacy` in `.env`
+before upgrading. Details: [docs/easycore.md](docs/easycore.md).
 
 That is the whole upgrade, including onto a host that ran the NMS's own
 built-in SAS module before it was replaced by EasySASBench. Three things that used

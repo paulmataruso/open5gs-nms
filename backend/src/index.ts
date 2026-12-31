@@ -20,7 +20,8 @@ import { ApplyConfigUseCase } from './application/use-cases/apply-config';
 import { MmeMobilitySupportUseCase } from './application/use-cases/mme-mobility-support';
 import { HighAvailabilityUseCase } from './application/use-cases/high-availability';
 import { createHighAvailabilityRouter } from './interfaces/rest/high-availability-controller';
-import { createEasycoreRouter } from './interfaces/rest/easycore-controller';
+import { createEasycoreRouter, easycoreAutoMigrateDeps } from './interfaces/rest/easycore-controller';
+import { EasycoreAutoMigrator } from './application/use-cases/easycore/easycore-auto-migrate';
 import { buildMmeDupReleaseAccessBearersPatchScript } from './application/use-cases/mme-dup-release-access-bearers-patch';
 import { ServiceMonitorUseCase } from './application/use-cases/service-monitor';
 import { SubscriberManagementUseCase } from './application/use-cases/subscriber-management';
@@ -881,7 +882,17 @@ async function main() {
   app.use('/api/vectorcore-smsc', createVectorcoreSmscRouter(logger, auditLogger));
   app.use('/api/ims',        createImsRouter(subscriberRepo, logger, auditLogger, imsCallStatsMonitor));
   app.use('/api/vowifi',     createVowifiRouter(logger, auditLogger));
-  app.use('/api/easycore',   createEasycoreRouter(logger, auditLogger));
+  // The automatic legacy -> EasyCore migration. Created here so its status
+  // route works from the first request; STARTED after app.listen() below.
+  // The cutover waits for the startup MME patcher (which can copy an upstream
+  // binary over /usr/bin/open5gs-mmed) to finish first.
+  let mmePatchSettled: () => void = () => {};
+  const mmePatchDone = new Promise<void>(resolve => { mmePatchSettled = resolve; });
+  const easycoreMigrator = new EasycoreAutoMigrator(
+    easycoreAutoMigrateDeps(hostExecutor, { coreStackEnv: process.env.CORE_STACK, beforeCutover: () => mmePatchDone }),
+    logger.child({ task: 'easycore-auto-migrate' }),
+  );
+  app.use('/api/easycore',   createEasycoreRouter(logger, auditLogger, easycoreMigrator));
   app.use('/api/secgw',      createSecgwRouter(logger, auditLogger));
   app.use('/api/pstn',       createPstnRouter(subscriberRepo, config.mongodbUri, logger, auditLogger, hostExecutor));
   app.use('/api/asterisk-2g', createAsterisk2gRouter(subscriberRepo, config.mongodbUri, logger, auditLogger));
@@ -986,6 +997,7 @@ async function main() {
       lines.forEach(logLine);
     });
     child.on('close', (code) => {
+      mmePatchSettled();
       if (stdoutBuf.trim()) logLine(stdoutBuf);
       if (stderrBuf.trim()) logLine(stderrBuf);
       if (code === 0) {
@@ -995,6 +1007,7 @@ async function main() {
       }
     });
     child.on('error', (err) => {
+      mmePatchSettled();
       mmePatchLogger.warn({ err: String(err) }, 'Failed to spawn MME patch check');
     });
   }
@@ -1017,6 +1030,21 @@ async function main() {
     } else {
       logger.info({ reason: started.reason }, 'Auto-Configuration: not starting');
     }
+  }
+
+  // Automatic legacy -> EasyCore migration, fire-and-forget after listen().
+  //
+  // An NMS update is all an existing host needs: on a legacy host with an
+  // Open5GS core this builds and verifies every EasyCore component while the
+  // legacy core keeps serving, then does the short cutover (rolling itself
+  // back on any failure), deploys the EasyCore IMS/VoWiFi configuration and
+  // unregisters the stock packages. On an EasyCore host it only removes the
+  // stock packages and leftovers, which restarts nothing. CORE_STACK=legacy
+  // switches all of it off. Progress: GET /api/easycore/status.
+  {
+    const started = easycoreMigrator.start();
+    logger.info(started.started ? {} : { reason: started.reason },
+      started.started ? 'EasyCore auto-migration: checking this host (track it at GET /api/easycore/status)' : 'EasyCore auto-migration: not starting');
   }
 
   // ── Authenticated WebSocket upgrade ──────────────────────────────────────────

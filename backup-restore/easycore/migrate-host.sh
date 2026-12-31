@@ -15,6 +15,8 @@
 #   migrate-host.sh pyhss-install <stage>           swap /opt/pyhss for the 2.0.2 stage
 #   migrate-host.sh xfrm-count    <epdg-ip>         kernel SAs NOT belonging to the ePDG
 #   migrate-host.sh write-stack   [backup-dir]      mark the host easycore (stack.json), last step
+#   migrate-host.sh remove-stock  <dir>             unregister the stock Open5GS packages, sweep leftovers
+#   migrate-host.sh sweep-stock   <dir>             only the leftover sweep (remove-stock runs it)
 #   migrate-host.sh rollback      <dir>             undo everything this script did
 #
 # What it never touches: FRR (never restarted), BIND config, MongoDB
@@ -31,10 +33,34 @@ FD_CONFS="/etc/freeDiameter/hss.conf /etc/freeDiameter/mme.conf /etc/freeDiamete
 SYSCTL_FILE=/etc/sysctl.d/90-open5gs-nms-easycore.conf
 NEEDRESTART_FILE=/etc/needrestart/conf.d/90-open5gs-nms.conf
 
+# EC_ROOT relocates the leftover sweep (sweep-stock) under a scratch root, for
+# tests. Nothing else honours it.
+EC_ROOT=${EC_ROOT:-}
+LIBDIR=/usr/lib/x86_64-linux-gnu
+
 step() { echo "==STEP:$1=="; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 unit_exists() { systemctl cat "$1.service" >/dev/null 2>&1; }
 svc() { echo "open5gs-${1}d"; }
+stack_is_easycore() {
+	grep -qE '"stack"[[:space:]]*:[[:space:]]*"easycore"' "$EC_ROOT/etc/open5gs-nms/stack.json" 2>/dev/null
+}
+# Every path the EasyCore core install owns, absolute, one per line: what
+# core-install recorded in <dir>/core, else the staged FILES list. Nothing the
+# cleanup below does may ever touch one of these.
+protected_list() {
+	local dir=$1
+	if [ -f "$dir/core/replaced.list" ] || [ -f "$dir/core/added" ]; then
+		cat "$dir/core/replaced.list" "$dir/core/added" 2>/dev/null
+	elif [ -f "$EC_ROOT/opt/easycore-stage/core/FILES" ]; then
+		sed 's|^|/|' "$EC_ROOT/opt/easycore-stage/core/FILES"
+	fi | sed '/^$/d' | LC_ALL=C sort -u
+}
+dpkg_owned() { # dpkg_owned <abs path>: true when a package ships exactly this path
+	[ -z "$EC_ROOT" ] || return 1
+	command -v dpkg-query >/dev/null 2>&1 || return 1
+	dpkg-query -S "$1" >/dev/null 2>&1
+}
 
 cmd=${1:-}
 shift || true
@@ -305,6 +331,196 @@ xfrm-count)
 	fi
 	;;
 
+remove-stock)
+	# Unregister the stock Open5GS packages so apt can never reinstall or
+	# upgrade them over the EasyCore build, and remove what the stock core left
+	# behind. Runs only on an EasyCore host, after the cutover is verified, and
+	# never stops, starts or restarts a service: the running NFs use the
+	# EasyCore files, which this never touches (they are diverted, and their
+	# checksums are compared before and after).
+	#
+	# The packages are REMOVED, never purged: a purge deletes their conffiles,
+	# i.e. /etc/open5gs, /etc/freeDiameter and the ogstun networkd files. Their
+	# prerm/postrm scripts are replaced by no-ops for the removal (the originals
+	# are kept in <dir>/stock-maintscripts): a stock prerm stops the NF it
+	# belongs to, and a stock postrm masks its unit. Every file dpkg deletes is
+	# archived first in <dir>/stock-packages-<ts>.tar, which rollback restores.
+	dir=${1:?backup dir}
+	step remove_stock
+	stack_is_easycore || die "this host is not marked EasyCore in /etc/open5gs-nms/stack.json; refusing to remove the stock core"
+	[ -z "$EC_ROOT" ] || die "EC_ROOT relocates sweep-stock only; remove-stock always works on the real host"
+	install -d -m 0700 "$dir"
+	work=$(mktemp -d /var/tmp/easycore-remove-stock.XXXXXX)
+	trap 'rm -rf "$work"' EXIT
+	protected_list "$dir" >"$work/protected"
+	[ -s "$work/protected" ] || die "no record of the EasyCore core files ($dir/core or /opt/easycore-stage/core/FILES); refusing to guess"
+	ts=$(date -u +%Y%m%dT%H%M%SZ)
+	md5sum_list() { while IFS= read -r p; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$(md5sum <"$p" 2>/dev/null | cut -d' ' -f1 || echo link) $p"; else echo "MISSING $p"; fi; done <"$work/protected"; }
+	md5sum_list >"$work/before"
+	grep -q '^MISSING ' "$work/before" && die "EasyCore core files are missing before anything was removed: $(grep '^MISSING ' "$work/before" | head -3 | tr '\n' ' ')"
+
+	# The stock packages: every installed open5gs* package, plus whichever
+	# package ships a path the EasyCore core owns (a distro freeDiameter, say).
+	# Installed means anything but not-installed / config-files.
+	{
+		# Both exit non-zero when something is not found, which is normal here.
+		dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n' 'open5gs*' 2>/dev/null | awk 'substr($2,2,1) !~ /[nc]/ {print $1}' || true
+		# shellcheck disable=SC2046
+		dpkg-query -S $(cat "$work/protected") 2>/dev/null | awk -F': /' 'NF > 1 && $1 !~ /diversion/ {print $1}' | tr ',' '\n' | tr -d ' ' || true
+	} | sed '/^$/d' | LC_ALL=C sort -u >"$work/candidates"
+	: >"$work/pkgs"
+	while IFS= read -r pkg; do
+		st=$(dpkg-query -W -f='${db:Status-Abbrev}' "$pkg" 2>/dev/null || true)
+		case "$st" in ?[nc]* | "") continue ;; esac
+		case "${pkg%%:*}" in
+		open5gs* | libogs* | libfdcore* | libfdproto* | freediameter* | libfreediameter*) echo "$pkg" >>"$work/pkgs" ;;
+		*) echo "WARN: $pkg ships an EasyCore core path but is not an Open5GS/freeDiameter package; left installed (its paths stay diverted)" ;;
+		esac
+	done <"$work/candidates"
+
+	if [ -s "$work/pkgs" ]; then
+		pkgs=$(tr '\n' ' ' <"$work/pkgs")
+		echo "stock packages to remove: $pkgs"
+		# shellcheck disable=SC2086
+		if ! dpkg --dry-run --remove $pkgs >"$work/dryrun" 2>&1; then
+			cat "$work/dryrun"
+			die "dpkg would not remove the stock packages (another installed package depends on them); nothing was removed. They stay held and their EasyCore paths diverted."
+		fi
+		# Every EasyCore path a stock package ships must be diverted BEFORE the
+		# removal, or dpkg deletes the EasyCore file at that path.
+		while IFS= read -r p; do
+			dpkg_owned "$p" || continue
+			if [ -z "$(dpkg-divert --listpackage "$p")" ]; then
+				dpkg-divert --quiet --local --no-rename --divert "$p.distrib" --add "$p"
+				echo "$p" >>"$dir/diversions"
+				echo "diverted $p"
+			fi
+		done <"$work/protected"
+		# Archive every file dpkg will delete (package files that exist, are not
+		# EasyCore paths and are not under /etc: conffiles survive a remove).
+		: >"$work/pkgfiles"
+		install -d -m 0755 /etc/systemd/system
+		for pkg in $pkgs; do
+			echo "$pkg $(dpkg-query -W -f='${Version}' "$pkg")" >>"$dir/removed-packages"
+			{ dpkg-query -L "$pkg" 2>/dev/null | grep '^/' || true; } | while IFS= read -r f; do
+				[ -d "$f" ] && [ ! -L "$f" ] && continue
+				[ -e "$f" ] || [ -L "$f" ] || continue
+				case "$f" in /etc/*) continue ;; esac
+				grep -qxF -- "$f" "$work/protected" && continue
+				echo "$f" >>"$work/pkgfiles"
+				# A unit only the package provides is copied to /etc, so the
+				# unit definition outlives the package.
+				case "$f" in
+				/lib/systemd/system/*.service | /usr/lib/systemd/system/*.service)
+					u=/etc/systemd/system/$(basename "$f")
+					if [ ! -e "$u" ]; then cp -p "$f" "$u" && echo "$u" >>"$dir/stock-units-copied"; fi
+					;;
+				esac
+			done
+		done
+		if [ -s "$work/pkgfiles" ]; then
+			LC_ALL=C sort -u -o "$work/pkgfiles" "$work/pkgfiles"
+			tar -cpPf "$dir/stock-packages-$ts.tar" --files-from="$work/pkgfiles"
+			cp "$work/pkgfiles" "$dir/stock-packages-$ts.list"
+		fi
+		# No-op maintainer scripts for the removal; originals kept.
+		install -d -m 0700 "$dir/stock-maintscripts"
+		for pkg in $pkgs; do
+			for s in prerm postrm; do
+				f=$(dpkg-query --control-path "$pkg" "$s" 2>/dev/null || true)
+				[ -n "$f" ] && [ -f "$f" ] || continue
+				cp -p "$f" "$dir/stock-maintscripts/$pkg.$s"
+				printf '#!/bin/sh\n# Neutralised by open5gs-nms remove-stock: original in %s\nexit 0\n' "$dir/stock-maintscripts" >"$f"
+			done
+		done
+		# shellcheck disable=SC2086
+		apt-mark unhold $pkgs >/dev/null 2>&1 || true
+		rc=0
+		# shellcheck disable=SC2086
+		DEBIAN_FRONTEND=noninteractive dpkg --remove $pkgs || rc=$?
+		# A package dpkg did not remove gets its own scripts back.
+		for pkg in $pkgs; do
+			st=$(dpkg-query -W -f='${db:Status-Abbrev}' "$pkg" 2>/dev/null || true)
+			case "$st" in ?[nc]*) continue ;; esac
+			for s in prerm postrm; do
+				[ -f "$dir/stock-maintscripts/$pkg.$s" ] || continue
+				f=$(dpkg-query --control-path "$pkg" "$s" 2>/dev/null || true)
+				[ -n "$f" ] && cp -p "$dir/stock-maintscripts/$pkg.$s" "$f"
+			done
+		done
+		systemctl daemon-reload || true
+		[ "$rc" = 0 ] || echo "WARN: dpkg --remove exited $rc"
+	else
+		echo "no stock Open5GS packages installed"
+	fi
+
+	"$0" sweep-stock "$dir"
+	ldconfig
+
+	# The EasyCore files must be byte-identical to before. If dpkg took one
+	# anyway, put it back from the stage (rename, so a running NF keeps its
+	# inode) and fail loudly.
+	md5sum_list >"$work/after"
+	if ! cmp -s "$work/before" "$work/after"; then
+		diff "$work/before" "$work/after" || true
+		if [ -f /opt/easycore-stage/core/FILES ]; then
+			while IFS= read -r p; do
+				src=/opt/easycore-stage/core$p
+				{ [ -e "$src" ] || [ -L "$src" ]; } || continue
+				if ! { [ -e "$p" ] || [ -L "$p" ]; }; then
+					install -d -m 0755 "$(dirname "$p")"
+					cp -P -- "$src" "$p.easycore-new" && mv -fT -- "$p.easycore-new" "$p" && echo "restored $p from the stage"
+				fi
+			done <"$work/protected"
+			ldconfig
+		fi
+		die "EasyCore core files changed during the stock removal (see the diff above)"
+	fi
+	left=$({ dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n' 'open5gs*' 2>/dev/null || true; } | awk 'substr($2,2,1) !~ /[nc]/ {print $1}' | tr '\n' ' ')
+	[ -z "$left" ] || die "stock packages still installed: $left"
+	echo "stock core removed: no open5gs package is installed; $(wc -l <"$work/protected") EasyCore files unchanged"
+	;;
+
+sweep-stock)
+	# Files the stock core installed outside dpkg (a source build, or copies
+	# the legacy patchers left: open5gs-smfd.pre-*-backup, ...) that EasyCore
+	# does not replace: stale binaries and libraries of the old version, and
+	# freeDiameter extensions the EasyCore build does not ship. A dpkg-owned
+	# path is left to dpkg (remove-stock). Archived in
+	# <dir>/stock-leftovers-<ts>.tar, which rollback restores.
+	dir=${1:?backup dir}
+	step sweep_stock
+	stack_is_easycore || die "this host is not marked EasyCore in $EC_ROOT/etc/open5gs-nms/stack.json; refusing to sweep"
+	install -d -m 0700 "$dir"
+	sw=$(mktemp -d "${TMPDIR:-/var/tmp}/easycore-sweep.XXXXXX")
+	protected_list "$dir" >"$sw/protected"
+	[ -s "$sw/protected" ] || { rm -rf "$sw"; die "no record of the EasyCore core files; refusing to sweep"; }
+	: >"$sw/remove"
+	for f in "$EC_ROOT"/usr/bin/open5gs-* "$EC_ROOT"/usr/local/bin/open5gs-* \
+		"$EC_ROOT$LIBDIR"/libogs* "$EC_ROOT$LIBDIR"/libfdcore.so* "$EC_ROOT$LIBDIR"/libfdproto.so* \
+		"$EC_ROOT$LIBDIR"/freeDiameter/* \
+		"$EC_ROOT"/usr/local/lib/x86_64-linux-gnu/libogs* "$EC_ROOT"/usr/local/lib/libogs* \
+		"$EC_ROOT"/usr/local/lib/x86_64-linux-gnu/libfdcore.so* "$EC_ROOT"/usr/local/lib/x86_64-linux-gnu/libfdproto.so* \
+		"$EC_ROOT"/usr/local/lib/x86_64-linux-gnu/freeDiameter/*; do
+		{ [ -f "$f" ] || [ -L "$f" ]; } || continue
+		p=${f#"$EC_ROOT"}
+		grep -qxF -- "$p" "$sw/protected" && continue
+		dpkg_owned "$p" && continue
+		echo "$f" >>"$sw/remove"
+	done
+	if [ -s "$sw/remove" ]; then
+		ts=$(date -u +%Y%m%dT%H%M%SZ)
+		tar -cpPf "$dir/stock-leftovers-$ts.tar" --files-from="$sw/remove"
+		cp "$sw/remove" "$dir/stock-leftovers-$ts.list"
+		while IFS= read -r f; do rm -f -- "$f" && echo "removed $f"; done <"$sw/remove"
+		[ -n "$EC_ROOT" ] || ldconfig
+		echo "swept $(wc -l <"$sw/remove") stock leftovers (archived in $dir/stock-leftovers-$ts.tar)"
+	else
+		echo "no stock leftovers"
+	fi
+	rm -rf "$sw"
+	;;
+
 rollback)
 	dir=${1:?backup dir}
 	[ -f "$dir/COMPLETE" ] || die "$dir is not a complete backup"
@@ -317,8 +533,22 @@ rollback)
 	if [ -s "$dir/diversions" ]; then
 		while IFS= read -r p; do dpkg-divert --quiet --local --no-rename --remove "$p" || true; done <"$dir/diversions"
 	fi
+	# || true: remove-stock may have removed some of these, and apt-mark fails
+	# on a package that is no longer installed.
 	# shellcheck disable=SC2046
-	[ -s "$dir/held-packages" ] && apt-mark unhold $(cat "$dir/held-packages") >/dev/null
+	[ -s "$dir/held-packages" ] && { apt-mark unhold $(cat "$dir/held-packages") >/dev/null 2>&1 || true; }
+	# What remove-stock took away after the cutover: the stock packages' own
+	# files (stock-only libraries and extensions, units, docs) and the stock
+	# leftovers it swept. Restored from its tarballs, so a rollback works
+	# offline and never runs a package maintainer script. The packages stay
+	# unregistered in dpkg (state rc); the files they installed are back.
+	if [ -s "$dir/stock-units-copied" ]; then
+		while IFS= read -r u; do [ -n "$u" ] && rm -f -- "$u"; done <"$dir/stock-units-copied"
+	fi
+	for t in "$dir"/stock-packages-*.tar "$dir"/stock-leftovers-*.tar; do
+		[ -f "$t" ] && tar -xpPf "$t"
+	done
+	ldconfig
 	if [ -f "$dir/kamailio/replaced.tar" ] && [ -f "$dir/pcscf-db.sql.gz" ]; then
 		zcat "$dir/pcscf-db.sql.gz" | mysql --database=pcscf
 	fi
@@ -348,7 +578,7 @@ rollback)
 	;;
 
 *)
-	sed -n '2,20p' "$0" >&2
+	sed -n '2,22p' "$0" >&2
 	exit 2
 	;;
 esac

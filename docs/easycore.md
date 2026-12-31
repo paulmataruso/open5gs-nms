@@ -26,13 +26,64 @@ Building the core adds about 15 minutes to a first install on an 8-core host; IM
 
 ## Existing installs
 
-Updating open5gs-nms (`git pull && docker compose build && docker compose up -d`) **never changes the core**. A legacy host stays on stock Open5GS until you migrate it.
+Updating open5gs-nms moves a host that still runs stock Open5GS onto EasyCore by itself. The update is the usual one:
 
-### Migrating a host to EasyCore
+```bash
+git pull
+docker compose build --no-cache
+docker compose up -d
+```
 
-The migration stops the core, IMS and VoWiFi for one window. On the test host the 17 core NFs were down for under two minutes, and IMS and VoWiFi were back within about six; every attached UE re-attaches afterwards. It does not touch FRR, BIND's configuration, MongoDB, nginx or the Security Gateway. Every step backs up what it replaces, and the whole migration can be rolled back.
+When the backend starts on a host with a stock core, it migrates the host in the background. The NMS stays reachable the whole time, and the core keeps serving subscribers until the short switch-over at the end.
 
-Run as root on the host, from the repository directory:
+| Phase | What happens | Effect on the network |
+|---|---|---|
+| Staging | Builds the EasyCore core (about 15 minutes on 8 cores), plus Kamailio and pyHSS if IMS is installed and the ePDG if VoWiFi is installed, then checks every build: the daemons are run against copies of this host's own configuration in an isolated sandbox | None |
+| Cutover | Backs up configuration, units, databases and the IMS/VoWiFi trees, checks all 17 NFs are running, stops the stack, installs EasyCore, starts the 17 NFs and checks every one by name | The core NFs are down for about two minutes; every attached UE re-attaches |
+| IMS and VoWiFi | Writes the EasyCore IMS and VoWiFi configuration from your saved settings, starts them, and checks that every IMS and VoWiFi service that was running before is running again | IMS and VoWiFi are back within about six minutes of the cutover starting |
+| Cleanup | Removes the stock Open5GS packages and the stock files EasyCore does not replace | None — nothing is restarted |
+
+The migration never touches FRR, BIND's configuration, MongoDB, nginx or the Security Gateway.
+
+**If anything fails, the host stays on its working stock core.** A failed build changes nothing on the host. A failure after the stack is stopped — an NF that does not come up, an IMS or VoWiFi service that does not come back — rolls the whole host back to stock automatically, from the backup taken at the start of the cutover. A rolled-back migration is not retried by itself; once the cause is fixed, start it again with `POST /api/easycore/migration/start` (admin). A failed build is retried on the next backend start, up to three times for a release.
+
+The migration runs as the host service `open5gs-nms-easycore-migrate`, so restarting or rebuilding the NMS containers in the middle of it does not interrupt it; the restarted backend picks up where it left off.
+
+### Watching progress
+
+- The Dashboard's Network Functions card shows when a migration is running, waiting or has failed.
+- `GET /api/easycore/status` returns the `migration` object: its phase, the backup directory, any failure, and the last lines of the log.
+- The full log is `/var/log/open5gs-nms/easycore-migrate.log` on the host:
+
+  ```bash
+  sudo tail -f /var/log/open5gs-nms/easycore-migrate.log
+  ```
+
+A host that is not healthy when the backend starts (an NF not running, under 5 GB free on `/`) is left alone and reported as waiting; it is checked again the next time the backend starts.
+
+### Staying on stock Open5GS
+
+Set `CORE_STACK=legacy` in `.env` before updating. The NMS then never migrates the host and never removes the stock packages. `bootstrap-fresh-host.sh` run with `CORE_STACK=legacy` writes this into `.env` for you.
+
+### What happens to the stock packages
+
+After a successful migration the stock Open5GS packages are removed, so `apt` can no longer reinstall or upgrade them over EasyCore, and `dpkg -l` lists them as `rc` (removed, configuration kept). They are removed, never purged: `/etc/open5gs`, `/etc/freeDiameter` and the other configuration files the packages shipped are kept. Removing them stops and restarts nothing — EasyCore's files are protected from the removal and checked unchanged afterwards. Stock binaries and libraries left from an older or source-built install, and the copies earlier NMS versions kept when patching the stock core (`open5gs-smfd.pre-*-backup` and similar), are removed too. Everything removed is archived in the migration's backup directory first.
+
+A host migrated by hand earlier gets the same cleanup the next time the backend starts.
+
+### Rolling back
+
+```bash
+sudo bash backup-restore/easycore/migrate-host.sh rollback <backup-dir>
+```
+
+`<backup-dir>` is the `backupDir` in `/etc/open5gs-nms/stack.json` (`/var/backups/open5gs-nms/easycore-auto-<timestamp>` for an automatic migration). This restores the stock binaries, libraries, configuration, Kamailio, pyHSS and ePDG from that directory, including the stock package files the cleanup removed, and removes `stack.json`. The restore needs no network and runs no package scripts; the stock packages stay listed as `rc` in `dpkg` until `apt-get install` reinstalls them. To keep the host on stock afterwards, set `CORE_STACK=legacy` in `.env` — otherwise the next backend start migrates it again.
+
+Roll back this way rather than with the Kamailio Source Build page's rollback, which is refused on an EasyCore host whenever its snapshot predates the migration: it would put back a Kamailio the EasyCore IMS configuration cannot run.
+
+### Migrating by hand
+
+The automatic migration drives `backup-restore/easycore/auto-migrate.sh`, which runs these steps; they can also be run one at a time, as root, from the repository directory:
 
 ```bash
 EC=backup-restore/easycore
@@ -60,19 +111,14 @@ bash $EC/migrate-host.sh kamailio-install /opt/easycore-stage/kamailio $D   # if
 bash $EC/migrate-host.sh pyhss-install    /opt/easycore-stage/pyhss         # if IMS
 bash $EC/install-stage.sh install /opt/easycore-stage/epdg $D/epdg          # if VoWiFi
 bash $EC/migrate-host.sh write-stack $D                # marks the host easycore — last
+
+# 4. Remove the stock packages and leftovers (no restarts).
+bash $EC/migrate-host.sh remove-stock $D
 ```
 
-Then press **Configure** on the IMS page and on the VoWiFi page (if those modules are installed). With the host now marked EasyCore, Configure writes the EasyCore configuration from your saved settings. `POST /api/easycore/deploy-ims` and `POST /api/easycore/deploy-vowifi` do the same from a script.
+Between steps 3 and 4, press **Configure** on the IMS page and on the VoWiFi page (if those modules are installed); with the host marked EasyCore, Configure writes the EasyCore configuration from your saved settings. `POST /api/easycore/deploy-ims` and `POST /api/easycore/deploy-vowifi` do the same from a script.
 
 Each subcommand prints `==STEP:<name>==` markers, and is either idempotent or refuses to run twice.
-
-### Rolling back
-
-```bash
-bash backup-restore/easycore/migrate-host.sh rollback $D
-```
-
-This restores the stock binaries, configuration, Kamailio, pyHSS and ePDG from `$D` and removes `stack.json`. Roll back this way rather than with the Kamailio Source Build page's rollback, which is refused on an EasyCore host whenever its snapshot predates the migration: it would put back a Kamailio the EasyCore IMS configuration cannot run.
 
 ## Settings only EasyCore has
 

@@ -51,7 +51,7 @@ trap 'kill $hb 2>/dev/null || true' EXIT
 
 step installing_build_deps
 # clang/llvm/libbpf-dev: the XDP/TC programs (go generate). erlang/rebar3: the AAA.
-DEPS="git make clang llvm libbpf-dev erlang rebar3 patch"
+DEPS="git make clang llvm libbpf-dev erlang rebar3 patch curl python3"
 missing=
 for p in $DEPS; do dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"; done
 if [ -n "$missing" ]; then
@@ -62,7 +62,31 @@ if [ -n "$missing" ]; then
 else
 	say "all build dependencies present"
 fi
-# The fork needs a newer Go than Ubuntu's golang-go: a pinned toolchain under /opt.
+# The fork needs a newer Go than Ubuntu's golang-go: a pinned toolchain under
+# /opt, installed here when absent (a host that ran the legacy VoWiFi build has
+# only golang-go). The tarball is checked against the sha256 go.dev publishes
+# for it, and unpacked beside its final path before a rename, so an
+# interrupted download never leaves a half toolchain at $GO_ROOT.
+if [ ! -x "$GO_ROOT/bin/go" ]; then
+	gover=$(basename "$GO_ROOT")
+	case "$(uname -m)" in x86_64) goarch=amd64 ;; aarch64) goarch=arm64 ;; *) die "no Go toolchain for $(uname -m)" ;; esac
+	tarball="$gover.linux-$goarch.tar.gz"
+	say "installing the Go toolchain $tarball into $GO_ROOT"
+	gotmp=$(mktemp -d /var/tmp/easycore-go.XXXXXX)
+	curl -fsSL -o "$gotmp/$tarball" "https://go.dev/dl/$tarball" || die "could not download https://go.dev/dl/$tarball"
+	curl -fsSL -o "$gotmp/dl.json" 'https://go.dev/dl/?mode=json&include=all' || die "could not fetch the go.dev release list"
+	want=$(python3 -I -c 'import json,sys
+for r in json.load(open(sys.argv[1])):
+    for f in r.get("files", []):
+        if f.get("filename") == sys.argv[2]: print(f["sha256"]); sys.exit(0)' "$gotmp/dl.json" "$tarball")
+	[ -n "$want" ] || die "go.dev publishes no checksum for $tarball"
+	[ "$(sha256sum "$gotmp/$tarball" | cut -d' ' -f1)" = "$want" ] || die "$tarball does not match its published sha256"
+	tar -C "$gotmp" -xzf "$gotmp/$tarball"
+	rm -rf "$GO_ROOT.new"
+	mv "$gotmp/go" "$GO_ROOT.new"
+	mv -T "$GO_ROOT.new" "$GO_ROOT"
+	rm -rf "$gotmp"
+fi
 [ -x "$GO_ROOT/bin/go" ] || die "no Go toolchain at $GO_ROOT (EasyCore-ePDG needs go >= the go.mod version)"
 export PATH=$GO_ROOT/bin:$PATH GOTOOLCHAIN=local
 export GOCACHE=$WORK/gocache GOMODCACHE=$WORK/gomodcache

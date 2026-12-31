@@ -1101,6 +1101,22 @@ export function DashboardPage(): JSX.Element {
                   : 'stock Open5GS'}
               </span>
             )}
+            {coreStack?.stack === 'legacy' && coreStack.migration?.job && (() => {
+              const job = coreStack.migration.job;
+              const busy = ['staging', 'cutover', 'deploying', 'rolling-back'].includes(job.phase);
+              if (!busy && job.phase !== 'failed' && job.phase !== 'waiting') return null;
+              const text = busy ? `migrating to EasyCore (${job.phase})`
+                : job.phase === 'waiting' ? 'EasyCore migration waiting'
+                : `EasyCore migration failed${job.failure?.rolledBack ? ', rolled back' : ''}`;
+              return (
+                <span
+                  className={`text-xs ${job.phase === 'failed' ? 'text-nms-red' : 'text-nms-text-dim'}`}
+                  title={job.failure?.message ?? job.waitingReason ?? 'Progress: GET /api/easycore/status'}
+                >
+                  {text}
+                </span>
+              );
+            })()}
           </div>
           <div className="flex items-center gap-2">
             <div className="status-dot-active" />
