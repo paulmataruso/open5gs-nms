@@ -1,3 +1,6 @@
+import { useCoreStack } from '../../../hooks/useCoreStack';
+import { useConfigStore } from '../../../stores';
+import { ReservationPrioritiesSection } from './EasycoreSettings';
 import type { AllConfigs } from '../../../types';
 import { LoggerSection, SbiClientSection, FunctionInfoBox } from './SharedComponents';
 import { LabelWithTooltip } from '../../common/UniversalTooltipWrappers';
@@ -9,6 +12,8 @@ interface Props {
 }
 
 export function PcfEditor({ configs, onChange }: Props): JSX.Element {
+  const isEasycore = useCoreStack()?.stack === 'easycore';
+  const loadedConfigs = useConfigStore((st) => st.loadedConfigs);
   // Extract nested service section from full YAML
   const fullYaml = configs.pcf;
   const pcf = fullYaml.pcf || {};
@@ -109,6 +114,12 @@ export function PcfEditor({ configs, onChange }: Props): JSX.Element {
           </div>
         </div>
       </div>
+
+      {isEasycore && (
+        <ReservationPrioritiesSection rows={pcf.reservation_priorities}
+          loaded={loadedConfigs?.pcf?.pcf?.reservation_priorities}
+          onChange={(next) => updatePcf({ reservation_priorities: next })} />
+      )}
 
       <LoggerSection logger={fullYaml.logger || {}} onChange={updateLogger} />
     </div>

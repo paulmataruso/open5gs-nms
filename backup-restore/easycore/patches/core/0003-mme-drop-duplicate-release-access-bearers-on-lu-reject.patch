@@ -1,0 +1,39 @@
+diff --git a/src/mme/sgsap-handler.c b/src/mme/sgsap-handler.c
+index 126bed323..3bb0d5367 100644
+--- a/src/mme/sgsap-handler.c
++++ b/src/mme/sgsap-handler.c
+@@ -329,25 +329,15 @@ void sgsap_handle_location_update_reject(mme_vlr_t *vlr, ogs_pkbuf_t *pkbuf)
+             mme_send_tau_accept_and_check_release(enb_ue, mme_ue);
+         }
+ 
+-        /*
+-         * When active_flag is 0, check if the P-TMSI has been updated.
+-         * If the P-TMSI has changed, wait to receive the TAU Complete message
+-         * from the UE before sending the UEContextReleaseCommand.
+-         *
+-         * This ensures that the UE has acknowledged the new P-TMSI,
+-         * allowing the TAU procedure to complete successfully
+-         * and maintaining synchronization between the UE and the network.
+-         *
+-         * A pending GUTI also keeps the S1 connection, so that the UE can
+-         * acknowledge it with TAU Complete.
+-         */
+-        if (!mme_ue->nas_eps.update.active_flag &&
+-            !MME_NEXT_GUTI_IS_AVAILABLE(mme_ue) &&
+-            !MME_NEXT_P_TMSI_IS_AVAILABLE(mme_ue)) {
+-            enb_ue->relcause.group = S1AP_Cause_PR_nas;
+-            enb_ue->relcause.cause = S1AP_CauseNas_normal_release;
+-            mme_send_release_access_bearer_or_ue_context_release(enb_ue);
+-        }
++        /* NMS-PATCH mme-dup-release-access-bearers-fix: removed a
++         * duplicate Release-Access-Bearers-Request call that used to sit
++         * here. mme_send_tau_accept_and_check_release() (reached via both
++         * branches above, directly or via
++         * mme_send_delete_session_or_tau_accept()) already sends it exactly
++         * once whenever active_flag==0. Firing it twice raced with a fast
++         * follow-up Service Request (e.g. LTE/NR reselection) and could
++         * orphan one response, leaving MME to self-timeout and kill the
++         * whole session ~7s later even though the peer had answered. */
+     } else {
+         ogs_fatal("[%s] Invalid EPS-Type[%d]",
+                 mme_ue->imsi_bcd, mme_ue->nas_eps.type);

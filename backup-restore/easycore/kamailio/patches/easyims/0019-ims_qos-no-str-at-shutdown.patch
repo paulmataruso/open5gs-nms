@@ -1,0 +1,40 @@
+ims_qos: no Rx STR while Kamailio shuts down. EasyIMS addition, not
+upstream (master d19465636a is the same).
+
+At shutdown ims_dialog's destroy ends the dialogs still open, and
+ims_qos's dialog callback sends an STR for each Rx session. Modules are
+destroyed in reverse load order, so cdp is already gone: the P-CSCF
+crashed in cdp_get_session() <- AAAGetAuthSession() <- rx_send_str() <-
+destroy_dlg_table() on stop or restart (seen on the reference lab: a P-CSCF core
+dump from a restart with Rx on and a call up). rx_send_str() now sends
+nothing in the shutdown phase. No STR could go out then anyway (the
+Diameter stack is gone): those Rx sessions are left to the PCRF, as when
+the P-CSCF stops abruptly.
+
+--- a/src/modules/ims_qos/rx_str.c
++++ b/src/modules/ims_qos/rx_str.c
+@@ -60,6 +60,7 @@
+ #include "rx_str.h"
+ 
+ #include "../../lib/ims/ims_getters.h"
++#include "../../core/sr_module.h"
+ 
+ extern str IMS_Serv_AVP_val;
+ 
+@@ -81,6 +82,16 @@
+ 		LM_DBG("Rx session id exists\n");
+ 	}
+ 
++	/* Kamailio is stopping: ims_dialog's destroy ends the remaining
++	 * dialogs, and their callbacks come here after cdp has been destroyed
++	 * (modules are destroyed in reverse load order): no STR can go out,
++	 * and trying crashed. */
++	if(ksr_shutdown_phase()) {
++		LM_INFO("shutting down: no STR for Rx session [%.*s]\n",
++				rx_session_id->len, rx_session_id->s);
++		return CSCF_RETURN_FALSE;
++	}
++
+ 
+ 	LM_DBG("About to try get Auth session\n");
+ 	auth = cdpb.AAAGetAuthSession(*rx_session_id);

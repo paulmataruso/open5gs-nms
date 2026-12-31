@@ -1,0 +1,17 @@
+EasyIMS: never log HA1, the password equivalent.
+
+Re-diffed by open5gs-nms against 6.0.8 (whose HA1 length check changed the
+context below the hunk); the change itself is unchanged.
+
+--- a/src/modules/auth/auth_mod.c
++++ b/src/modules/auth/auth_mod.c
+@@ -621,7 +621,8 @@
+ 		/* Plaintext password is stored in PV, calculate HA1 */
+ 		calc_HA1(
+ 				HA_MD5, &cred->digest.username.whole, realm, passwd, 0, 0, ha1);
+-		LM_DBG("HA1 string calculated: %s\n", ha1);
++		/* EasyIMS: never log HA1 (the password equivalent) */
++		LM_DBG("HA1 calculated\n");
+ 	} else {
+ 		if(passwd->len >= (int)sizeof(ha1)) {
+ 			LM_ERR("HA1 value too long: %d (max %lu)\n", passwd->len,

@@ -1,0 +1,213 @@
+From: EasyIMS
+Subject: [PATCH] Diameter: send no request to a peer before its CEA
+
+RFC 6733 section 5.6: a peer that has sent a CER waits for the CEA
+(state Wait-I-CEA), and any other message it receives there is an error
+that closes the connection (I-Rcv-Non-CEA). pyHSS answers the CER from
+the HSS service through Redis, which takes 40-100 ms and more under load,
+while the outbound DWR loop queues a DWR for every TCP-connected peer
+every send_dwr_interval. When the DWR lands in that window it is written
+before the CEA: Kamailio's cdp then drops the connection and the peer
+only comes up on its next connect attempt, 30 s later.
+
+- Track the peers whose CER has been answered (openPeers): the writer
+  marks a peer open once it has written the CEA, and the peer is
+  unmarked on connect and disconnect.
+- The DWR loop only sends to open peers.
+- The writer holds back any request queued for a peer that is not open
+  yet (a DWR, or a request from the API) and sends it right after the
+  CEA.
+- On connect, drop anything left in the outbound queue for an earlier
+  connection from the same address and port.
+- writer.wait_closed() raises when the connection ended with an error
+  (e.g. reset by the peer); catch that, so the peer is still marked
+  disconnected instead of staying "connected" with DWRs queued for it.
+
+This patch modifies pyHSS and is licensed AGPL-3.0-or-later, like pyHSS.
+---
+diff --git a/services/diameterService.py b/services/diameterService.py
+index 21d1aaa..26aba9c 100755
+--- a/services/diameterService.py
++++ b/services/diameterService.py
+@@ -46,6 +46,9 @@ class DiameterService:
+         self.logTool = LogTool(config=config)
+         self.diameterLibrary = DiameterAsync(logTool=self.logTool)
+         self.activePeers = {}
++        # Keys of self.activePeers whose CER has been answered with a CEA. Until then the
++        # peer is waiting for the CEA and must not be sent anything else (RFC 6733 5.6).
++        self.openPeers = set()
+         self.enableOutboundDwr = config.get('hss', {}).get('send_dwr', False)
+         self.outboundDwrInterval = int(config.get('hss', {}).get('send_dwr_interval', 5))
+         self.originHost = config.get('hss', {}).get('OriginHost', 'hss01')
+@@ -97,6 +100,9 @@ class DiameterService:
+                     peerPort = activePeerValue.Port
+                     if not peerIp or not peerPort or not isConnected:
+                         continue
++                    # Not before the CEA: a DWR would end the peer's capabilities exchange
++                    if activePeerKey not in self.openPeers:
++                        continue
+ 
+                     outboundQueue = f"diameter-outbound-{peerIp}-{peerPort}"
+                     outboundData = OutboundData(DestinationIp=peerIp,
+@@ -328,6 +334,10 @@ class DiameterService:
+         Waits for a message to be received from Redis, then sends to the connected client.
+         """
+         await(self.logTool.logAsync(service='Diameter', level='debug', message=f"[Diameter] [writeOutboundData] [{coroutineUuid}] writeOutboundData with host {clientAddress} on port {clientPort}"))
++        peerKey = f"{clientAddress}-{clientPort}"
++        # Requests queued for the peer before its CER has been answered (an outbound DWR, a
++        # request from the API): sent right after the CEA, never before it (RFC 6733 5.6).
++        heldRequests = []
+         while not writer.transport.is_closing():
+             try:
+                 await(self.logTool.logAsync(service='Diameter', level='debug', message=f"[Diameter] [writeOutboundData] [{coroutineUuid}] Waiting for messages for host {clientAddress} on port {clientPort}"))
+@@ -338,10 +348,22 @@ class DiameterService:
+                 pendingOutboundMessage = rawOutboundMessage[1]
+                 outboundData = OutboundData.model_validate(pydantic_core.from_json(pendingOutboundMessage))
+                 diameterOutboundBinary = bytes.fromhex(outboundData.OutboundHex)
++                isCea = False
++                if peerKey not in self.openPeers and len(diameterOutboundBinary) >= 20:
++                    if diameterOutboundBinary[4] & 0x80:
++                        await(self.logTool.logAsync(service='Diameter', level='debug', message=f"[Diameter] [writeOutboundData] [{coroutineUuid}] Holding request for {clientAddress} on port {clientPort} until its CER has been answered."))
++                        heldRequests.append(diameterOutboundBinary)
++                        continue
++                    isCea = int.from_bytes(diameterOutboundBinary[5:8], 'big') == 257
++                    if isCea:
++                        diameterOutboundBinary += b''.join(heldRequests)
++                        heldRequests.clear()
+                 await(self.logTool.logAsync(service='Diameter', level='debug', message=f"[Diameter] [writeOutboundData] [{coroutineUuid}] Sending: {diameterOutboundBinary.hex()} to to {clientAddress} on {clientPort}."))
+ 
+                 writer.write(diameterOutboundBinary)
+                 await(writer.drain())
++                if isCea:
++                    self.openPeers.add(peerKey)
+                 if self.benchmarking:
+                     self.diameterResponses += 1
+             except Exception as e:
+@@ -385,6 +407,11 @@ class DiameterService:
+                                                                      IpAddress=clientAddress,
+                                                                      Port=clientPort,
+                                                                      Connected=True)
++            # A new connection is not open until its CER has been answered. Drop anything still
++            # queued for an earlier connection from the same address and port, so that nothing
++            # but the CEA can be written first.
++            self.openPeers.discard(f"{clientAddress}-{clientPort}")
++            await(self.redisWriterMessaging.deleteQueue(queue=f"diameter-outbound-{clientAddress}-{clientPort}", usePrefix=True, prefixHostname=self.hostname, prefixServiceName='diameter'))
+ 
+             await(self.logActivePeers())
+ 
+@@ -401,7 +428,13 @@ class DiameterService:
+                     pass
+       
+             writer.close()
+-            await(writer.wait_closed())
++            try:
++                await(writer.wait_closed())
++            except Exception as e:
++                # Raised when the connection ended with an error, e.g. reset by the peer. It is
++                # closed all the same: carry on, so that the peer is marked as disconnected.
++                await(self.logTool.logAsync(service='Diameter', level='debug', message=f"[Diameter] [handleConnection] [{coroutineUuid}] Connection for {clientAddress} on port {clientPort} ended with: {e}"))
++            self.openPeers.discard(f"{clientAddress}-{clientPort}")
+             self.activePeers[f"{clientAddress}-{clientPort}"].update(LastDisconnectTimestamp=datetime.now(get_localzone()).isoformat('T'),
+                                                                      Connected=False)
+             
+diff --git a/tests/test_diameter_service_peers.py b/tests/test_diameter_service_peers.py
+index b0cbce5..a56eb8c 100644
+--- a/tests/test_diameter_service_peers.py
++++ b/tests/test_diameter_service_peers.py
+@@ -5,6 +5,8 @@
+ Peers are added, updated and removed from the shared activePeers dict by handleConnection() and
+ handleActiveDiameterPeers() while other coroutines iterate over it with awaits inside the loop body
+ (https://github.com/nickvsnetworking/pyhss/issues/310).
++
++Also: no request is sent to a peer before its CER has been answered with a CEA (RFC 6733 5.6).
+ """
+ 
+ import asyncio
+@@ -16,7 +18,7 @@ from pathlib import Path
+ from unittest.mock import AsyncMock
+ 
+ import pytest
+-from baseModels import Peer
++from baseModels import OutboundData, Peer
+ 
+ top_dir = Path(Path(__file__) / "../..").resolve()
+ sys.path.append(str(top_dir / "services"))
+@@ -81,6 +83,7 @@ def service():
+         "10.0.0.1-1111": _peer("10.0.0.1", "1111", "mme01"),
+         "10.0.0.2-2222": _peer("10.0.0.2", "2222", "mme02"),
+     }
++    svc.openPeers = set(svc.activePeers)
+     return svc
+ 
+ 
+@@ -128,3 +131,70 @@ def test_handleActiveDiameterPeers_prunes_while_peer_connects(service):
+     # Pruned peers must not be written back to Redis
+     stored = sorted(c.kwargs["key"] for c in service.redisPeerMessaging.setHashValue.await_args_list)
+     assert stored == ["10.0.0.1-1111", "10.0.0.2-2222", "10.0.0.5-5555"]
++
++
++def test_handleOutboundDwr_skips_peer_before_cea(service):
++    service.activePeers["10.0.0.9-9999"] = _peer("10.0.0.9", "9999", "")
++
++    asyncio.run(_run_one_pass(service.handleOutboundDwr()))
++
++    queues = [c.kwargs["queue"] for c in service.redisDwrMessaging.sendMessage.await_args_list]
++    assert queues == ["diameter-outbound-10.0.0.1-1111", "diameter-outbound-10.0.0.2-2222"]
++
++
++def _diameter(command_code, request, hop_by_hop):
++    """A bare Diameter header: enough to tell requests from answers and the CEA from others."""
++    return (
++        bytes([1])
++        + (20).to_bytes(3, "big")
++        + bytes([0x80 if request else 0])
++        + command_code.to_bytes(3, "big")
++        + bytes(4)
++        + hop_by_hop.to_bytes(4, "big")
++        + hop_by_hop.to_bytes(4, "big")
++    )
++
++
++class _Writer:
++    """Stands in for asyncio.StreamWriter and its transport."""
++
++    def __init__(self):
++        self.transport = self
++        self.written = bytearray()
++
++    def is_closing(self):
++        return False
++
++    def write(self, data):
++        self.written += data
++
++    async def drain(self):
++        pass
++
++
++def _write_all(service, messages):
++    """Run writeOutboundData() until it has taken all messages off the outbound queue."""
++    queued = [("queue", OutboundData(DestinationIp="10.0.0.9", DestinationPort="9999", InitialReceiveTimestamp=0, OutboundHex=m.hex()).model_dump_json()) for m in messages]
++    service.redisWriterMessaging.awaitMessage = AsyncMock(side_effect=[*queued, ConnectionResetError()])
++    writer = _Writer()
++    asyncio.run(service.writeOutboundData(writer, "10.0.0.9", "9999", 300, "test"))
++    return bytes(writer.written)
++
++
++def test_writeOutboundData_holds_requests_until_cea(service):
++    dwr = _diameter(280, True, 1)
++    rtr = _diameter(304, True, 2)
++    cea = _diameter(257, False, 3)
++    uaa = _diameter(300, False, 4)
++
++    written = _write_all(service, [dwr, rtr, cea, uaa])
++
++    assert written == cea + dwr + rtr + uaa
++    assert "10.0.0.9-9999" in service.openPeers
++
++
++def test_writeOutboundData_without_cea_sends_no_request(service):
++    written = _write_all(service, [_diameter(280, True, 1)])
++
++    assert written == b""
++    assert "10.0.0.9-9999" not in service.openPeers

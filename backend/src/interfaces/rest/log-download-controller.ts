@@ -12,6 +12,7 @@ import { classifyMajorEvent, MAJOR_EVENT_GREP_PATTERNS, parseOpen5gsTimestamp, f
 import { extractEventDetails } from '../../application/use-cases/log-event-details';
 import { asyncRoute } from './middleware/async-route';
 import { OPEN5GS_DAEMON_SERVICES } from '../../domain/interfaces/config-repository';
+import { SERVICE_UNIT_MAP, ServiceName } from '../../domain/entities/service-status';
 
 const execFileAsync = promisify(execFile);
 
@@ -266,15 +267,19 @@ export const createLogDownloadRouter = (
 
       let statusOutput = '';
       for (const svc of ALL_OPEN5GS_SERVICES) {
+        // sepp1's unit is open5gs-seppd, so use the unit map, not `open5gs-${svc}d`.
+        const unit = SERVICE_UNIT_MAP[svc as ServiceName] ?? `open5gs-${svc}d`;
         const r = await hostExecutor.executeCommand('bash', ['-c',
-          `echo "=== open5gs-${svc}d ===" && systemctl status open5gs-${svc}d 2>&1 | head -20 && echo`,
+          `echo "=== ${unit} ===" && systemctl status ${unit} 2>&1 | head -20 && echo`,
         ]);
         statusOutput += r.stdout;
       }
       await fs.writeFile(path.join(tmpDir, 'system', 'systemctl-status.txt'), statusOutput, 'utf8');
 
       const verResult = await hostExecutor.executeCommand('bash', ['-c',
-        `dpkg -l 2>/dev/null | grep open5gs | head -10 || open5gs-amfd --version 2>&1 | head -3 || true`,
+        // The core is source-built on both stacks, so dpkg knows nothing about
+        // it; ask the binary, and record which stack this host runs.
+        `open5gs-nrfd -v 2>&1 | head -3; echo; echo "stack.json:"; cat /etc/open5gs-nms/stack.json 2>/dev/null || echo "(absent: legacy core)"; echo; dpkg -l 2>/dev/null | grep -E 'open5gs|kamailio' | head -20 || true`,
       ]);
       await fs.writeFile(path.join(tmpDir, 'system', 'open5gs-version.txt'), verResult.stdout, 'utf8');
 

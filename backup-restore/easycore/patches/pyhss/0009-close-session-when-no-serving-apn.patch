@@ -1,0 +1,82 @@
+From: EasyIMS
+Subject: [PATCH] Database: close the session when a serving-APN lookup finds nothing
+
+Get_Serving_APN(), Get_Serving_APN_By_IP() and Get_Emergency_Subscriber()
+left their SQLAlchemy session open when the query matched no row: the first
+two then raised AttributeError on result.__dict__, the last returned None,
+all before safe_close(). The session kept its pooled connection until the
+garbage collector found it. /oam/deregister answers with Get_Serving_APNs(),
+which asks for the serving record of each APN of the subscriber, and most
+have none: every call leaked one connection per such APN, the pool (30
+connections, a 20 s wait for a free one) ran dry after about 60 calls, and
+every later request failed ("HSS API unreachable", 503) until the collector
+returned the connections. The sessions are now closed on every path.
+
+This patch modifies pyHSS and is licensed AGPL-3.0-or-later, like pyHSS.
+---
+--- a/lib/database.py
++++ b/lib/database.py
+@@ -2208,6 +2208,12 @@
+             self.logTool.log(service='Database', level='debug', message=E, redisClient=self.redisMessaging)
+             self.safe_close(session)
+             raise ValueError(E)
++        # EasyIMS: no serving APN is the normal answer for an APN the subscriber
++        # has no session on; the session was left open (a pooled connection
++        # held until garbage collection) when it raised here.
++        if result is None:
++            self.safe_close(session)
++            raise ValueError("No serving APN " + str(apn_id) + " for subscriber " + str(subscriber_id))
+         result = result.__dict__
+         result.pop('_sa_instance_state')
+         
+@@ -2262,6 +2268,10 @@
+             self.logTool.log(service='Database', level='debug', message=E, redisClient=self.redisMessaging)
+             self.safe_close(session)
+             raise ValueError(E)
++        # EasyIMS: close the session when nothing matched (see Get_Serving_APN)
++        if result is None:
++            self.safe_close(session)
++            raise ValueError("No serving APN with subscriber routing " + str(subscriberIp))
+         result = result.__dict__
+         result.pop('_sa_instance_state')
+         
+@@ -2408,6 +2418,7 @@
+ 
+             if not result:
+                 self.logTool.log(service='Database', level='debug', message=f"[database.py] [Get_Emergency_Subscriber] No match for emergency subscriber on IMSI: {imsi} / Subscriber IP: {subscriberIp} / gxSessionId: {gxSessionId} / rxSessionId: {rxSessionId}", redisClient=self.redisMessaging)
++                self.safe_close(session)
+                 return None
+             result = result.__dict__
+             result.pop('_sa_instance_state')
+--- /dev/null
++++ b/tests/test_database_session_release.py
+@@ -0,0 +1,29 @@
++# EasyIMS: a lookup that matches nothing must give its pooled connection back.
++# SPDX-License-Identifier: AGPL-3.0-or-later
++import gc
++
++from database import Database
++from logtool import LogTool
++from pyhss_config import config
++
++
++def test_lookups_without_a_match_return_their_connection(create_test_db):
++    database = Database(LogTool(config))
++    pool = database.engine.pool
++    # A session that is not closed is returned to the pool only when the
++    # garbage collector finds it: with the collector off, a leak shows.
++    gc.disable()
++    try:
++        base = pool.checkedout()
++        for _ in range(50):
++            # No serving APN for this subscriber's APNs: the normal answer.
++            assert database.Get_Serving_APNs(subscriber_id=1) == {"apns": {"internet": {}}}
++            try:
++                database.Get_Serving_APN_By_IP("192.0.2.1")
++            except ValueError:
++                pass
++            assert database.Get_Emergency_Subscriber(imsi="262423403000001") is None
++        assert pool.checkedout() == base
++    finally:
++        gc.enable()
++        gc.collect()

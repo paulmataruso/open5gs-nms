@@ -23,8 +23,23 @@ import * as path from 'path';
  */
 
 const SRC = path.resolve(__dirname, '../../..');
-const TEMPLATE_DIR = path.join(SRC, 'config/ims-templates');
-const GENERATOR = path.join(SRC, 'interfaces/rest/ims-controller.ts');
+// One contract per host stack: the legacy templates are fed by
+// ims-controller.ts's generators, the EasyCore ones by ims-easycore.ts's
+// (plus the P-CSCF Diameter XML, which both share and which carries no
+// defines). Checking the stacks separately is the point: a define emitted
+// for one stack and consumed only by the other's templates is an orphan.
+const STACKS = [
+  {
+    stack: 'legacy',
+    templateDir: path.join(SRC, 'config/ims-templates/legacy'),
+    generator: path.join(SRC, 'interfaces/rest/ims-controller.ts'),
+  },
+  {
+    stack: 'easycore',
+    templateDir: path.join(SRC, 'config/ims-templates/easycore'),
+    generator: path.join(SRC, 'interfaces/rest/ims-easycore.ts'),
+  },
+] as const;
 
 /** Every `#!define NAME` the generator emits. All names are literal. */
 export function emittedDefines(generatorSrc: string): string[] {
@@ -81,15 +96,23 @@ function readAll(dir: string): string {
  * every entry really is unreferenced, so when one starts being used the suite
  * says to delete it from here rather than letting a suppression list grow.
  */
-const KNOWN_UNREFERENCED: Record<string, string> = {
+const KNOWN_UNREFERENCED_BY_STACK: Record<'legacy' | 'easycore', Record<string, string>> = {
+  legacy: {
   WITH_NAT: 'no template tests it; the P-CSCF NAT path is driven by WITH_NATPING and FORCE_RTPRELAY instead',
   NETWORKNAME_ESC: 'the escaped form is unused; templates reference NETWORKNAME, which is live',
   SMS_3GPP: 'left from an earlier SMS draft; delivery mode is carried by BLOCK_IMS_SMS and ROUTE_SMS_TO_VECTORCORE',
   SMS_TEXT: 'left from an earlier SMS draft, same as SMS_3GPP',
+  },
+  easycore: {
+    WITH_NAT: 'kept from the legacy include for parity; the EasyIMS P-CSCF keys its NAT handling off WITH_NATPING and FORCE_RTPRELAY',
+    NETWORKNAME_ESC: 'kept from the legacy include for parity; the EasyIMS S-CSCF reads HOSTNAME_ESC and NETWORKNAME only',
+  },
 };
 
-describe('the IMS generated-define / template contract', () => {
-  const generator = fs.readFileSync(GENERATOR, 'utf-8');
+describe.each(STACKS)('the IMS generated-define / template contract ($stack)', ({ stack, templateDir, generator: generatorPath }) => {
+  const KNOWN_UNREFERENCED = KNOWN_UNREFERENCED_BY_STACK[stack];
+  const TEMPLATE_DIR = templateDir;
+  const generator = fs.readFileSync(generatorPath, 'utf-8');
   const emitted = emittedDefines(generator);
   // Consumers: the static templates, plus the generator's OWN generated config
   // text -- a value define like DB_URL is substituted inside a block the same
@@ -101,7 +124,7 @@ describe('the IMS generated-define / template contract', () => {
 
   it('finds the generator and its templates', () => {
     // Guards against the whole suite passing vacuously if a path moves.
-    expect(emitted.length).toBeGreaterThan(40);
+    expect(emitted.length).toBeGreaterThan(stack === 'legacy' ? 40 : 60);
     expect(fs.existsSync(path.join(TEMPLATE_DIR, 'kamailio_pcscf/kamailio_pcscf.cfg'))).toBe(true);
   });
 

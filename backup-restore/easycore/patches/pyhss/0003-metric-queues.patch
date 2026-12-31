@@ -1,0 +1,39 @@
+diff --git a/services/diameterService.py b/services/diameterService.py
+index 951ec19..21d1aaa 100755
+--- a/services/diameterService.py
++++ b/services/diameterService.py
+@@ -191,7 +191,7 @@ class DiameterService:
+                 for peerKey, peerData in activePeers.items():
+                     peerHost = peerData.Hostname
+                     peerIsConnected = peerData.Connected
+-                    if peerHost and peerIsConnected:
++                    if peerHost:
+                         if peerIsConnected:
+                             await(self.redisPeerLogMessaging.sendMetric(serviceName='diameter', metricName='prom_diam_connected_state',
+                                     metricType='gauge', metricAction='set',
+diff --git a/services/metricService.py b/services/metricService.py
+index 7ef7a74..992e285 100755
+--- a/services/metricService.py
++++ b/services/metricService.py
+@@ -29,6 +29,12 @@ class MetricService:
+         self.registry = CollectorRegistry(auto_describe=True)
+         self.logTool.log(service='Metric', level='info', message=f"{self.banners.metricService()}", redisClient=self.redisMessaging)
+         self.hostname = socket.gethostname()
++        # The HSS and Diameter services queue their metrics under the HSS
++        # OriginHost, not the machine's hostname: read both queues.
++        self.metricKeys = [f"{self.hostname}:metric:metric"]
++        originHost = config.get('hss', {}).get('OriginHost', 'hss01')
++        if originHost != self.hostname:
++            self.metricKeys.append(f"{originHost}:metric:metric")
+         self.influxEnabled = config.get('influxdb', {}).get('enabled', None)
+         self.influxDatabase = config.get('influxdb', {}).get('database', None)
+         self.influxUser = config.get('influxdb', {}).get('username', None)
+@@ -72,7 +78,7 @@ class MetricService:
+             actions = {'inc': 'inc', 'dec': 'dec', 'set':'set'}
+             prometheusTypes = {'counter': Counter, 'gauge': Gauge, 'histogram': Histogram, 'summary': Summary}
+ 
+-            metric = self.redisMessaging.awaitMessage(key='metric', usePrefix=True, prefixHostname=self.hostname, prefixServiceName='metric')[1]
++            metric = self.redisMessaging.redisClient.blpop(self.metricKeys)[1].decode()
+ 
+             self.logTool.log(service='Metric', level='debug', message=f"[Metric] [handleMetrics] Received Metric: {metric}", redisClient=self.redisMessaging)
+             prometheusJsonList = json.loads(metric)

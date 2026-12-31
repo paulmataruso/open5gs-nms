@@ -8,8 +8,10 @@ import toast from 'react-hot-toast';
 import { clsx } from 'clsx';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { YamlTextEditor } from './YamlTextEditor';
+import { useCoreStack } from '../../hooks/useCoreStack';
+import { AmfNasTimersSection } from './editors/EasycoreSettings';
 import { FieldWithTooltip, SelectWithTooltip } from './FieldsWithTooltips';
-import { addressToText, textToAddress, isAddressList, firstOf } from './editors/address-field';
+import { addressToText, textToAddress, isAddressList, firstOf, rememberBoundAddress, addressReplacedByDev } from './editors/address-field';
 import { NRF_TOOLTIPS, AMF_TOOLTIPS, COMMON_TOOLTIPS } from '../../data/tooltips';
 
 // Import all editors
@@ -179,6 +181,8 @@ function NrfEditor({ configs, onChange }: { configs: AllConfigs; onChange: (c: A
 
 // AMF Editor
 function AmfEditor({ configs, onChange }: { configs: AllConfigs; onChange: (c: AllConfigs) => void }): JSX.Element {
+  const isEasycore = useCoreStack()?.stack === 'easycore';
+  const loadedAmf = useConfigStore((st) => st.loadedConfigs?.amf?.amf);
   const fullYaml = configs.amf;
   const amf = fullYaml.amf || {};
   // Optional on the document; spreading or mapping an absent list throws.
@@ -187,6 +191,7 @@ function AmfEditor({ configs, onChange }: { configs: AllConfigs; onChange: (c: A
   const plmnSupport = amf.plmn_support ?? [];
   const sbiServer = amf.sbi?.server?.[0] || { address: '127.0.0.5', port: 7777 };
   const ngapServer = amf.ngap?.server?.[0] || { address: '10.0.1.175' };
+  rememberBoundAddress('amf.ngap', ngapServer);
   const [syncingSD, setSyncingSD] = useState(false);
 
   const updateAmf = (partial: any): void => {
@@ -283,7 +288,8 @@ function AmfEditor({ configs, onChange }: { configs: AllConfigs; onChange: (c: A
                 // Spread existing server entry to preserve any unknown fields;
                 // remove address (mutually exclusive with dev)
                 const { address: _addr, ...rest } = ngapServer;
-                updateAmf({ ngap: { server: [v ? { ...rest, dev: v } : { ...rest, address: ngapServer.address || '' }] } });
+                const { dev: _dev, ...base } = rest;
+                updateAmf({ ngap: { server: [v ? { ...base, dev: v } : { ...base, address: addressReplacedByDev('amf.ngap') }] } });
               }}
               placeholder="eth0"
               tooltip="Bind the AMF's N2 (NGAP) listener to every IP currently assigned to this named network interface, instead of one fixed address. Useful when the interface's address can change (DHCP, or an interface you expect to reconfigure) without needing to revisit this page every time. Mutually exclusive with the Address field to the left — when this field has a value, Open5GS's ngap.server config writes only 'dev', omitting 'address' entirely."
@@ -591,6 +597,11 @@ function AmfEditor({ configs, onChange }: { configs: AllConfigs; onChange: (c: A
         </div>
       </div>
 
+      {isEasycore && (
+        <AmfNasTimersSection time={amf.time} loaded={loadedAmf?.time}
+          onChange={(next) => updateAmf({ time: next })} />
+      )}
+
       <LoggerSection logger={fullYaml.logger || {}} onChange={updateLogger} />
     </div>
   );
@@ -734,6 +745,10 @@ export function ConfigPage({ initialTab = 'nrf', title = 'Configuration' }: { in
         toast.success('Configuration applied successfully');
         useConfigStore.getState().setDirty(false);
         setValidation(null);
+      } else if (result.validationErrors?.length) {
+        // Refused before anything was written: show why in the validation panel.
+        setValidation({ valid: false, errors: result.validationErrors });
+        toast.error(`Not applied: ${result.validationErrors.length} setting(s) the core would refuse — see Validation`);
       } else if (result.rollback) {
         toast.error('Apply failed - configuration rolled back');
       } else {

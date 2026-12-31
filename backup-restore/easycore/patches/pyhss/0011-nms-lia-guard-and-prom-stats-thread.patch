@@ -1,0 +1,57 @@
+diff --git a/lib/diameter.py b/lib/diameter.py
+index 81810ca..e7de346 100755
+--- a/lib/diameter.py
++++ b/lib/diameter.py
+@@ -3148,6 +3148,8 @@ class Diameter:
+         avp += self.generate_avp(277, 40, "00000001")                                                    #Auth Session State
+         avp += self.generate_avp(260, 40, "0000010a4000000c000028af000001024000000c01000000")            #Vendor-Specific-Application-ID for Cx
+         
++        # open5gs-nms: bind before the try, the except handler below reads it
++        username = None
+         try:
+             self.logTool.log(service='HSS', level='debug', message="Checking if username present", redisClient=self.redisMessaging)
+             username = self.get_avp_data(avps, 601)[0] 
+@@ -3180,7 +3182,7 @@ class Diameter:
+                                                         "diameter_application_id": 16777216,
+                                                         "diameter_cmd_code": 302,
+                                                         "event": "Unknown User",
+-                                                        "imsi_prefix": str(username[0:6])},
++                                                        "imsi_prefix": (str(username[0:6]) if username else 'unknown')},
+                                             metricHelp='Diameter Authentication related Counters',
+                                             metricExpiry=60,
+                                             usePrefix=True, 
+diff --git a/services/hssService.py b/services/hssService.py
+index 2f95279..122a63a 100755
+--- a/services/hssService.py
++++ b/services/hssService.py
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env python3
+ # Copyright 2023-2025 David Kneipp <david@davidkneipp.com>
+ # SPDX-License-Identifier: AGPL-3.0-or-later
+-import os, sys, json, time, traceback, socket
++import os, sys, json, time, traceback, socket, threading
+ 
+ sys.path.append(os.path.realpath(os.path.dirname(__file__) + "/../lib"))
+ 
+@@ -157,8 +157,21 @@ class HssService:
+                 continue
+ 
+ 
++def _prom_stats_loop(hssService):
++    # open5gs-nms: Generate_Prom_Stats() feeds the prom_ims_subs gauges. Nothing in
++    # 2.0.2 calls it, and it queries the database, so it runs on its own thread
++    # and never inline in the Diameter request loop.
++    while True:
++        try:
++            hssService.diameterLibrary.Generate_Prom_Stats()
++        except Exception:
++            pass
++        time.sleep(30)
++
++
+ def main():
+     hssService = HssService()
++    threading.Thread(target=_prom_stats_loop, args=(hssService,), daemon=True).start()
+     hssService.handleQueue()
+ 
+ 

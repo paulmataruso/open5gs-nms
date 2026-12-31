@@ -1,0 +1,38 @@
+From: EasyIMS
+Subject: [PATCH] Additional MSISDNs find their IMS subscriber
+
+Get_IMS_Subscriber(msisdn=...) matched only the primary MSISDN. A call to
+one of a subscriber's additional MSISDNs (ims_subscriber.msisdn_list)
+got "user unknown" on the LIR and on an unregistered SAR, and the REST
+lookup (/ims_subscriber/ims_subscriber_msisdn/) didn't find the
+subscriber either.
+
+When no primary MSISDN matches, look for the number as a whole element
+of msisdn_list (comma-separated, stored without +; any of the number's
++/no-+ forms). Only digit strings are matched, so the LIKE pattern
+carries no wildcard. One subscriber must own the number (.one()), as
+before; EasyIMS refuses to give two subscribers the same number.
+
+diff --git a/lib/database.py b/lib/database.py
+index 4a20fcb..f08a0d3 100755
+--- a/lib/database.py
++++ b/lib/database.py
+@@ -1328,7 +1328,17 @@ class Database:
+             msisdnVariants = self.msisdn_variants(kwargs['msisdn'])
+             self.logTool.log(service='Database', level='debug', message="Get_IMS_Subscriber for msisdn " + str(kwargs['msisdn']) + " (matching any of " + str(msisdnVariants) + ")", redisClient=self.redisMessaging)
+             try:
+-                result = session.query(IMS_SUBSCRIBER).filter(IMS_SUBSCRIBER.msisdn.in_(msisdnVariants)).one()
++                result = session.query(IMS_SUBSCRIBER).filter(IMS_SUBSCRIBER.msisdn.in_(msisdnVariants)).one_or_none()
++                if result is None:
++                    #EasyIMS: an additional MSISDN (msisdn_list, comma-separated,
++                    #stored without +) reaches its subscriber too: LIR, SAR, Sh and
++                    #the REST lookup all come through here. Only digit strings are
++                    #matched, so the LIKE pattern holds no wildcard.
++                    listed = [v.lstrip('+') for v in msisdnVariants if v.lstrip('+').isdigit()]
++                    if not listed:
++                        raise ValueError("No row was found when one was required")
++                    result = session.query(IMS_SUBSCRIBER).filter(sqlalchemy.or_(*[func.concat(',', IMS_SUBSCRIBER.msisdn_list, ',').like('%,' + v + ',%') for v in dict.fromkeys(listed)])).one()
++                    self.logTool.log(service='Database', level='debug', message="Get_IMS_Subscriber: " + str(kwargs['msisdn']) + " is an additional MSISDN of IMSI " + str(result.imsi), redisClient=self.redisMessaging)
+             except Exception as E:
+                 self.safe_close(session)
+                 raise ValueError(E)

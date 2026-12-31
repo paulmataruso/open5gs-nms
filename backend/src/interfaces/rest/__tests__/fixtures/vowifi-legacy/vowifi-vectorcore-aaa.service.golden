@@ -1,0 +1,13 @@
+[Unit]
+Description=VoWiFi AAA (VectorCore) — managed by open5gs-nms
+After=network.target
+
+[Service]
+Type=simple
+Environment="ERL_FLAGS=-config /etc/vectorcore/aaa/aaa"
+ExecStart=/opt/vectorcore/aaa/bin/vectorcore-aaa
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

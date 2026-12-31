@@ -14,6 +14,8 @@ import {
 } from '../../application/use-cases/kamailio-source-build';
 import { KAMAILIO_PATCH_REV } from '../../application/use-cases/kamailio-ims-modules-build';
 import { asyncRoute } from './middleware/async-route';
+import { preMigrationRestoreBlockedReason, readStack } from '../../domain/services/easycore-stack';
+import { easycoreKamailioMissing } from './ims-easycore';
 
 // Same overall shape as frr-source-build-controller.ts (this project's own proven pattern
 // for a long-running, detached, host-side source build with a snapshot-based rollback) —
@@ -100,6 +102,19 @@ export interface KamailioBuildStaleness {
  */
 export function getKamailioSourceBuildStaleness(): KamailioBuildStaleness {
   const state = loadState();
+  // On EasyCore the state file can describe a build that is no longer
+  // installed (the legacy 6.0.8 one, which the migration replaced), so judge
+  // the Kamailio actually on disk: stale when it lacks what the EasyCore
+  // build provides. No Kamailio at all is IMS Install's job, not a rebuild.
+  if (readStack().stack === 'easycore') {
+    const present = fs.existsSync('/proc/1/root/usr/sbin/kamailio');
+    return {
+      installed: present,
+      buildStale: present && easycoreKamailioMissing().length > 0,
+      builtWithPatchRev: state.builtWithPatchRev ?? null,
+      expectedPatchRev: KAMAILIO_PATCH_REV,
+    };
+  }
   const installed = state.status === 'complete';
   const builtWithPatchRev = state.builtWithPatchRev ?? null;
   return {
@@ -407,6 +422,12 @@ export function createKamailioSourceBuildRouter(logger: pino.Logger, auditLogger
     const user = req.user?.username ?? 'unknown';
     try {
       const state = loadState();
+      const blocked = preMigrationRestoreBlockedReason(readStack(), state.startedAt, 'Kamailio');
+      if (blocked && state.snapshotPath) {
+        await auditLogger.log({ action: 'kamailio_source_build_rollback', user, details: blocked, success: false });
+        res.status(409).json({ ok: false, error: blocked });
+        return;
+      }
       const result = await runRollback(state.snapshotPath, logger);
       state.status = 'rolled_back';
       state.completedAt = new Date().toISOString();

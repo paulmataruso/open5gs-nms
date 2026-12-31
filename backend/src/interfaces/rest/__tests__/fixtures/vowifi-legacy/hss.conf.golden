@@ -1,0 +1,3 @@
+Identity = "smf.epc.mnc001.mcc001.3gppnetwork.org";
+ConnectPeer = "pcrf.epc.mnc001.mcc001.3gppnetwork.org" { ConnectTo = "127.0.0.7"; No_TLS; };
+ConnectPeer = "aaa.epc.mnc001.mcc001.3gppnetwork.org" { ConnectTo = "127.0.0.11"; No_TLS; };

@@ -14,6 +14,10 @@ export interface VowifiStatus {
   builtWithVectorcoreAaaCommit: string | null;
   currentVectorcoreAaaCommit: string;
   builtWithVectorcorePatchRev: number | null;
+  stack?: 'easycore' | 'legacy';
+  /** EasyCore stack only: the installed ePDG build (commit and NMS patch rev). */
+  easycoreEpdgRef?: string | null;
+  easycoreEpdgPatchRev?: string | null;
   currentVectorcorePatchRev: number;
   buildStale: boolean;
   installStatus: VowifiInstallStatus;

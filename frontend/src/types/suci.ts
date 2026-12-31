@@ -14,6 +14,8 @@ export interface HnetKey {
   profile: 'A' | 'B';
   schemeLabel: string;
   algorithm: string;
+  /** Profile B key in a PEM form the UDM cannot load; POST .../repair converts it. */
+  needsRepair?: boolean;
 }
 
 export interface SuciKeysResult {

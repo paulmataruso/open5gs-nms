@@ -1,0 +1,140 @@
+From: EasyIMS
+Subject: [PATCH] Stability fixes for pyHSS 2.0.2
+
+Ported from the reference deployment's local patches:
+- Redis: socket timeouts, and BLPOP with a timeout so idle Diameter writer
+  coroutines don't block forever when Redis restarts.
+- diameterService: tolerate an empty message from the outbound queue instead
+  of raising IndexError and stalling the peer's writer; initialise
+  packetVars/avps before the try block.
+- database: don't run Base.metadata.create_all() on every read; the schema is
+  created once at startup by DatabaseSchema.
+
+This patch modifies pyHSS and is licensed AGPL-3.0-or-later, like pyHSS.
+---
+diff --git a/lib/messagingAsync.py b/lib/messagingAsync.py
+index c74f9a7..047abb0 100755
+--- a/lib/messagingAsync.py
++++ b/lib/messagingAsync.py
+@@ -14,9 +14,9 @@ class RedisMessagingAsync:
+ 
+     def __init__(self, host: str='localhost', port: int=6379, useUnixSocket: bool=False, unixSocketPath: str='/var/run/redis/redis-server.sock'):
+         if useUnixSocket:
+-            self.redisClient = redis.Redis(unix_socket_path=unixSocketPath)
++            self.redisClient = redis.Redis(unix_socket_path=unixSocketPath, socket_timeout=15, socket_connect_timeout=5)
+         else:
+-            self.redisClient = redis.Redis(host=host, port=port)
++            self.redisClient = redis.Redis(host=host, port=port, socket_timeout=15, socket_connect_timeout=5)
+         pass
+ 
+     async def handlePrefix(self, key: str, usePrefix: bool=False, prefixHostname: str='unknown', prefixServiceName: str='common'):
+@@ -167,7 +167,7 @@ class RedisMessagingAsync:
+         """
+         try:
+             key = await(self.handlePrefix(key=key, usePrefix=usePrefix, prefixHostname=prefixHostname, prefixServiceName=prefixServiceName))
+-            message =  (await(self.redisClient.blpop(key)))
++            message =  (await(self.redisClient.blpop(key, timeout=10)))
+             return tuple(data.decode() for data in message)
+         except Exception as e:
+             return ''
+diff --git a/services/diameterService.py b/services/diameterService.py
+index 0d02e25..951ec19 100755
+--- a/services/diameterService.py
++++ b/services/diameterService.py
+@@ -64,6 +64,7 @@ class DiameterService:
+         """
+         Asynchronously validates a given diameter inbound, and increments the 'Number of Diameter Inbounds' metric.
+         """
++        packetVars, avps = None, None
+         try:
+             packetVars, avps = await(self.diameterLibrary.decodeDiameterPacket(inboundData))
+             originHost = (await(self.diameterLibrary.getAvpData(avps, 264)))[0]
+@@ -330,7 +331,11 @@ class DiameterService:
+         while not writer.transport.is_closing():
+             try:
+                 await(self.logTool.logAsync(service='Diameter', level='debug', message=f"[Diameter] [writeOutboundData] [{coroutineUuid}] Waiting for messages for host {clientAddress} on port {clientPort}"))
+-                pendingOutboundMessage = (await(self.redisWriterMessaging.awaitMessage(key=f"diameter-outbound-{clientAddress}-{clientPort}", usePrefix=True, prefixHostname=self.hostname, prefixServiceName='diameter')))[1]
++                rawOutboundMessage = await(self.redisWriterMessaging.awaitMessage(key=f"diameter-outbound-{clientAddress}-{clientPort}", usePrefix=True, prefixHostname=self.hostname, prefixServiceName='diameter'))
++                if not rawOutboundMessage:
++                    await(asyncio.sleep(1))
++                    continue
++                pendingOutboundMessage = rawOutboundMessage[1]
+                 outboundData = OutboundData.model_validate(pydantic_core.from_json(pendingOutboundMessage))
+                 diameterOutboundBinary = bytes.fromhex(outboundData.OutboundHex)
+                 await(self.logTool.logAsync(service='Diameter', level='debug', message=f"[Diameter] [writeOutboundData] [{coroutineUuid}] Sending: {diameterOutboundBinary.hex()} to to {clientAddress} on {clientPort}."))
+diff --git a/lib/database.py b/lib/database.py
+index 601510b..57ced94 100755
+--- a/lib/database.py
++++ b/lib/database.py
+@@ -645,7 +645,6 @@ class Database:
+ 
+     def rollback_last_change(self, existingSession=None):
+         if not existingSession:
+-            Base.metadata.create_all(self.engine)
+             Session = sessionmaker(bind=self.engine)
+             session = Session()
+         else:
+@@ -749,7 +748,6 @@ class Database:
+ 
+     def rollback_change_by_operation_id(self, operation_id, existingSession=None):
+         if not existingSession:
+-            Base.metadata.create_all(self.engine)
+             Session = sessionmaker(bind=self.engine)
+             session = Session()
+         else:
+@@ -853,7 +851,6 @@ class Database:
+ 
+     def get_all_operation_logs(self, page=0, page_size=100, existingSession=None):
+         if not existingSession:
+-            Base.metadata.create_all(self.engine)
+             Session = sessionmaker(bind=self.engine)
+             session = Session()
+         else:
+@@ -890,7 +887,6 @@ class Database:
+ 
+     def get_all_operation_logs_by_table(self, table_name, page=0, page_size=100, existingSession=None):
+         if not existingSession:
+-            Base.metadata.create_all(self.engine)
+             Session = sessionmaker(bind=self.engine)
+             session = Session()
+         else:
+@@ -927,7 +923,6 @@ class Database:
+ 
+     def get_last_operation_log(self, existingSession=None):
+         if not existingSession:
+-            Base.metadata.create_all(self.engine)
+             Session = sessionmaker(bind=self.engine)
+             session = Session()
+         else:
+@@ -1036,7 +1031,6 @@ class Database:
+     def GetObj(self, obj_type, obj_id=None, page=None, page_size=None):
+         self.logTool.log(service='Database', level='debug', message="Called GetObj for type " + str(obj_type), redisClient=self.redisMessaging)
+ 
+-        Base.metadata.create_all(self.engine)
+         Session = sessionmaker(bind=self.engine)
+         session = Session()
+ 
+@@ -1082,7 +1076,6 @@ class Database:
+     def GetAll(self, obj_type):
+         self.logTool.log(service='Database', level='debug', message="Called GetAll for type " + str(obj_type), redisClient=self.redisMessaging)
+ 
+-        Base.metadata.create_all(self.engine)
+         Session = sessionmaker(bind = self.engine)
+         session = Session()
+         final_result_list = []
+@@ -1108,7 +1101,6 @@ class Database:
+         self.logTool.log(service='Database', level='debug', message="Called getAllPaginated for type " + str(obj_type), redisClient=self.redisMessaging)
+ 
+         if not existingSession:
+-            Base.metadata.create_all(self.engine)
+             Session = sessionmaker(bind=self.engine)
+             session = Session()
+         else:
+@@ -1145,7 +1137,6 @@ class Database:
+     def GetAllByTable(self, obj_type, table):
+         self.logTool.log(service='Database', level='debug', message=f"Called GetAll for type {str(obj_type)} and table {table}", redisClient=self.redisMessaging)
+ 
+-        Base.metadata.create_all(self.engine)
+         Session = sessionmaker(bind = self.engine)
+         session = Session()
+         final_result_list = []

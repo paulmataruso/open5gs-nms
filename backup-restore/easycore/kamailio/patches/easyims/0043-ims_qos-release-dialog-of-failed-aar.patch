@@ -1,0 +1,47 @@
+ims_qos: release the call's dialog when its AAR fails. EasyIMS fix, not
+upstream (master d19465636a is the same).
+
+w_rx_aar() takes a reference to the call's dialog (dlgb.get_dlg()) and
+keeps it in the AAR's saved data for the answer. Only a successful answer
+gave it back: register_dlgcb_nodlg() releases it for an initial AAR, and
+release_dlg() for an update. A negative answer from the PCRF, a timeout,
+an unreadable answer, or an AAR that was never sent (no TM suspend, send
+failure) freed the saved data with the reference still held. The dialog
+then stayed in memory for good in state Deleted, Ref 1, after the call
+ended (seen on the dev host: every test-phone call, whose AARs the PCRF
+rejects, left both legs' dialogs; 204 after 102 calls). The list grew
+until dlg2.list no longer fit the jsonrpcs datagram (128 KiB), and the
+GUI's call count failed.
+
+free_saved_transaction_global_data() now releases a reference still held,
+and the success paths, which hand theirs back, clear it.
+
+diff --git a/src/modules/ims_qos/rx_aar.c b/src/modules/ims_qos/rx_aar.c
+index 10c7c50..f713279 100644
+--- a/src/modules/ims_qos/rx_aar.c
++++ b/src/modules/ims_qos/rx_aar.c
+@@ -223,8 +223,11 @@ void async_aar_callback(
+ 							| DLGCB_FAILED,
+ 					callback_dialog, (void *)(passed_rx_session_id),
+ 					free_dialog_data);
++			/* register_dlgcb_nodlg() released w_rx_aar()'s reference */
++			data->dlg = 0;
+ 		} else {
+ 			dlgb.release_dlg(data->dlg);
++			data->dlg = 0;
+ 		}
+ 		result = CSCF_RETURN_TRUE;
+ 	} else {
+@@ -1287,6 +1290,12 @@ void free_saved_transaction_global_data(saved_transaction_t *data)
+ {
+ 	if(!data)
+ 		return;
++	/* w_rx_aar()'s reference to the call's dialog, still held when the AAR
++	 * was not sent or its answer was not a success */
++	if(data->dlg) {
++		dlgb.release_dlg(data->dlg);
++		data->dlg = 0;
++	}
+ 	if(data->callid.s && data->callid.len) {
+ 		shm_free(data->callid.s);
+ 		data->callid.len = 0;

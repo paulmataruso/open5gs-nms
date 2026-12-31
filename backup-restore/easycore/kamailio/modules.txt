@@ -1,0 +1,78 @@
+# Kamailio modules the EasyCore build compiles and stages, one per line.
+# build-kamailio.sh reads this; EASYCORE_REQUIRED_MODULES in
+# backend/src/application/use-cases/kamailio-source-build.ts mirrors it and a
+# test fails if the two drift.
+#
+# The legacy build's set (every module the four CSCF/SMSC templates load) ...
+auth
+cdp
+cdp_avp
+cfg_rpc
+corex
+ctl
+db_cluster
+db_mysql
+debugger
+dispatcher
+htable
+http_client
+ims_dialog
+ims_ipsec_pcscf
+ims_qos
+ims_registrar_pcscf
+ims_usrloc_pcscf
+jansson
+jsonrpcs
+kex
+maxfwd
+nathelper
+path
+pike
+pua
+pv
+registrar
+rr
+rtimer
+rtpengine
+sanity
+sctp
+sdpops
+siptrace
+siputils
+sl
+sqlops
+statistics
+textops
+textopsx
+tls
+tm
+tmx
+uac
+usrloc
+uuid
+websocket
+xhttp
+xlog
+xmlrpc
+acc
+enum
+ims_auth
+ims_charging
+ims_isc
+ims_registrar_scscf
+ims_usrloc_scscf
+presence
+ims_icscf
+dialplan
+json
+pua_reginfo
+smsops
+utils
+# ... plus what the EasyIMS-derived templates load on top of it:
+# nghttp2 answers the PCF's N5 notifications (WITH_N5_REG); EasyIMS patches
+# 0006-0008 make it serve cleartext h2c. Needs libnghttp2 + libevent.
+nghttp2
+# ipops: is_ip()/ip_type() etc. in the EasyIMS P-CSCF routing.
+ipops
+# xhttp_prom: the CSCFs' Prometheus endpoint.
+xhttp_prom

@@ -88,7 +88,7 @@ describe('apply preflight cannot be bypassed through YAML or the API', () => {
     const repo = { loadAll: jest.fn().mockResolvedValue({ mme: { rawYaml: currentMme } }), backupAll } as unknown as IConfigRepository;
     const support = { execute: jest.fn().mockResolvedValue({ status, message: 'Update Open5GS first' }) };
     const apply = new ApplyConfigUseCase(repo, {} as IHostExecutor, {} as IAuditLogger,
-      {} as IWebSocketBroadcaster, {} as ValidateConfigUseCase, pino({ level: 'silent' }),
+      {} as IWebSocketBroadcaster, { newErrorsFrom: jest.fn().mockResolvedValue([]) } as unknown as ValidateConfigUseCase, pino({ level: 'silent' }),
       '/backups', {} as SyncPrometheusConfigUseCase, support);
     return { apply, backupAll, support };
   }

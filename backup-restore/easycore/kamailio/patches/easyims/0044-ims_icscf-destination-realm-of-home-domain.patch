@@ -1,0 +1,154 @@
+ims_icscf: the UAR and LIR of an identity in one of the additional home
+domains carry that domain as Destination-Realm. EasyIMS addition, not
+upstream (master is the same as 6.0.5).
+
+The I-CSCF's UAR (for a REGISTER) and LIR (for an initial request) took its Destination-Realm from the module parameter
+cxdx_dest_realm, one fixed realm. An IMS that serves the home domains of
+more than one PLMN (EasyIMS: IMS setup -> Network identity -> Additional
+home domains; a SIM without an ISIM derives its home domain from its
+IMSI, TS 23.003 13.2) sent the requests of every domain to the primary
+one's realm.
+
+The new module parameter cxdx_home_realms lists the additional home
+domains, separated by spaces or commas. A UAR or LIR about a public identity
+whose host is one of them goes to that realm (compared without case);
+any other (the primary domain, a tel: URI, a domain not listed) to
+cxdx_dest_realm, as before. Unset, the default, nothing changes.
+
+diff --git a/src/modules/ims_icscf/cxdx_avp.c b/src/modules/ims_icscf/cxdx_avp.c
+index 95fe98d..b9e55c3 100644
+--- a/src/modules/ims_icscf/cxdx_avp.c
++++ b/src/modules/ims_icscf/cxdx_avp.c
+@@ -48,6 +48,11 @@
+ #include "../cdp/cdp_load.h"
+ #include "../../modules/tm/tm_load.h"
+ #include "cxdx_avp.h"
++#include <strings.h>
++
++/* EasyIMS: the additional home domains (module parameter). */
++extern str cxdx_dest_realm;
++extern str cxdx_home_realms;
+ 
+ 
+ static str s_empty = {0, 0};
+@@ -155,6 +160,58 @@ int cxdx_add_destination_realm(AAAMessage *msg, str data)
+ 			AAA_AVP_FLAG_MANDATORY, 0, AVP_DUPLICATE_DATA, __FUNCTION__);
+ }
+ 
++/**
++ * EasyIMS: the Destination-Realm of a Cx request about public_identity.
++ * cxdx_home_realms lists the additional home domains this IMS serves
++ * (separated by spaces or commas): an identity whose host is one of them
++ * is sent to that realm, any other to cxdx_dest_realm. The returned str
++ * points into a module parameter or is cxdx_dest_realm: never freed.
++ * @param public_identity - sip:user@host, sips:host or tel:number
++ * @returns the realm
++ */
++str cxdx_realm_of(str public_identity)
++{
++	char *p, *end, *h = NULL;
++	str host, r;
++
++	if(cxdx_home_realms.len <= 0 || public_identity.s == NULL
++			|| public_identity.len <= 0)
++		return cxdx_dest_realm;
++	end = public_identity.s + public_identity.len;
++	for(p = public_identity.s; p < end; p++)
++		if(*p == '@')
++			h = p + 1;
++	if(h == NULL) {
++		/* no user part (sip:host): the host follows the scheme */
++		for(p = public_identity.s; p < end && *p != ':'; p++)
++			;
++		if(p >= end)
++			return cxdx_dest_realm;
++		h = p + 1;
++	}
++	for(p = h; p < end && *p != ';' && *p != ':' && *p != '>' && *p != '?';
++			p++)
++		;
++	host.s = h;
++	host.len = (int)(p - h);
++	if(host.len <= 0)
++		return cxdx_dest_realm;
++	p = cxdx_home_realms.s;
++	end = cxdx_home_realms.s + cxdx_home_realms.len;
++	while(p < end) {
++		while(p < end && (*p == ' ' || *p == ',' || *p == '\t'))
++			p++;
++		r.s = p;
++		while(p < end && *p != ' ' && *p != ',' && *p != '\t')
++			p++;
++		r.len = (int)(p - r.s);
++		if(r.len > 0 && r.len == host.len
++				&& strncasecmp(r.s, host.s, r.len) == 0)
++			return r;
++	}
++	return cxdx_dest_realm;
++}
++
+ 
+ /**
+  * Creates and adds a Vendor-Specifig-Application-ID AVP.
+diff --git a/src/modules/ims_icscf/cxdx_avp.h b/src/modules/ims_icscf/cxdx_avp.h
+index d7f3e5d..d03abb9 100644
+--- a/src/modules/ims_icscf/cxdx_avp.h
++++ b/src/modules/ims_icscf/cxdx_avp.h
+@@ -63,6 +63,10 @@ struct sip_msg;
+  */
+ int cxdx_add_destination_realm(AAAMessage *msg, str data);
+ 
++/** EasyIMS: the Destination-Realm of a Cx request about public_identity
++ * (cxdx_home_realms, else cxdx_dest_realm). */
++str cxdx_realm_of(str public_identity);
++
+ /**
+  * Creates and adds a Vendor-Specifig-Application-ID AVP.
+  * @param msg - the Diameter message to add to.
+diff --git a/src/modules/ims_icscf/cxdx_lir.c b/src/modules/ims_icscf/cxdx_lir.c
+index 89130ca..7742951 100644
+--- a/src/modules/ims_icscf/cxdx_lir.c
++++ b/src/modules/ims_icscf/cxdx_lir.c
+@@ -277,7 +277,7 @@ int cxdx_send_lir(struct sip_msg *msg, str public_identity,
+ 	}
+ 	if(!lir)
+ 		goto error1;
+-	if(!cxdx_add_destination_realm(lir, cxdx_dest_realm))
++	if(!cxdx_add_destination_realm(lir, cxdx_realm_of(public_identity)))
+ 		goto error1;
+ 	if(!cxdx_add_vendor_specific_appid(
+ 			   lir, IMS_vendor_id_3GPP, IMS_Cx, 0 /*IMS_Cx*/))
+diff --git a/src/modules/ims_icscf/cxdx_uar.c b/src/modules/ims_icscf/cxdx_uar.c
+index cec1cea..d158d73 100644
+--- a/src/modules/ims_icscf/cxdx_uar.c
++++ b/src/modules/ims_icscf/cxdx_uar.c
+@@ -314,7 +314,7 @@ int cxdx_send_uar(struct sip_msg *msg, str private_identity,
+ 	if(!uar)
+ 		goto error1;
+ 
+-	if(!cxdx_add_destination_realm(uar, cxdx_dest_realm))
++	if(!cxdx_add_destination_realm(uar, cxdx_realm_of(public_identity)))
+ 		goto error1;
+ 
+ 	if(!cxdx_add_vendor_specific_appid(uar, IMS_vendor_id_3GPP, IMS_Cx, 0))
+diff --git a/src/modules/ims_icscf/ims_icscf_mod.c b/src/modules/ims_icscf/ims_icscf_mod.c
+index 2932873..c20e414 100644
+--- a/src/modules/ims_icscf/ims_icscf_mod.c
++++ b/src/modules/ims_icscf/ims_icscf_mod.c
+@@ -85,6 +85,8 @@ int scscf_entry_expiry = 300;
+ /* parameters storage */
+ char *cxdx_dest_realm_s = "ims.smilecoms.com";
+ str cxdx_dest_realm;
++/* EasyIMS: additional home domains, the realms of their identities */
++str cxdx_home_realms = {0, 0};
+ 
+ str preferred_scscf_uri = str_init("sip:scscf.ims.smilecoms.com:4060");
+ int use_preferred_scscf_uri = 0;
+@@ -141,6 +143,7 @@ static param_export_t params[] = {
+ 	{"db_capabilities_table", PARAM_STRING, &ims_icscf_db_capabilities_table},
+ 	{"cxdx_forced_peer", PARAM_STR, &cxdx_forced_peer},
+ 	{"cxdx_dest_realm", PARAM_STR, &cxdx_dest_realm},
++	{"cxdx_home_realms", PARAM_STR, &cxdx_home_realms},
+ 	{"preferred_scscf_uri", PARAM_STR, &preferred_scscf_uri},
+ 	{"use_preferred_scscf_uri", PARAM_INT, &use_preferred_scscf_uri},
+ 	{0, 0, 0}

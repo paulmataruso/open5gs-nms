@@ -75,3 +75,21 @@ export function asList<T>(value: T | T[] | undefined): T[] {
   if (Array.isArray(value)) return value;
   return value === undefined ? [] : [value];
 }
+
+// `dev` and `address` are mutually exclusive on a server entry, so binding by
+// interface removes the address. Clearing the interface again should put back
+// the address it replaced, not leave `address: ""`. The editors can remount
+// on every change, so the replaced value is kept here rather than in a ref.
+const addressBeforeDev = new Map<string, string | string[]>();
+
+/** Note a server entry's address while it is bound by address. */
+export function rememberBoundAddress(key: string, entry: { address?: string | string[]; dev?: string }): void {
+  if (!entry.dev && entry.address && (Array.isArray(entry.address) ? entry.address.length > 0 : entry.address !== '')) {
+    addressBeforeDev.set(key, entry.address);
+  }
+}
+
+/** The address to restore when `dev` is cleared ('' when none was ever seen). */
+export function addressReplacedByDev(key: string): string | string[] {
+  return addressBeforeDev.get(key) ?? '';
+}

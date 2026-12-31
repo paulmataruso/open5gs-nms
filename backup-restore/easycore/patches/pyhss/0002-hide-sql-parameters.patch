@@ -1,0 +1,26 @@
+From: EasyIMS
+Subject: [PATCH] Hide SQL parameters in database errors
+
+SQLAlchemy includes statement parameters in exception text. pyHSS logs
+database exceptions and returns them from its API, so a failed AuC insert
+(for example a duplicate IMSI) would put Ki and OPc into the journal and
+the API response. hide_parameters=True keeps them out.
+
+This patch modifies pyHSS and is licensed AGPL-3.0-or-later, like pyHSS.
+---
+diff --git a/lib/database.py b/lib/database.py
+index 57ced94..4a20fcb 100755
+--- a/lib/database.py
++++ b/lib/database.py
+@@ -401,7 +401,10 @@ class Database:
+             echo = config['logging'].get('sqlalchemy_sql_echo', False), 
+             pool_recycle=config['logging'].get('sqlalchemy_pool_recycle', 5),
+             pool_size=config['logging'].get('sqlalchemy_pool_size', 30),
+-            max_overflow=config['logging'].get('sqlalchemy_max_overflow', 0))
++            max_overflow=config['logging'].get('sqlalchemy_max_overflow', 0),
++            # EasyIMS: keep statement parameters (Ki, OPc, ...) out of exception
++            # messages, which pyHSS logs and returns from its API.
++            hide_parameters=True)
+ 
+         DatabaseSchema(self.logTool, Base, self.engine, main_service)
+ 

@@ -20,6 +20,10 @@ export interface HnetKey {
   profile: 'A' | 'B';
   schemeLabel: string;
   algorithm: string;
+  // Profile B only: the UDM loads a secp256r1 key only as SEC1 ("EC PRIVATE
+  // KEY"). Keys this NMS generated before that was fixed are PKCS#8 and the UDM
+  // rejects them; true means POST /api/suci/keys/:id/repair will convert it.
+  needsRepair?: boolean;
 }
 
 export interface SuciKeysResult {
@@ -64,6 +68,10 @@ export class SuciManagementUseCase {
           }
         }
 
+        const needsRepair = fileExists && entry.scheme === 2
+          ? (await this.pemForm(entry.key)) === 'pkcs8'
+          : undefined;
+
         return {
           id: entry.id,
           scheme: entry.scheme as 1 | 2,
@@ -74,6 +82,7 @@ export class SuciManagementUseCase {
           profile: entry.scheme === 1 ? 'A' : 'B',
           schemeLabel: entry.scheme === 1 ? 'Profile A (X25519)' : 'Profile B (secp256r1)',
           algorithm: entry.scheme === 1 ? 'X25519 / curve25519' : 'secp256r1 / prime256v1',
+          ...(needsRepair !== undefined ? { needsRepair } : {}),
         };
       }),
     );
@@ -155,6 +164,38 @@ export class SuciManagementUseCase {
       schemeLabel: scheme === 1 ? 'Profile A (X25519)' : 'Profile B (secp256r1)',
       algorithm: scheme === 1 ? 'X25519 / curve25519' : 'secp256r1 / prime256v1',
     };
+  }
+
+  /** sec1 | pkcs8 | other, from the key file's BEGIN line (never the key itself). */
+  private async pemForm(keyPath: string): Promise<string> {
+    const r = await this.hostExecutor.executeLocalCommand('python3', [this.suciKeytool, '--key-file', keyPath, 'pem-form']);
+    return r.exitCode === 0 ? r.stdout.trim() : 'other';
+  }
+
+  /**
+   * Rewrite a Profile B key in the SEC1 form the UDM loads, then restart the
+   * UDM so it picks the key up. The key material is unchanged, so the public
+   * key -- and every SIM already provisioned with it -- stays valid.
+   */
+  async repairKey(id: number): Promise<HnetKey> {
+    const entry = this.parseHnet(await this.getRawUdm()).find((e) => e.id === id);
+    if (!entry) throw new Error(`Key ID ${id} not found in udm.yaml`);
+    if (entry.scheme !== 2) throw new Error(`Key ID ${id} is Profile A (X25519), which the UDM already loads; nothing to repair`);
+    if (!(await this.hostExecutor.fileExists(entry.key))) throw new Error(`Key file ${entry.key} does not exist`);
+
+    const before = await this.extractPublicKey(2, entry.key);
+    const r = await this.hostExecutor.executeLocalCommand('python3', [this.suciKeytool, '--key-file', entry.key, 'to-sec1']);
+    if (r.exitCode !== 0) throw new Error(`Could not convert key ${id}: ${(r.stderr || '').trim().split('\n').pop()}`);
+    const after = await this.extractPublicKey(2, entry.key);
+    if (after.hex !== before.hex) throw new Error(`Key ${id} changed during conversion; restore it from backup`);
+
+    const restart = await this.hostExecutor.restartService('open5gs-udmd');
+    if (restart.exitCode !== 0) throw new Error(`Key ${id} repaired, but restarting open5gs-udmd failed: ${restart.stderr.trim()}`);
+    this.logger.info({ id, keyFile: entry.key }, 'SUCI key converted to SEC1 and UDM restarted');
+
+    const listed = (await this.listKeys()).keys.find((k) => k.id === id);
+    if (!listed) throw new Error(`Key ID ${id} vanished after repair`);
+    return listed;
   }
 
   async deleteKey(id: number, deleteFile: boolean): Promise<void> {

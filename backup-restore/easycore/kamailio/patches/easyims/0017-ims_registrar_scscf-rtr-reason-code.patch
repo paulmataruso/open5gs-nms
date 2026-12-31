@@ -1,0 +1,248 @@
+ims_registrar_scscf: a Cx Registration-Termination-Request ends the UE's
+contacts with the reg-event its Reason-Code asks for. EasyIMS addition,
+not upstream (master is the same as 6.0.5).
+
+6.0.5 ignored the RTR's Deregistration-Reason and queued its reg-event
+NOTIFYs without the contact: they were built once the contact was gone,
+so the UE was not told which binding ended or how (seen on the reference lab: the
+NOTIFY after pyHSS's deregistration listed every registration as
+terminated with no contact element at all).
+
+The Reason-Code now picks the event (TS 29.228 6.1.3, TS 24.229
+5.4.1.5):
+
+- PERMANENT_TERMINATION: no S-CSCF will serve the user; the S-CSCF does
+  not expect the UE to register again, so the contact ends "rejected"
+  (the UE releases its dialogs and does not register on its own,
+  TS 24.229 5.1.1.7);
+- SERVER_CHANGE: the user is asked to register again, so the contact
+  ends "deactivated" (the UE starts an initial registration);
+- NEW_SERVER_ASSIGNED, REMOVE_S-CSCF, or no Deregistration-Reason:
+  "unregistered", as before.
+
+As regscscf.deactivate_impu does (patch 0011), each contact is passed to
+the notification as explicitly ended, so the NOTIFY lists it with that
+event. A UE's own de-registration keeps "expired".
+
+--- a/src/modules/ims_registrar_scscf/cxdx_avp.c
++++ b/src/modules/ims_registrar_scscf/cxdx_avp.c
+@@ -337,6 +337,38 @@
+ }
+ 
+ /**
++ * EasyIMS: the Reason-Code of an RTR's Deregistration-Reason (TS 29.229
++ * 6.3.16, 6.3.17).
++ * @param msg - the Diameter message
++ * @param data - where to write the Reason-Code
++ * @returns 1 if the AVP was found, 0 if not
++ */
++int cxdx_get_deregistration_reason_code(AAAMessage *msg, int *data)
++{
++	AAA_AVP_LIST list;
++	AAA_AVP *avp;
++	str grp;
++	grp = cxdx_get_avp(msg, AVP_IMS_Deregistration_Reason, IMS_vendor_id_3GPP,
++			__FUNCTION__);
++	if(!grp.s)
++		return 0;
++
++	list = cdpb.AAAUngroupAVPS(grp);
++
++	avp = cdpb.AAAFindMatchingAVPList(
++			list, 0, AVP_IMS_Reason_Code, IMS_vendor_id_3GPP, 0);
++	if(!avp || !avp->data.s || avp->data.len != 4) {
++		cdpb.AAAFreeAVPList(&list);
++		return 0;
++	}
++
++	*data = get_4bytes(avp->data.s);
++	cdpb.AAAFreeAVPList(&list);
++
++	return 1;
++}
++
++/**
+  * Returns the Server-Name AVP from a Diameter message.
+  * @param msg - the Diameter message
+  * @returns the AVP payload on success or an empty string on error
+--- a/src/modules/ims_registrar_scscf/cxdx_avp.h
++++ b/src/modules/ims_registrar_scscf/cxdx_avp.h
+@@ -138,6 +138,15 @@
+ int cxdx_get_experimental_result_code(AAAMessage *msg, int *data);
+ 
+ /**
++ * EasyIMS: the Reason-Code of an RTR's Deregistration-Reason (TS 29.229
++ * 6.3.16, 6.3.17).
++ * @param msg - the Diameter message
++ * @param data - where to write the Reason-Code
++ * @returns 1 if the AVP was found, 0 if not
++ */
++int cxdx_get_deregistration_reason_code(AAAMessage *msg, int *data);
++
++/**
+  * Returns the Server-Name AVP from a Diameter message.
+  * @param msg - the Diameter message
+  * @returns the AVP payload on success or an empty string on error
+--- a/src/modules/ims_registrar_scscf/cxdx_callbacks.c
++++ b/src/modules/ims_registrar_scscf/cxdx_callbacks.c
+@@ -47,6 +47,46 @@
+ 	return 0;
+ }*/
+ 
++/* EasyIMS: the reg-event a Cx RTR's Reason-Code asks for (TS 29.228
++ * 6.1.3, TS 24.229 5.4.1.5). PERMANENT_TERMINATION: no S-CSCF will serve
++ * the user, the UE is not expected to register again ("rejected").
++ * SERVER_CHANGE: the user is asked to register again ("deactivated").
++ * Without a Reason-Code, and for the others, contacts end as before
++ * ("unregistered"). */
++static int rtr_event(AAAMessage *rtr)
++{
++	int code;
++
++	if(!cxdx_get_deregistration_reason_code(rtr, &code)) {
++		LM_INFO("RTR without a Deregistration-Reason: contacts end as "
++				"unregistered\n");
++		return IMS_REGISTRAR_CONTACT_DEREGISTERED;
++	}
++	switch(code) {
++		case AVP_IMS_Deregistration_Reason_Permanent_Termination:
++			LM_INFO("RTR reason PERMANENT_TERMINATION: contacts end as "
++					"rejected\n");
++			return IMS_REGISTRAR_CONTACT_REJECTED;
++		case AVP_IMS_Deregistration_Reason_Server_Change:
++			LM_INFO("RTR reason SERVER_CHANGE: contacts end as deactivated\n");
++			return IMS_REGISTRAR_CONTACT_DEACTIVATED;
++		default:
++			LM_INFO("RTR reason %d: contacts end as unregistered\n", code);
++			return IMS_REGISTRAR_CONTACT_DEREGISTERED;
++	}
++}
++
++/* EasyIMS: tell the IMPU's reg-event subscribers that the contact ended.
++ * The NOTIFY is built once the contact is gone, so the contact is passed
++ * as explicitly ended (as regscscf.deactivate_impu does): it is listed,
++ * with the event, instead of being left out. */
++static void rtr_notify(impurecord_t *r, ucontact_t *c, int event)
++{
++	str ended = c->c;
++
++	notify_subscribers(r, c, &ended, 1, event);
++}
++
+ AAAMessage *cxdx_process_rtr(AAAMessage *rtr)
+ {
+ 	LM_DBG("Processing RTR");
+@@ -58,10 +98,12 @@
+ 	int res = 0;
+ 	udomain_t *udomain;
+ 	impu_contact_t *impucontact;
++	int event;
+ 
+ 	rta_msg = cdpb.AAACreateResponse(rtr); //session ID?
+ 	if(!rta_msg)
+ 		return 0;
++	event = rtr_event(rtr);
+ 
+ 	avp = cxdx_get_next_public_identity(
+ 			rtr, 0, AVP_IMS_Public_Identity, IMS_vendor_id_3GPP, __FUNCTION__);
+@@ -102,8 +144,7 @@
+ 			ul.lock_contact_slot_i(impucontact->contact->sl);
+ 			if(r->shead) {
+ 				//send NOTIFY to all subscribers of this IMPU.
+-				notify_subscribers(r, impucontact->contact, 0, 0,
+-						IMS_REGISTRAR_CONTACT_DEREGISTERED);
++				rtr_notify(r, impucontact->contact, event);
+ 			}
+ 			impucontact->contact->state = CONTACT_DELETED;
+ 			ul.unlock_contact_slot_i(impucontact->contact->sl);
+@@ -139,8 +180,7 @@
+ 				ul.lock_contact_slot_i(impucontact->contact->sl);
+ 				if(r->shead) {
+ 					//send NOTIFY to all subscribers of this IMPU.
+-					notify_subscribers(r, impucontact->contact, 0, 0,
+-							IMS_REGISTRAR_CONTACT_DEREGISTERED);
++					rtr_notify(r, impucontact->contact, event);
+ 				}
+ 				impucontact->contact->state = CONTACT_DELETED;
+ 				ul.unlock_contact_slot_i(impucontact->contact->sl);
+--- a/src/modules/ims_registrar_scscf/registrar_notify.c
++++ b/src/modules/ims_registrar_scscf/registrar_notify.c
+@@ -547,6 +547,7 @@
+ 		case IMS_REGISTRAR_CONTACT_UNREGISTERED:
+ 		case IMS_REGISTRAR_CONTACT_DEREGISTERED:
+ 		case IMS_REGISTRAR_CONTACT_DEACTIVATED:
++		case IMS_REGISTRAR_CONTACT_REJECTED:
+ 		case IMS_REGISTRAR_CONTACT_UNREGISTERED_IMPLICIT:
+ 		case IMS_REGISTRAR_CONTACT_REGISTERED:
+ 		case IMS_REGISTRAR_CONTACT_REFRESHED:
+@@ -1888,6 +1889,7 @@
+ static str r_expired = {"expired", 7};
+ static str r_unregistered = {"unregistered", 12};
+ static str r_deactivated = {"deactivated", 11};
++static str r_rejected = {"rejected", 8};
+ static str contact_s = {"\t\t<contact id=\"%p\" state=\"%.*s\" event=\"%.*s\" "
+ 						"expires=\"%d\">\n",
+ 		59};
+@@ -1911,10 +1913,22 @@
+ static void process_xml_for_explit_dereg_contact(
+ 		str *buf, str *pad, str explit_dereg_contact, int event_type)
+ {
+-	/* EasyIMS: a contact the network deactivated says so */
+-	str event = event_type == IMS_REGISTRAR_CONTACT_DEACTIVATED
+-						? r_deactivated
+-						: r_expired;
++	/* EasyIMS: a contact the network ended says how (TS 24.229 5.4.1.5);
++	 * a UE's own de-registration keeps "expired" */
++	str event;
++	switch(event_type) {
++		case IMS_REGISTRAR_CONTACT_DEACTIVATED:
++			event = r_deactivated;
++			break;
++		case IMS_REGISTRAR_CONTACT_REJECTED:
++			event = r_rejected;
++			break;
++		case IMS_REGISTRAR_CONTACT_DEREGISTERED:
++			event = r_unregistered;
++			break;
++		default:
++			event = r_expired;
++	}
+ 
+ 	LM_DBG("Processing XML for explicit dereg contact address: <%.*s>\n",
+ 			explit_dereg_contact.len, explit_dereg_contact.s);
+@@ -2254,7 +2268,8 @@
+ 				(event_type == IMS_REGISTRAR_CONTACT_EXPIRED
+ 						|| event_type == IMS_REGISTRAR_CONTACT_UNREGISTERED
+ 						|| event_type == IMS_REGISTRAR_CONTACT_DEREGISTERED
+-						|| event_type == IMS_REGISTRAR_CONTACT_DEACTIVATED)) {
++						|| event_type == IMS_REGISTRAR_CONTACT_DEACTIVATED
++						|| event_type == IMS_REGISTRAR_CONTACT_REJECTED)) {
+ 			//check if impu record has any other active contacts - if not then set this to terminated - if so then keep this active
+ 			//check if asserted is present in any of the path headers
+ 
+@@ -2317,6 +2332,13 @@
+ 					event = r_deactivated;
+ 					expires = 0;
+ 					break;
++				case IMS_REGISTRAR_CONTACT_REJECTED:
++					/* EasyIMS: the UE releases its dialogs and does not
++					 * register again on its own (TS 24.229 5.1.1.7) */
++					state = r_terminated;
++					event = r_rejected;
++					expires = 0;
++					break;
+ 				default:
+ 					state = r_active;
+ 					event = r_registered;
+--- a/src/modules/ims_registrar_scscf/registrar_notify.h
++++ b/src/modules/ims_registrar_scscf/registrar_notify.h
+@@ -127,6 +127,9 @@
+ 	/* EasyIMS: the network ended the registration and expects the UE to
+ 	 * register again (reg-info event "deactivated", TS 24.229 5.4.1.5) */
+ 	IMS_REGISTRAR_CONTACT_DEACTIVATED,
++	/* EasyIMS: the network ended the registration and does not expect the
++	 * UE to register again (reg-info event "rejected", TS 24.229 5.4.1.5) */
++	IMS_REGISTRAR_CONTACT_REJECTED,
+ } IMS_Registrar_events_enum_t;
+ 
+ extern IMS_Registrar_events_enum_t IMS_Registrar_events;

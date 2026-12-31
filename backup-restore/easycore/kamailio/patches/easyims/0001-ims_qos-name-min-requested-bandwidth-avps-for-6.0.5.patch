@@ -1,0 +1,14 @@
+--- a/src/modules/ims_qos/rx_avp.c	2026-12-11 18:40:42.312045869 +0000
++++ b/src/modules/ims_qos/rx_avp.c	2026-12-11 18:40:42.373368314 +0000
+@@ -62,6 +62,11 @@
+ 
+ #include "../../lib/ims/ims_getters.h"
+ 
++/* EasyIMS: Kamailio 6.0.5's cdp does not name these TS 29.214 AVP codes yet
++ * (upstream added them to diameter_epc_code_avp.h later). */
++#define AVP_EPC_Min_Requested_Bandwidth_DL 534
++#define AVP_EPC_Min_Requested_Bandwidth_UL 535
++
+ /**< Structure with pointers to cdp funcs, global variable defined in mod.c  */
+ extern struct cdp_binds cdpb;
+ extern cdp_avp_bind_t *cdp_avp;

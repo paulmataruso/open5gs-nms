@@ -1,0 +1,85 @@
+ims_usrloc_scscf: keep an application server's IncludeRegisterRequest and
+IncludeRegisterResponse in the stored profile. EasyIMS fix, not upstream
+(master d19465636a encodes the same as 6.0.5).
+
+With a database (db_mode), the S-CSCF stores each subscriber's service
+profile in binary form (bin_encode_ims_subscription) and reads it back when
+it starts. The filter criteria's application server encoding writes the
+server name, default handling and service info, but not the two include
+flags, so after a restart every restored registration lost them: the
+S-CSCF's third-party REGISTER to the AS no longer carried the UE's REGISTER
+(TS 24.229 5.4.1.7), and the MMTel TAS no longer learnt the UE's address
+(seen on the reference lab). The registration keeps that profile copy when the UE
+registers again, so the loss lasted until all its registrations ended.
+
+The flags ride in the default handling byte (0 or 1 in a valid profile),
+as bits 0x10 and 0x20, so the stored format stays readable both ways:
+profiles stored before this patch decode as before (without the flags).
+
+--- a/src/modules/ims_usrloc_scscf/bin_utils.c
++++ b/src/modules/ims_usrloc_scscf/bin_utils.c
+@@ -61,6 +61,12 @@
+  */
+ #define BIN_DECODE_CHECKS 1
+ 
++/* EasyIMS: an application server's default handling byte also carries
++ * the include-register flags (bin_encode_filter_criteria) */
++#define AS_DEFAULT_HANDLING_MASK 0x0f
++#define AS_INCLUDE_REGISTER_REQUEST 0x10
++#define AS_INCLUDE_REGISTER_RESPONSE 0x20
++
+ static inline int str_shm_dup(str *dest, str *src)
+ {
+ 	dest->s = shm_malloc(src->len);
+@@ -687,7 +693,7 @@
+ static int bin_encode_filter_criteria(bin_data *x, ims_filter_criteria *fc)
+ {
+ 	int i;
+-	char ppindicator;
++	char ppindicator, c;
+ 
+ 	//priority
+ 	if(!bin_encode_int(x, fc->priority))
+@@ -720,7 +726,15 @@
+ 	//app server
+ 	if(!bin_encode_str(x, &(fc->application_server.server_name)))
+ 		goto error;
+-	if(!bin_encode_char(x, fc->application_server.default_handling))
++	/* EasyIMS: the HSS's IncludeRegisterRequest/IncludeRegisterResponse
++	 * flags ride in the default handling byte (0 or 1), so a stored
++	 * profile keeps them and older stored profiles still decode */
++	c = fc->application_server.default_handling & AS_DEFAULT_HANDLING_MASK;
++	if(fc->application_server.include_register_request)
++		c |= AS_INCLUDE_REGISTER_REQUEST;
++	if(fc->application_server.include_register_response)
++		c |= AS_INCLUDE_REGISTER_RESPONSE;
++	if(!bin_encode_char(x, c))
+ 		goto error;
+ 	if(!bin_encode_str(x, &(fc->application_server.service_info)))
+ 		goto error;
+@@ -742,7 +756,7 @@
+ {
+ 	int i, len;
+ 	str s;
+-	char ppindicator, cnf;
++	char ppindicator, cnf, c;
+ 
+ 	//priority
+ 	if(!bin_decode_int(x, &(fc->priority)))
+@@ -801,9 +815,14 @@
+ 	if(!bin_decode_str(x, &s)
+ 			|| !str_shm_dup(&(fc->application_server.server_name), &s))
+ 		goto error;
+-	// app server default handling
+-	if(!bin_decode_char(x, &(fc->application_server.default_handling)))
++	// app server default handling (EasyIMS: with the include flags)
++	if(!bin_decode_char(x, &c))
+ 		goto error;
++	fc->application_server.default_handling = c & AS_DEFAULT_HANDLING_MASK;
++	fc->application_server.include_register_request =
++			(c & AS_INCLUDE_REGISTER_REQUEST) != 0;
++	fc->application_server.include_register_response =
++			(c & AS_INCLUDE_REGISTER_RESPONSE) != 0;
+ 	// app server service info
+ 	if(!bin_decode_str(x, &s)
+ 			|| !str_shm_dup(&(fc->application_server.service_info), &s))

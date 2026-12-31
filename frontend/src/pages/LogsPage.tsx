@@ -195,7 +195,9 @@ export const LogsPage: React.FC = () => {
       if (result.success) {
         toast.success(`Log level set to "${level}" for all NFs`);
       } else {
-        toast.error('Failed to apply log level — configuration rolled back');
+        toast.error(result.validationErrors?.length
+          ? `Log level not applied: ${result.validationErrors[0].message}`
+          : 'Failed to apply log level — configuration rolled back');
       }
     } catch {
       toast.error('Failed to set log level');

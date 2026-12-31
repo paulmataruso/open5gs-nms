@@ -1,0 +1,18 @@
+[Unit]
+Description=PyHSS Main HSS Service
+After=network.target mariadb.service redis-server.service
+Requires=mariadb.service redis-server.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/pyhss
+Environment=PYTHONUNBUFFERED=1
+Environment=PYHSS_CONFIG=/opt/pyhss/config.yaml
+ExecStart=/opt/pyhss/.venv/bin/python /opt/pyhss/services/hssService.py
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

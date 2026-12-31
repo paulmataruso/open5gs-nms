@@ -1,0 +1,123 @@
+ims_charging: a failed CCR-Initial ends the Ro session; the setup failure
+policy decides the call once. EasyIMS change, not upstream.
+
+When the CCR-Initial got no answer, an error (such as 3002 from EasyIMS's
+CHF gateway when the CHF is down) or a refusal (4xxx, 5xxx, a 2001 that
+grants no time), resume_on_initial_ccr() let the script decide the call
+(refuse it, or let it go on uncharged under the setup failure policy) but
+kept the session's dialog callbacks as they were:
+- the answer started the session's timer with the requested units, as for
+  a charged call. When they ran out (about 30 s with the default
+  reservation) a CCR-Update went out for a session the charging system
+  never opened, and its failure fired the mid-call failure policy too: with
+  ccfh_midcall 1 a second "continued uncharged" count, with 0 the call was
+  cut;
+- the end of the call (or the refusal) sent a CCR-Termination for it;
+- the session stayed counted in active_ro_sessions ("Charged calls now"):
+  only a session linked into the table gives the count back when released;
+- after a timeout cdp kept the credit-control session pending for good.
+
+Now the error path marks the session ended (active -1, ccr_sent 1) under
+its lock, drops the cdp session, gives the count back and logs once at INFO
+with the Call-ID and the Result-Code. The credit-control session is over,
+as RFC 4006 section 7's client state machine has it (PendingI to Idle on a
+failed answer or a timeout): no CCR-Update or CCR-Termination follows. The
+dialog callbacks then only release the session: dlg_terminated() already
+does for ccr_sent, and dlg_answered() now checks for an ended session
+before an active one (-1 is true, so an ended session took the "double
+confirmation" branch and the "answer after terminating" one never ran).
+
+--- a/src/modules/ims_charging/ims_ro.c
++++ b/src/modules/ims_charging/ims_ro.c
+@@ -1643,6 +1643,7 @@
+ 	int error_code = RO_RETURN_ERROR;
+ 	str *redirecturi = 0;
+ 	int fui_action = 0;
++	int failed_rc = 0; /* EasyIMS: the failed CCA's Result-Code, for the log */
+ 
+ 	if(is_timeout) {
+ 		counter_inc(ims_charging_cnts_h.ccr_timeouts);
+@@ -1833,15 +1834,54 @@
+ error1:
+ error0:
+ 	if(ro_cca_data != NULL) {
++		failed_rc = ro_cca_data->mscc && ro_cca_data->mscc->resultcode
++									&& ro_cca_data->resultcode == 2001
++							? ro_cca_data->mscc->resultcode
++							: ro_cca_data->resultcode; /* EasyIMS */
+ 		Ro_free_CCA(ro_cca_data);
+ 	}
+ 
+ 	LM_DBG("Trying to reserve credit on initial INVITE failed on cdp "
+ 		   "callback\n");
+-	//    counter_add(ims_charging_cnts_h.active_ro_sessions, -1); /*we bumped active on the original initial ccr sent */
+ 	counter_inc(
+ 			ims_charging_cnts_h
+ 					.failed_initial_ccrs); /* drop by one as theoretically this is failed initial ccr */
++	/* EasyIMS: the CCR-Initial failed (no answer, an error or a refusal),
++	 * so the credit-control session ends here (RFC 4006 section 7: PendingI
++	 * to Idle; no CCR-Termination). The script's setup failure policy
++	 * decides the call once: refused, or going on uncharged. The session
++	 * kept its dialog callbacks: the answer started its timer with the
++	 * requested units, and when they ran out a CCR-Update went out for a
++	 * session the charging system never opened, the mid-call failure
++	 * policy fired as well (a second uncharged count, or the call cut), and
++	 * the call's end sent a CCR-Termination. Mark it ended: the dialog
++	 * callbacks then only release it. The cdp session goes too (after a
++	 * timeout it was left pending for good), and so does the session's
++	 * count in active_ro_sessions, taken when the CCR was sent (only a
++	 * linked session gives it back when it is released). */
++	if(ssd && ssd->ro_session) {
++		struct ro_session *ended = ssd->ro_session;
++		struct ro_session_entry *ended_entry =
++				&(ro_session_table->entries[ended->h_entry]);
++
++		ro_session_lock(ro_session_table, ended_entry);
++		ended->active = -1;
++		ended->ccr_sent = 1;
++		ro_session_unlock(ro_session_table, ended_entry);
++		remove_aaa_session(&ended->ro_session_id);
++		counter_add(ims_charging_cnts_h.active_ro_sessions, -1);
++		if(failed_rc)
++			LM_INFO("Ro session [%.*s] for Call-ID [%.*s] ended: its "
++					"CCR-Initial got Result-Code %d; no further CCRs\n",
++					ended->ro_session_id.len, ended->ro_session_id.s,
++					ended->callid.len, ended->callid.s, failed_rc);
++		else
++			LM_INFO("Ro session [%.*s] for Call-ID [%.*s] ended: its "
++					"CCR-Initial got %s; no further CCRs\n",
++					ended->ro_session_id.len, ended->ro_session_id.s,
++					ended->callid.len, ended->callid.s,
++					is_timeout ? "no answer" : "no usable answer");
++	}
+ 	create_cca_return_code(error_code);
+ 
+ 	if(!is_timeout && cca) {
+--- a/src/modules/ims_charging/dialog.c
++++ b/src/modules/ims_charging/dialog.c
+@@ -62,15 +62,18 @@
+ 
+ 	ro_session_lock(ro_session_table, ro_session_entry);
+ 
+-	if(session->active) {
+-		LM_CRIT("Why the heck am i receiving a double confirmation of the "
+-				"dialog? Ignoring...\n");
++	/* EasyIMS: ended first: -1 is also true, so an ended session took the
++	 * "double confirmation" branch and this one never ran */
++	if(session->active < 0) {
++		/* the call was ended, or its CCR-Initial failed (ims_ro.c): the
++		 * call goes on uncharged, without a timer or CCR-Updates */
++		LM_DBG("Answer for ended Ro session [%.*s]: ignored\n",
++				session->ro_session_id.len, session->ro_session_id.s);
+ 		ro_session_unlock(ro_session_table, ro_session_entry);
+ 		return;
+-	} else if(
+-			session->active
+-			< 0) { //session has already been terminated - we can't reactivate...
+-		LM_WARN("Received an answer after terminating dialog.... ignoring\n");
++	} else if(session->active) {
++		LM_CRIT("Why the heck am i receiving a double confirmation of the "
++				"dialog? Ignoring...\n");
+ 		ro_session_unlock(ro_session_table, ro_session_entry);
+ 		return;
+ 	}

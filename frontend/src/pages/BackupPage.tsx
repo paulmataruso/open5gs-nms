@@ -20,7 +20,7 @@ export const BackupPage: React.FC = () => {
   const [showRestoreModal, setShowRestoreModal] = useState(false);
   const [fullBackupLoading, setFullBackupLoading] = useState(false);
   const [fullRestoreLoading, setFullRestoreLoading] = useState(false);
-  const [pendingRestore, setPendingRestore] = useState<{ uploadId: string; categories: BackupCategoryInfo[]; createdAt?: string; presentModules: string[] } | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<{ uploadId: string; categories: BackupCategoryInfo[]; createdAt?: string; presentModules: string[]; coreStack?: 'legacy' | 'easycore'; hostCoreStack?: 'legacy' | 'easycore' } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Radio backups
@@ -79,6 +79,7 @@ export const BackupPage: React.FC = () => {
       setPendingRestore({
         uploadId: result.uploadId, categories: result.categories, createdAt: result.createdAt,
         presentModules: result.presentModules || [],
+        coreStack: result.coreStack, hostCoreStack: result.hostCoreStack,
       });
     } catch (err: any) {
       toast.error(err.message || 'Full restore upload failed', { id: 'full-restore' });
@@ -310,6 +311,8 @@ export const BackupPage: React.FC = () => {
           categories={pendingRestore.categories}
           createdAt={pendingRestore.createdAt}
           presentModules={pendingRestore.presentModules}
+          coreStack={pendingRestore.coreStack}
+          hostCoreStack={pendingRestore.hostCoreStack}
           onClose={() => setPendingRestore(null)}
           onRestored={loadBackups}
         />

@@ -158,7 +158,7 @@ export interface YamlAmf {
   security?: { integrity_order?: string[]; ciphering_order?: string[] };
   network_name?: { full?: string; short?: string };
   amf_name?: string;
-  time?: Record<string, { value?: number }>;
+  time?: Record<string, { value?: number } | null> | null;
 }
 
 /**
@@ -248,6 +248,8 @@ export interface YamlMme {
    */
   gtpc?: YamlEndpoint & {
     client?: { sgwc?: YamlPeerEntry[]; smf?: YamlPeerEntry[]; mme?: YamlMmeMobilityPeer[] };
+    /** EasyCore: TS 23.007 restart counter. false turns it off; absent = on. */
+    restart_counter?: boolean | null;
   };
   metrics?: YamlEndpoint;
   gummei?: Array<{ plmn_id?: YamlPlmnId; mme_gid?: number; mme_code?: number }>;
@@ -257,16 +259,23 @@ export interface YamlMme {
   mme_name?: string;
   /** A PATH to the freeDiameter .conf file, not the configuration itself. */
   freeDiameter?: string;
-  /** t3402/t3412/t3423. Commented out in the shipped default, so usually absent. */
-  time?: Record<string, { value?: number }>;
+  /** t3402/t3412/t3423 (+ t3396 on EasyCore). Usually absent. null = delete on save. */
+  time?: Record<string, { value?: number } | null> | null;
   /** SGs-AP to the 2G/3G MSC. See YamlSgsapClient for the map/maps rule. */
   sgsap?: { client?: YamlSgsapClient[] };
+  /** EasyCore: answer a combined attach EPS-only when no SGs peer maps the TAI. */
+  combined_attach_without_sgsap?: 'combined' | 'eps_only' | null;
 }
 
 export interface YamlSmf {
   sbi?: YamlSbiEndpoint;
   pfcp?: YamlEndpoint & { client?: { upf?: YamlPeerEntry[] } };
-  gtpc?: YamlEndpoint;
+  gtpc?: YamlEndpoint & {
+    /** EasyCore: TS 23.007 restart counter. false turns it off; absent = on. */
+    restart_counter?: boolean | null;
+  };
+  /** EasyCore: S2b (ePDG) peer handling. */
+  s2b?: { replace_cross_peer?: boolean; peer_restart_cleanup?: boolean; path_failure_hold?: number; echo_interval?: number } | null;
   gtpu?: YamlEndpoint;
   metrics?: YamlEndpoint;
   session?: YamlSession[];
@@ -290,6 +299,8 @@ export interface YamlSmf {
 }
 
 export interface YamlUpf {
+  /** EasyCore only: GTP-U I/O tuning. null in an update deletes the key (an empty block is fatal). */
+  performance?: Record<string, unknown> | null;
   /** `pfcp.client.smf` is UPF dialling SMF, the reverse of smf->upf. */
   pfcp?: YamlEndpoint & { client?: { smf?: YamlPeerEntry[] } };
   gtpu?: YamlEndpoint;
@@ -298,11 +309,16 @@ export interface YamlUpf {
 }
 
 export interface YamlSgwc {
-  gtpc?: YamlEndpoint;
+  gtpc?: YamlEndpoint & {
+    /** EasyCore: TS 23.007 restart counter. false turns it off; absent = on. */
+    restart_counter?: boolean | null;
+  };
   pfcp?: YamlEndpoint & { client?: { sgwu?: YamlPeerEntry[] } };
 }
 
 export interface YamlSgwu {
+  /** EasyCore only: GTP-U I/O tuning. null in an update deletes the key (an empty block is fatal). */
+  performance?: Record<string, unknown> | null;
   gtpu?: YamlEndpoint;
   /**
    * `pfcp.client.sgwc` is SGW-U dialling SGW-C -- "SGW-U PFCP Client try to
@@ -354,6 +370,8 @@ export interface YamlPcf {
   qos_profiles?: Array<Record<string, unknown>>;
   /** Upstream supports a policy block here; absent on this deployment. */
   policy?: Array<Record<string, unknown>>;
+  /** EasyCore: MPS reservation priority -> ARP priority level. */
+  reservation_priorities?: Array<{ res_prio?: string; priority_level?: number }> | null;
 }
 
 export interface YamlNssf {
@@ -367,6 +385,8 @@ export interface YamlBsf {
 
 export interface YamlSepp {
   sbi?: YamlSbiEndpoint;
+  /** The home PLMNs this SEPP serves; inbound N32 requests to any other PLMN are dropped. */
+  serving?: Array<{ plmn_id?: { mcc?: string; mnc?: string } }>;
   n32?: {
     /** A LIST. SeppConfigDto declared a single object here, which it is not. */
     server?: Array<{

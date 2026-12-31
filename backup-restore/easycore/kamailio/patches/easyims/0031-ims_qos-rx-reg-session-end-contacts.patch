@@ -1,0 +1,171 @@
+ims_qos: the end of a registration Rx session de-registers the UE's live
+contacts when the packet core ended it, and none when the P-CSCF ended it
+because its contact went. EasyIMS addition, not upstream (master d19465636a
+is the same).
+
+When a registration Rx session ends (AUTH_EV_SERVICE_TERMINATED), ims_qos
+looks one contact up for it and, with delete_contact_on_rx_failure, sets it
+to DEREG_PENDING_PUBLISH. The search matches the received address and port,
+or a contact whose port equals that port; with recv_mode 1 the session keeps
+the Via port, the UE's protected server port (port-s).
+
+1. A UE that registers again with new IPsec SAs keeps port-s (its new
+   Security-Client has a new port-c and the same port-s), gets a new contact,
+   and its old contact is deleted; callback_pcscf_contact_cb sends that
+   contact's STR. When the session ended, the search found the new contact
+   and de-registered it. Seen with a Wi-Fi UE over an ePDG, whose Rx AARs
+   succeed, on its first re-registration: the contact flipped back when the
+   REGISTER's processing went on, or a PUBLISH ended the UE's registration if
+   it came after, and the UE's access record went. Now callback_pcscf_contact_cb
+   marks the session (ended_for_contact) before its STR, and its end changes
+   no contact (logged at INFO).
+
+2. When the PCRF ends a registration session (ASR, or the signalling bearer
+   lost), the UE's IP-CAN session is gone, and with it every contact
+   registered from its address. The search finds at most one, by the
+   session's port, and after a re-registration with new SAs none: the new
+   contact holds no Rx session of its own (the REGISTER found the old
+   contact's), and the session the PCRF still has for the UE is the one made
+   at the first, unprotected REGISTER, whose contact port is another. So
+   ending a Wi-Fi UE's tunnel left it registered until its keepalives
+   failed. Now, after the search, every other contact received from the
+   session's UE address that is registered or registering is set to
+   DEREG_PENDING_PUBLISH too (walk_pcontacts, each slot locked while it is
+   walked; logged at INFO when there were any).
+
+--- a/src/modules/ims_qos/cdpeventprocessor.c
++++ b/src/modules/ims_qos/cdpeventprocessor.c
+@@ -53,6 +53,7 @@
+ #include "ims_qos_mod.h"
+ #include "cdpeventprocessor.h"
+ #include "rx_str.h"
++#include "../../core/resolve.h"
+ #include "ims_qos_stats.h"
+ 
+ cdp_cb_event_list_t *cdp_event_list = 0;
+@@ -186,6 +187,59 @@
+ }
+ 
+ /*main event process function*/
++/* EasyIMS (patch 0031): the contacts of one UE address, for
++ * rx_reg_unregister_address(). */
++typedef struct rx_reg_addr
++{
++	ip_addr_t ip;
++	int n;
++} rx_reg_addr_t;
++
++static void rx_reg_addr_contact(
++		struct udomain *d, struct pcontact *c, void *param)
++{
++	rx_reg_addr_t *a = (rx_reg_addr_t *)param;
++	struct pcontact_info ci;
++	ip_addr_t cip;
++
++	if(c->reg_state != PCONTACT_REGISTERED
++			&& c->reg_state != PCONTACT_REG_PENDING
++			&& c->reg_state != PCONTACT_REG_PENDING_AAR)
++		return;
++	if(str2ipxbuf(&c->received_host, &cip) < 0 || !ip_addr_cmp(&cip, &a->ip))
++		return;
++	memset(&ci, 0, sizeof(struct pcontact_info));
++	ci.reg_state = PCONTACT_DEREG_PENDING_PUBLISH;
++	ci.num_service_routes = 0;
++	ul.update_pcontact(d, &ci, c);
++	a->n++;
++}
++
++/* EasyIMS (patch 0031): the packet core ended registration session sid (an
++ * ASR, or the signalling bearer lost): the UE's IP-CAN session is gone, and
++ * with it every contact registered from its address. The search by the
++ * session's port finds one contact, maybe one the UE has replaced: after a
++ * re-registration with new IPsec SAs the new contact holds no Rx session of
++ * its own, and the session the PCRF ends can be another one of the UE's.
++ * Each slot is locked while it is walked. */
++static void rx_reg_unregister_address(rx_authsessiondata_t *s, str *sid)
++{
++	rx_reg_addr_t a;
++
++	memset(&a, 0, sizeof(rx_reg_addr_t));
++	if(str2ipxbuf(&s->ip, &a.ip) < 0) {
++		LM_WARN("Rx registration session [%.*s]: UE address [%.*s] not "
++				"understood\n",
++				sid->len, sid->s, s->ip.len, s->ip.s);
++		return;
++	}
++	ul.walk_pcontacts(rx_reg_addr_contact, &a);
++	if(a.n > 0)
++		LM_INFO("Rx registration session [%.*s] ended by the packet core: "
++				"%d other contact(s) received from UE %.*s de-registered\n",
++				sid->len, sid->s, a.n, s->ip.len, s->ip.s);
++}
++
+ void cdp_cb_event_process()
+ {
+ 	cdp_cb_event_t *ev;
+@@ -283,7 +337,20 @@
+ 					//note we only send SIP PUBLISH if the session has been successfully opened
+ 
+ 					if(p_session_data->session_has_been_opened) {
+-						if(delete_contact_on_rx_failure) {
++						/* EasyIMS (patch 0031): a session the P-CSCF ended
++						 * because its contact went changes no contact. The
++						 * search below also matches the Via port (recv_mode
++						 * 1), which a UE keeps when it registers again with
++						 * new IPsec SAs, so it would find the contact that
++						 * replaced this one and de-register it. */
++						if(p_session_data->ended_for_contact) {
++							LM_INFO("Rx registration session [%.*s] ended "
++									"after its contact [%.*s] went: no "
++									"contact is changed\n",
++									rx_session_id->len, rx_session_id->s,
++									p_session_data->registration_aor.len,
++									p_session_data->registration_aor.s);
++						} else if(delete_contact_on_rx_failure) {
+ 							if(ul.register_udomain(
+ 									   p_session_data->domain.s, &domain)
+ 									< 0) {
+@@ -325,6 +392,8 @@
+ 							ul.unlock_udomain(domain, &p_session_data->via_host,
+ 									p_session_data->via_port,
+ 									p_session_data->via_proto);
++							rx_reg_unregister_address(
++									p_session_data, rx_session_id);
+ 						}
+ 						counter_add(
+ 								ims_qos_cnts_h.active_registration_rx_sessions,
+--- a/src/modules/ims_qos/ims_qos_mod.c
++++ b/src/modules/ims_qos/ims_qos_mod.c
+@@ -698,6 +698,19 @@
+ 					reg_state_to_string(c->reg_state), c->rx_session_id.len,
+ 					c->rx_session_id.s);
+ 			LM_DBG("Sending STR\n");
++			/* EasyIMS (patch 0031): mark the session, so that its end does
++			 * not set a contact to de-registered: this contact is gone, and
++			 * the search for it can find the contact that replaced it. */
++			if(c->rx_session_id.len > 0 && c->rx_session_id.s) {
++				AAASession *auth = cdpb.AAAGetAuthSession(c->rx_session_id);
++				if(auth) {
++					rx_authsessiondata_t *sd =
++							(rx_authsessiondata_t *)auth->u.auth.generic_data;
++					if(sd)
++						sd->ended_for_contact = 1;
++					cdpb.AAASessionsUnlock(auth->hash);
++				}
++			}
+ 			rx_send_str(&c->rx_session_id);
+ 		}
+ 	}
+--- a/src/modules/ims_qos/rx_authdata.h
++++ b/src/modules/ims_qos/rx_authdata.h
+@@ -114,6 +114,10 @@
+ 	time_t release_deadline; /* when released_media still there end the session */
+ 	/* the loss of this signalling path was counted (signalling_lost) */
+ 	int signalling_lost_counted;
++	/* EasyIMS (patch 0031): the P-CSCF ended this registration session
++	 * itself, because its contact was deleted or expired (the STR of
++	 * callback_pcscf_contact_cb). Its end then changes no contact. */
++	int ended_for_contact;
+ 	flow_description_t *first_current_flow_description;
+ 	flow_description_t *first_new_flow_description;
+ } rx_authsessiondata_t;

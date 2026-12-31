@@ -1,0 +1,36 @@
+--- a/src/modules/ims_registrar_pcscf/notify.c	2026-12-11 18:42:38.036637723 +0000
++++ b/src/modules/ims_registrar_pcscf/notify.c	2026-12-11 18:42:38.140300921 +0000
+@@ -43,6 +43,33 @@
+ 
+ #include "../pua/pua_bind.h"
+ 
++/* EasyIMS: Kamailio 6.0.5's core has no get_body_str() yet; this is
++ * upstream's (src/core/parser/msg_parser.c), for building against 6.0.5. */
++static int get_body_str(sip_msg_t *const msg, str *const body)
++{
++	long clen;
++	int rlen;
++
++	body->s = get_body(msg);
++	body->len = 0;
++	if(body->s == NULL) {
++		return -1;
++	}
++	rlen = (int)(msg->buf + msg->len - body->s);
++	if(msg->content_length == NULL) {
++		body->len = rlen;
++		return 0;
++	}
++	clen = get_content_length(msg);
++	if(clen > rlen) {
++		LM_ERR("content-length exceeds packet-length by %ld\n", clen - rlen);
++		body->s = NULL;
++		return -1;
++	}
++	body->len = (int)clen;
++	return 0;
++}
++
+ /*<?xml version="1.0"?>
+ <reginfo xmlns="urn:ietf:params:xml:ns:reginfo" version="0" state="full">
+ .<registration aor="sip:carsten@ng-voice.com" id="0xb33fa860" state="active">

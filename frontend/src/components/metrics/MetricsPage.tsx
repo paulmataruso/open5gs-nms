@@ -1,9 +1,10 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
 import { BarChart2, RefreshCw, Save, AlertTriangle, ExternalLink, Table2, FileCode2, Info } from 'lucide-react';
 import { useConfigStore } from '../../stores';
 import { configApi } from '../../api';
 import type { AllConfigs } from '../../types';
-import { METRICS_NFS, getMetrics, setMetrics, buildScrapeYaml, parseScrapeYaml } from './scrape-config';
+import { metricsRowsFor, getMetrics, setMetrics, buildScrapeYaml, parseScrapeYaml } from './scrape-config';
+import { useCoreStack } from '../../hooks/useCoreStack';
 import type { EditState } from './scrape-config';
 import toast from 'react-hot-toast';
 import { clsx } from 'clsx';
@@ -15,6 +16,9 @@ type EditMode = 'table' | 'scrape';
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export function MetricsPage(): JSX.Element {
+  // The EasyCore-only NFs are listed only when this host runs EasyCore.
+  const easycore = useCoreStack()?.stack === 'easycore';
+  const rows = useMemo(() => metricsRowsFor(easycore), [easycore]);
   const configs       = useConfigStore((s) => s.configs);
   const loading       = useConfigStore((s) => s.loading);
   const fetchConfigs  = useConfigStore((s) => s.fetchConfigs);
@@ -31,29 +35,25 @@ export function MetricsPage(): JSX.Element {
   useEffect(() => {
     if (!loading && configs) {
       const init: Partial<Record<keyof AllConfigs, EditState>> = {};
-      METRICS_NFS.forEach(({ key }) => {
+      rows.forEach(({ key }) => {
         const m   = getMetrics(configs, key);
         init[key] = { address: m.address, port: String(m.port) };
       });
       setEdits(init);
       setBaseline(init);
-      setScrapeText(buildScrapeYaml(init));
+      setScrapeText(buildScrapeYaml(init, rows));
     }
-  }, [configs, loading]);
+  }, [configs, loading, rows]);
 
   useEffect(() => { fetchConfigs(); }, [fetchConfigs]);
 
-  // Keep scrapeText in sync when edits change from the table mode
-  useEffect(() => {
-    if (editMode === 'table') {
-      setScrapeText(buildScrapeYaml(edits));
-    }
-  }, [edits, editMode]);
+  // scrapeText is only shown in scrape mode, and handleModeSwitch regenerates
+  // it on the way in, so table-mode edits need no syncing effect.
 
   // When switching TO scrape mode, regenerate from current edits
   const handleModeSwitch = (mode: EditMode) => {
     if (mode === 'scrape') {
-      setScrapeText(buildScrapeYaml(edits));
+      setScrapeText(buildScrapeYaml(edits, rows));
       setParseError(null);
     }
     setEditMode(mode);
@@ -73,7 +73,7 @@ export function MetricsPage(): JSX.Element {
   }, []);
 
   // Dirty detection
-  const dirtyKeys = METRICS_NFS
+  const dirtyKeys = rows
     .map(({ key }) => key)
     .filter((key) => {
       const e = edits[key];
@@ -117,8 +117,10 @@ export function MetricsPage(): JSX.Element {
           newBase[key] = { address: e.address, port: String(parseInt(e.port) || 9090) };
         });
         setBaseline(newBase);
-        setScrapeText(buildScrapeYaml(newBase as Partial<Record<keyof AllConfigs, EditState>>));
+        setScrapeText(buildScrapeYaml(newBase as Partial<Record<keyof AllConfigs, EditState>>, rows));
         useConfigStore.getState().setDirty(false);
+      } else if (result.validationErrors?.length) {
+        toast.error(`Not applied: ${result.validationErrors[0].message}`, { duration: 6000 });
       } else if (result.rollback) {
         toast.error('Apply failed — configuration rolled back');
       } else {
@@ -272,7 +274,7 @@ export function MetricsPage(): JSX.Element {
 
       {/* ── Table mode ───────────────────────────────────────────────────── */}
       {editMode === 'table' && groups.map((group) => {
-        const rows    = METRICS_NFS.filter((r) => r.group === group);
+        const groupRows = rows.filter((r) => r.group === group);
         const is5G    = group === '5G Core';
         const accentClass = is5G
           ? { badge: 'bg-nms-accent/15 text-nms-accent',  nfBadge: 'bg-nms-accent/10 text-nms-accent'  }
@@ -296,7 +298,7 @@ export function MetricsPage(): JSX.Element {
                 </tr>
               </thead>
               <tbody>
-                {rows.map(({ key, label, fullName }, idx) => {
+                {groupRows.map(({ key, label, fullName }, idx) => {
                   const edit      = edits[key]    ?? { address: '', port: '9090' };
                   const base      = baseline[key] ?? { address: '', port: '9090' };
                   const rowDirty  = edit.address !== base.address || edit.port !== base.port;

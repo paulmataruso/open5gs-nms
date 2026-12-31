@@ -1,0 +1,13 @@
+[Unit]
+Description=VoWiFi ePDG (VectorCore) — managed by open5gs-nms
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/vectorcore
+ExecStart=/opt/vectorcore/epdg/bin/epdg -c /etc/vectorcore/epdg/epdg.yaml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

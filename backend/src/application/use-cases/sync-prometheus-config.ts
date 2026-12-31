@@ -2,16 +2,39 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import pino from 'pino';
 
-// The 7 NFs that expose Prometheus metrics in Open5GS
+// The NFs that can expose Prometheus metrics. Stock Open5GS serves metrics
+// from the first seven only; EasyCore adds the rest. A job is written only for
+// an NF whose config has a metrics server, so listing an NF here changes
+// nothing until an operator gives it one.
+// `generation` matches the Metrics page's grouping (scrape-config.ts), so a
+// sync from either side writes the same label.
 const METRICS_NFS = [
-  { key: 'amf',  label: 'amf'  },
-  { key: 'smf',  label: 'smf'  },
-  { key: 'upf',  label: 'upf'  },
-  { key: 'pcf',  label: 'pcf'  },
-  { key: 'mme',  label: 'mme'  },
-  { key: 'hss',  label: 'hss'  },
-  { key: 'pcrf', label: 'pcrf' },
+  { key: 'amf',  label: 'amf',  generation: '5g' },
+  { key: 'smf',  label: 'smf',  generation: '5g' },
+  { key: 'upf',  label: 'upf',  generation: '5g' },
+  { key: 'pcf',  label: 'pcf',  generation: '5g' },
+  { key: 'mme',  label: 'mme',  generation: '4g' },
+  { key: 'hss',  label: 'hss',  generation: '4g' },
+  { key: 'pcrf', label: 'pcrf', generation: '4g' },
+  { key: 'nrf',  label: 'nrf',  generation: '5g' },
+  { key: 'scp',  label: 'scp',  generation: '5g' },
+  { key: 'ausf', label: 'ausf', generation: '5g' },
+  { key: 'udm',  label: 'udm',  generation: '5g' },
+  { key: 'udr',  label: 'udr',  generation: '5g' },
+  { key: 'nssf', label: 'nssf', generation: '5g' },
+  { key: 'bsf',  label: 'bsf',  generation: '5g' },
+  { key: 'sgwc', label: 'sgwc', generation: '4g' },
+  { key: 'sgwu', label: 'sgwu', generation: '4g' },
 ] as const;
+
+/** Every job name this module writes; anything else in prometheus.yml is the operator's. */
+export const NMS_OWNED_JOBS: ReadonlySet<string> = new Set([
+  ...METRICS_NFS.map(({ label }) => `open5gs-${label}`),
+  'open5gs-nms-backend',
+  'pyhss-metrics',
+  'vectorcore-smsc-metrics',
+  'vectorcore-mmsc-metrics',
+]);
 
 export interface PrometheusTarget {
   address: string;
@@ -56,7 +79,7 @@ export class SyncPrometheusConfigUseCase {
   private buildPrometheusYml(targets: Record<string, PrometheusTarget>, pyhssMetricsInstalled: boolean, vectorcoreSmscInstalled: boolean, vectorcoreMmscInstalled: boolean, existing = ''): string {
     const jobs = METRICS_NFS
       .filter(({ key }) => targets[key])
-      .map(({ key, label }) => {
+      .map(({ key, label, generation }) => {
         const t = targets[key];
         return [
           `  - job_name: open5gs-${label}`,
@@ -64,7 +87,7 @@ export class SyncPrometheusConfigUseCase {
           `      - targets: ['${t.address}:${t.port}']`,
           `        labels:`,
           `          nf: ${label}`,
-          `          generation: ${['amf', 'smf', 'upf', 'pcf'].includes(label) ? '5g' : '4g'}`,
+          `          generation: ${generation}`,
         ].join('\n');
       });
 
@@ -132,16 +155,9 @@ export class SyncPrometheusConfigUseCase {
 
     // Every job name this module generates. Anything else found in the
     // existing file belongs to the operator and is preserved verbatim.
-    const owned = new Set<string>([
-      ...METRICS_NFS.filter(({ key }) => targets[key]).map(({ label }) => `open5gs-${label}`),
-      'open5gs-nms-backend',
-      'pyhss-metrics',
-      'vectorcore-smsc-metrics',
-      'vectorcore-mmsc-metrics',
-      // Kept owned even when not currently emitted, so disabling a module
-      // removes its job instead of the job being mistaken for an operator's.
-      ...METRICS_NFS.map(({ label }) => `open5gs-${label}`),
-    ]);
+    // Kept owned even when not currently emitted, so disabling a module
+    // removes its job instead of the job being mistaken for an operator's.
+    const owned = new Set<string>(NMS_OWNED_JOBS);
     const foreign = extractForeignJobs(existing, owned);
     const allJobs = [...jobs, ...foreign];
 

@@ -169,6 +169,8 @@ export type AuditAction =
   | 'autoconfig_run'
   | 'vowifi_install'
   | 'vowifi_configure'
+  | 'easycore_deploy_ims'
+  | 'easycore_deploy_vowifi'
   | 'vowifi_start'
   | 'vowifi_stop'
   | 'vowifi_restart'

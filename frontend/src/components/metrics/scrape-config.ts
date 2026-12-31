@@ -11,6 +11,8 @@ export interface MetricsRow {
   label: string;
   fullName: string;
   group: '5G Core' | '4G EPC';
+  /** Serves metrics only on the EasyCore core; the stock core ignores the block. */
+  easycoreOnly?: boolean;
 }
 
 export interface EditState {
@@ -28,7 +30,21 @@ export const METRICS_NFS: MetricsRow[] = [
   { key: 'mme',  label: 'MME',  fullName: 'Mobility Management Entity',            group: '4G EPC'  },
   { key: 'hss',  label: 'HSS',  fullName: 'Home Subscriber Server',                group: '4G EPC'  },
   { key: 'pcrf', label: 'PCRF', fullName: 'Policy & Charging Rules Function',      group: '4G EPC'  },
+  { key: 'nrf',  label: 'NRF',  fullName: 'NF Repository Function',                group: '5G Core', easycoreOnly: true },
+  { key: 'scp',  label: 'SCP',  fullName: 'Service Communication Proxy',           group: '5G Core', easycoreOnly: true },
+  { key: 'ausf', label: 'AUSF', fullName: 'Authentication Server Function',        group: '5G Core', easycoreOnly: true },
+  { key: 'udm',  label: 'UDM',  fullName: 'Unified Data Management',               group: '5G Core', easycoreOnly: true },
+  { key: 'udr',  label: 'UDR',  fullName: 'Unified Data Repository',               group: '5G Core', easycoreOnly: true },
+  { key: 'nssf', label: 'NSSF', fullName: 'Network Slice Selection Function',      group: '5G Core', easycoreOnly: true },
+  { key: 'bsf',  label: 'BSF',  fullName: 'Binding Support Function',              group: '5G Core', easycoreOnly: true },
+  { key: 'sgwc', label: 'SGW-C', fullName: 'Serving Gateway (control plane)',      group: '4G EPC',  easycoreOnly: true },
+  { key: 'sgwu', label: 'SGW-U', fullName: 'Serving Gateway (user plane)',         group: '4G EPC',  easycoreOnly: true },
 ];
+
+/** The rows this host's core can serve: the EasyCore-only NFs only on EasyCore. */
+export function metricsRowsFor(easycore: boolean): MetricsRow[] {
+  return METRICS_NFS.filter((r) => easycore || !r.easycoreOnly);
+}
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -64,19 +80,24 @@ export function setMetrics(configs: AllConfigs, key: keyof AllConfigs, address: 
 }
 
 /** Build the editable scrape config YAML from current edits state */
-export function buildScrapeYaml(edits: Partial<Record<keyof AllConfigs, EditState>>): string {
+export function buildScrapeYaml(
+  edits: Partial<Record<keyof AllConfigs, EditState>>,
+  rows: MetricsRow[] = METRICS_NFS,
+): string {
   const lines: string[] = ['scrape_configs:'];
-  METRICS_NFS.forEach(({ key, label }) => {
+  rows.forEach(({ key, group }) => {
     const e = edits[key];
     const addr = e?.address || '';
     const port = e?.port || '9090';
     lines.push('');
-    lines.push(`  - job_name: open5gs-${label.toLowerCase()}`);
+    // The job name and nf label use the config key (sgwc, not "sgw-c"), which
+    // is what the backend's own scrape config writes.
+    lines.push(`  - job_name: open5gs-${String(key)}`);
     lines.push(`    static_configs:`);
     lines.push(`      - targets: ['${addr}:${port}']`);
     lines.push(`        labels:`);
-    lines.push(`          nf: ${label.toLowerCase()}`);
-    lines.push(`          generation: ${['AMF', 'SMF', 'UPF', 'PCF'].includes(label) ? '5g' : '4g'}`);
+    lines.push(`          nf: ${String(key)}`);
+    lines.push(`          generation: ${group === '5G Core' ? '5g' : '4g'}`);
   });
   return lines.join('\n');
 }
@@ -92,8 +113,8 @@ export function parseScrapeYaml(yaml: string): Partial<Record<keyof AllConfigs, 
 
     // Build a map of nf label -> key
     const nfMap: Record<string, keyof AllConfigs> = {};
-    METRICS_NFS.forEach(({ key, label }) => {
-      nfMap[label.toLowerCase()] = key;
+    METRICS_NFS.forEach(({ key }) => {
+      nfMap[String(key)] = key;
     });
 
     // Split into job blocks by finding job_name lines

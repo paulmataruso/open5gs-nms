@@ -203,7 +203,12 @@ export function createConfigRouter(
   router.post('/validate', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {
       logger.info('Validating current configurations');
-      const result = await validateConfigUseCase.validateCurrent();
+      // With edits in the body, validate what Apply would write; with none,
+      // the files on disk.
+      const body = req.body as Record<string, unknown> | undefined;
+      const result = body && typeof body === 'object' && Object.keys(body).length > 0
+        ? await validateConfigUseCase.validateProposed(body)
+        : await validateConfigUseCase.validateCurrent();
       logger.info({ valid: result.valid, errorCount: result.errors.length }, 'Validation complete');
       res.json({ success: true, data: result });
     } catch (err) {

@@ -1,0 +1,446 @@
+open5gs-nms patch for EasyCore-ePDG (B1): scope the ePDG's XFRM cleanup to its own objects.
+
+The fork's cmd/epdg/main.go called xfrm.FlushAll() at every start, which is
+netlink.XfrmPolicyFlush() + XfrmStateFlush(ESP): it empties the WHOLE host's
+SPD and SAD. On an open5gs-nms host the ePDG runs beside a strongSwan security
+gateway (the eNodeBs' S1 traffic) and the Kamailio P-CSCF IMS SAs, so every
+ePDG start would have torn all of those down. deploy/epdg-cleanup.sh had the
+same "ip xfrm state/policy flush".
+
+FlushAll is removed (so nothing can call it) and replaced by
+xfrm.CleanupOwned(own, dryRun): an object is removed only when it carries the
+ePDG's if_id (xfrm.IfID, stamped on every state and policy this package
+installs) AND one of the ePDG's own SWu addresses (ikev2.listen_addr /
+listen_addrs / listen_addr_v6) is its outer endpoint (state src/dst, policy
+template src/dst). A wildcard-only config removes nothing. epdg-cleanup.sh
+applies the same rule with ip(8). A read-only "-xfrm-owned" flag lists what
+the startup cleanup would remove. Every other delete path in internal/xfrm
+already deletes one specific SA/policy built from this ePDG's own parameters.
+
+diff --git a/cmd/epdg/main.go b/cmd/epdg/main.go
+index 46406e3..90b7a70 100644
+--- a/cmd/epdg/main.go
++++ b/cmd/epdg/main.go
+@@ -41,6 +41,8 @@ func main() {
+ 	flag.BoolVar(&debug, "d", false, "enable debug console logging")
+ 	flag.BoolVar(&validateOnly, "validate", false, "load and validate config, then exit")
+ 	flag.BoolVar(&showVersion, "v", false, "print version and exit")
++	var xfrmOwned bool
++	flag.BoolVar(&xfrmOwned, "xfrm-owned", false, "list the kernel XFRM states and policies the startup cleanup would remove (read-only), then exit")
+ 	flag.Parse()
+ 
+ 	if showVersion {
+@@ -59,6 +61,9 @@ func main() {
+ 		fmt.Printf("config valid: %s\n", cfgPath)
+ 		return
+ 	}
++	if xfrmOwned {
++		os.Exit(printOwnedXFRM(cfg))
++	}
+ 
+ 	log, err := logging.New(cfg.Logging, debug)
+ 	if err != nil {
+@@ -110,9 +115,15 @@ func main() {
+ 		close(stopCh)
+ 	}()
+ 
+-	// Flush stale XFRM state from any previous run before installing new SAs.
+-	if err := xfrm.FlushAll(); err != nil {
+-		log.Warn("XFRM flush at startup failed (continuing)", "error", err)
++	// open5gs-nms patch (B1): remove only this ePDG's own leftovers from a
++	// previous run, never the whole host's XFRM state (see xfrm.CleanupOwned).
++	if res, err := xfrm.CleanupOwned(ownSWuAddrs(cfg), false); err != nil {
++		log.Warn("XFRM cleanup of own leftovers at startup failed (continuing)", "error", err,
++			"states", len(res.States), "policies", len(res.Policies))
++	} else if res.SkippedNoAddrs {
++		log.Warn("XFRM cleanup at startup skipped: no specific SWu address configured (ikev2.listen_addr is a wildcard)")
++	} else {
++		log.Info("XFRM cleanup of own leftovers at startup", "states", len(res.States), "policies", len(res.Policies))
+ 	}
+ 
+ 	manager := session.NewManager()
+@@ -672,3 +683,49 @@ func buildInfo() string {
+ 	return fmt.Sprintf("VectorCore ePDG %s\nbuild_date: %s\ngo: %s\n",
+ 		version, buildDate, runtime.Version())
+ }
++
++// ownSWuAddrs is every specific address this ePDG terminates IKE/ESP on:
++// ikev2.listen_addrs when set (it replaces listen_addr), else listen_addr,
++// plus listen_addr_v6. Wildcards are dropped by xfrm.CleanupOwned.
++// open5gs-nms patch (B1).
++func ownSWuAddrs(cfg *config.Config) []net.IP {
++	var out []net.IP
++	add := func(s string) {
++		if ip := net.ParseIP(s); ip != nil {
++			out = append(out, ip)
++		}
++	}
++	if len(cfg.IKEv2.ListenAddrs) > 0 {
++		for _, a := range cfg.IKEv2.ListenAddrs {
++			add(a)
++		}
++	} else {
++		add(cfg.IKEv2.ListenAddr)
++	}
++	add(cfg.IKEv2.ListenAddrV6)
++	return out
++}
++
++// printOwnedXFRM is the read-only -xfrm-owned mode: it lists what the startup
++// cleanup would remove, without removing anything. open5gs-nms patch (B1).
++func printOwnedXFRM(cfg *config.Config) int {
++	own := ownSWuAddrs(cfg)
++	res, err := xfrm.CleanupOwned(own, true)
++	if err != nil {
++		fmt.Fprintf(os.Stderr, "xfrm-owned: %v\n", err)
++		return 1
++	}
++	fmt.Printf("own SWu addresses: %v\n", own)
++	if res.SkippedNoAddrs {
++		fmt.Println("no specific SWu address configured: startup cleanup would remove nothing")
++		return 0
++	}
++	for _, st := range res.States {
++		fmt.Printf("state src %s dst %s spi 0x%08x if_id %d\n", st.Src, st.Dst, uint32(st.Spi), st.Ifid)
++	}
++	for _, p := range res.Policies {
++		fmt.Printf("policy dir %s src %v dst %v if_id %d\n", p.Dir, p.Src, p.Dst, p.Ifid)
++	}
++	fmt.Printf("owned: %d states, %d policies\n", len(res.States), len(res.Policies))
++	return 0
++}
+diff --git a/deploy/epdg-cleanup.sh b/deploy/epdg-cleanup.sh
+index c77da31..b1d47fc 100755
+--- a/deploy/epdg-cleanup.sh
++++ b/deploy/epdg-cleanup.sh
+@@ -10,6 +10,28 @@ if [ -n "$XDP_IF" ]; then
+ 	ip link set dev "$XDP_IF" xdp off 2>/dev/null
+ fi
+ ip link del vc-xfrm0 2>/dev/null
+-ip xfrm state flush
+-ip xfrm policy flush
++# open5gs-nms patch (B1): never flush. "ip xfrm state/policy flush" empties the whole host's SAD/SPD, which takes
++# down every other IPsec user on the host (a strongSwan security gateway, P-CSCF IMS SAs). Remove only what the
++# ePDG installs: objects tagged with its if_id (1, internal/xfrm IfID) whose outer endpoint is one of its own SWu
++# addresses (ikev2.listen_addr / listen_addrs / listen_addr_v6) - the same rule as xfrm.CleanupOwned.
++OWN=$(sed -n -e 's/^ *listen_addr: *//p' -e 's/^ *listen_addr_v6: *//p' -e 's/^ *listen_addrs: *//p' epdg/epdg.yaml |
++	tr -d "\"'" | tr ' ' '\n' | grep -v -e '^$' -e '^0\.0\.0\.0$' -e '^::$')
++if [ -n "$OWN" ]; then
++	own_re=$(printf '%s\n' $OWN | sed 's/\./\\\\./g' | paste -sd'|')
++	ip xfrm state | awk -v own="^($own_re)\$" '
++		function done_() { if (src != "" && ifid == "0x1" && (src ~ own || dst ~ own)) print src, dst, spi; src = ""; ifid = ""; spi = "" }
++		/^src / { done_(); src = $2; dst = $4; next }
++		/proto esp spi/ { for (i = 1; i <= NF; i++) if ($i == "spi") spi = $(i + 1) }
++		/if_id/ { for (i = 1; i <= NF; i++) if ($i == "if_id") ifid = $(i + 1) }
++		END { done_() }' |
++		while read -r s d spi; do ip xfrm state delete src "$s" dst "$d" proto esp spi "$spi" 2>/dev/null; done
++	ip xfrm policy | awk -v own="^($own_re)\$" '
++		function done_() { if (sel != "" && ifid == "0x1" && mine) print dir, sel; sel = ""; ifid = ""; mine = 0; dir = "" }
++		/^src / { done_(); sel = $2 " " $4; next }
++		/^\tdir / { dir = $2 }
++		/tmpl src/ { if ($3 ~ own || $5 ~ own) mine = 1 }
++		/if_id/ { for (i = 1; i <= NF; i++) if ($i == "if_id") ifid = $(i + 1) }
++		END { done_() }' |
++		while read -r d s dd; do ip xfrm policy delete dir "$d" src "$s" dst "$dd" if_id 1 2>/dev/null; done
++fi
+ exit 0
+diff --git a/internal/xfrm/cleanup_owned_test.go b/internal/xfrm/cleanup_owned_test.go
+new file mode 100644
+index 0000000..ec66813
+--- /dev/null
++++ b/internal/xfrm/cleanup_owned_test.go
+@@ -0,0 +1,144 @@
++package xfrm
++
++// open5gs-nms patch (B1): the startup cleanup must remove only this ePDG's
++// own XFRM objects (if_id == IfID AND an own SWu address as outer endpoint),
++// never another IPsec user's (strongSwan SecGW tunnels, P-CSCF IMS SAs).
++
++import (
++	"net"
++	"testing"
++
++	"github.com/vishvananda/netlink"
++)
++
++var (
++	swu      = net.ParseIP("10.0.1.190").To4()
++	secgw    = net.ParseIP("10.0.1.195").To4()
++	enb      = net.ParseIP("10.0.2.100").To4()
++	ue       = net.ParseIP("192.0.2.7").To4()
++	pcscf    = net.ParseIP("10.46.0.1").To4()
++	imsUE    = net.ParseIP("10.46.0.70").To4()
++	anyNet   = &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}
++	paaNet   = &net.IPNet{IP: net.ParseIP("10.46.0.9").To4(), Mask: net.CIDRMask(32, 32)}
++	radioNet = &net.IPNet{IP: enb, Mask: net.CIDRMask(32, 32)}
++)
++
++func fakeXFRM(t *testing.T, states []netlink.XfrmState, pols []netlink.XfrmPolicy) (delStates *[]netlink.XfrmState, delPols *[]netlink.XfrmPolicy) {
++	t.Helper()
++	ds, dp := []netlink.XfrmState{}, []netlink.XfrmPolicy{}
++	osl, osd, opl, opd := stateListFn, stateDelFn, policyListFn, policyDelFn
++	stateListFn = func() ([]netlink.XfrmState, error) { return states, nil }
++	policyListFn = func() ([]netlink.XfrmPolicy, error) { return pols, nil }
++	stateDelFn = func(s *netlink.XfrmState) error { ds = append(ds, *s); return nil }
++	policyDelFn = func(p *netlink.XfrmPolicy) error { dp = append(dp, *p); return nil }
++	t.Cleanup(func() { stateListFn, stateDelFn, policyListFn, policyDelFn = osl, osd, opl, opd })
++	return &ds, &dp
++}
++
++func esp(src, dst net.IP, spi, ifid int) netlink.XfrmState {
++	return netlink.XfrmState{Src: src, Dst: dst, Proto: netlink.XFRM_PROTO_ESP, Spi: spi, Ifid: ifid}
++}
++
++func pol(dir netlink.Dir, src, dst *net.IPNet, tsrc, tdst net.IP, ifid int) netlink.XfrmPolicy {
++	return netlink.XfrmPolicy{Src: src, Dst: dst, Dir: dir, Ifid: ifid,
++		Tmpls: []netlink.XfrmPolicyTmpl{{Src: tsrc, Dst: tdst, Proto: netlink.XFRM_PROTO_ESP}}}
++}
++
++func hostState() ([]netlink.XfrmState, []netlink.XfrmPolicy) {
++	states := []netlink.XfrmState{
++		// strongSwan SecGW <-> eNodeB, no if_id: must survive.
++		esp(secgw, enb, 0x101, 0),
++		esp(enb, secgw, 0x102, 0),
++		// P-CSCF IMS SA, transport mode, no if_id: must survive.
++		{Src: imsUE, Dst: pcscf, Proto: netlink.XFRM_PROTO_ESP, Mode: netlink.XFRM_MODE_TRANSPORT, Spi: 0x103},
++		// Another stack that happens to use if_id 1 on another address: must survive.
++		esp(secgw, enb, 0x104, int(IfID)),
++		// Our own SWu address but no if_id (not installed by this ePDG): must survive.
++		esp(swu, enb, 0x105, 0),
++		// The ePDG's own leftover CHILD SA: removed.
++		esp(ue, swu, 0x201, int(IfID)),
++		esp(swu, ue, 0x202, int(IfID)),
++	}
++	pols := []netlink.XfrmPolicy{
++		pol(netlink.XFRM_DIR_OUT, anyNet, radioNet, secgw, enb, 0),
++		pol(netlink.XFRM_DIR_IN, radioNet, anyNet, enb, secgw, 0),
++		pol(netlink.XFRM_DIR_OUT, anyNet, radioNet, secgw, enb, int(IfID)),
++		// Own SWu address in the template but no if_id: not installed by this ePDG.
++		pol(netlink.XFRM_DIR_OUT, anyNet, radioNet, swu, enb, 0),
++		{Src: anyNet, Dst: anyNet, Dir: netlink.XFRM_DIR_IN, Ifid: int(IfID)}, // no template
++		pol(netlink.XFRM_DIR_IN, paaNet, anyNet, ue, swu, int(IfID)),
++		pol(netlink.XFRM_DIR_FWD, paaNet, anyNet, ue, swu, int(IfID)),
++		pol(netlink.XFRM_DIR_OUT, anyNet, paaNet, swu, ue, int(IfID)),
++	}
++	return states, pols
++}
++
++func TestCleanupOwnedRemovesOnlyOwnObjects(t *testing.T) {
++	states, pols := hostState()
++	ds, dp := fakeXFRM(t, states, pols)
++	res, err := CleanupOwned([]net.IP{swu}, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(*ds) != 2 || len(res.States) != 2 {
++		t.Fatalf("deleted %d states (reported %d), want 2: %+v", len(*ds), len(res.States), *ds)
++	}
++	for _, s := range *ds {
++		if s.Spi != 0x201 && s.Spi != 0x202 {
++			t.Fatalf("deleted a state that is not the ePDG's: spi=%#x", s.Spi)
++		}
++	}
++	if len(*dp) != 3 || len(res.Policies) != 3 {
++		t.Fatalf("deleted %d policies, want 3: %+v", len(*dp), *dp)
++	}
++	for _, p := range *dp {
++		if p.Ifid != int(IfID) || !(p.Tmpls[0].Src.Equal(swu) || p.Tmpls[0].Dst.Equal(swu)) {
++			t.Fatalf("deleted a policy that is not the ePDG's: %+v", p)
++		}
++	}
++}
++
++func TestCleanupOwnedDryRunDeletesNothing(t *testing.T) {
++	states, pols := hostState()
++	ds, dp := fakeXFRM(t, states, pols)
++	res, err := CleanupOwned([]net.IP{swu}, true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(*ds) != 0 || len(*dp) != 0 {
++		t.Fatalf("dry run deleted %d states, %d policies", len(*ds), len(*dp))
++	}
++	if len(res.States) != 2 || len(res.Policies) != 3 {
++		t.Fatalf("dry run reported %d states, %d policies, want 2 and 3", len(res.States), len(res.Policies))
++	}
++}
++
++func TestCleanupOwnedWildcardTouchesNothing(t *testing.T) {
++	states, pols := hostState()
++	ds, dp := fakeXFRM(t, states, pols)
++	res, err := CleanupOwned([]net.IP{net.IPv4zero, net.IPv6unspecified, nil}, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !res.SkippedNoAddrs || len(*ds) != 0 || len(*dp) != 0 {
++		t.Fatalf("wildcard-only config must touch nothing: skipped=%v states=%d policies=%d",
++			res.SkippedNoAddrs, len(*ds), len(*dp))
++	}
++}
++
++func TestCleanupOwnedHostWithNoEPDGStateIsUnchanged(t *testing.T) {
++	states, pols := hostState()
++	var foreignStates []netlink.XfrmState
++	for _, s := range states {
++		if s.Ifid != int(IfID) || !(s.Src.Equal(swu) || s.Dst.Equal(swu)) {
++			foreignStates = append(foreignStates, s)
++		}
++	}
++	ds, dp := fakeXFRM(t, foreignStates, pols[:5])
++	if _, err := CleanupOwned([]net.IP{swu}, false); err != nil {
++		t.Fatal(err)
++	}
++	if len(*ds) != 0 || len(*dp) != 0 {
++		t.Fatalf("removed foreign objects: %d states, %d policies", len(*ds), len(*dp))
++	}
++}
+diff --git a/internal/xfrm/xfrm.go b/internal/xfrm/xfrm.go
+index 0ddb9ae..9344028 100644
+--- a/internal/xfrm/xfrm.go
++++ b/internal/xfrm/xfrm.go
+@@ -255,15 +255,136 @@ func Stats() (ESPStats, error) {
+ 	return out, nil
+ }
+ 
+-// FlushAll removes all ESP XFRM states and policies from the kernel.
+-// Called at startup and shutdown to clear stale state from previous runs.
+-func FlushAll() error {
+-	errP := netlink.XfrmPolicyFlush()
+-	errS := netlink.XfrmStateFlush(netlink.XFRM_PROTO_ESP)
+-	if errP != nil {
+-		return errP
+-	}
+-	return errS
++// open5gs-nms patch (B1): the former FlushAll() called XfrmPolicyFlush() and
++// XfrmStateFlush(ESP), which empty the WHOLE host's SPD and SAD. This ePDG
++// runs with host networking beside other IPsec users (a strongSwan security
++// gateway carrying eNodeB S1 traffic, Kamailio P-CSCF IMS SAs), so a flush on
++// every ePDG start tore all of those down. It is replaced by CleanupOwned,
++// which removes only what this ePDG itself installs.
++//
++// Discriminator. Every state and policy this package installs carries
++// Ifid == IfID (buildSAs/buildPolicies; every caller passes xfrm.IfID) and
++// has one of the ePDG's own SWu addresses as an outer endpoint (state src or
++// dst; policy template src or dst). An object is removed only when BOTH hold.
++// The if_id alone is not trusted (another IPsec stack could be configured
++// with the same if_id), and the address alone is not trusted (the SWu
++// address could in principle be shared with another tunnel).
++
++// Netlink calls used by CleanupOwned, replaceable in tests.
++var (
++	stateListFn  = func() ([]netlink.XfrmState, error) { return netlink.XfrmStateList(netlink.FAMILY_ALL) }
++	stateDelFn   = netlink.XfrmStateDel
++	policyListFn = func() ([]netlink.XfrmPolicy, error) { return netlink.XfrmPolicyList(netlink.FAMILY_ALL) }
++	policyDelFn  = netlink.XfrmPolicyDel
++)
++
++// CleanupResult reports what CleanupOwned removed (or, with dryRun, would remove).
++type CleanupResult struct {
++	States   []netlink.XfrmState
++	Policies []netlink.XfrmPolicy
++	// SkippedNoAddrs is set when no usable own address was given, so nothing
++	// was touched.
++	SkippedNoAddrs bool
++}
++
++func usableAddrs(own []net.IP) []net.IP {
++	var out []net.IP
++	for _, ip := range own {
++		if ip == nil || ip.IsUnspecified() {
++			continue
++		}
++		out = append(out, ip)
++	}
++	return out
++}
++
++func isOwnAddr(ip net.IP, own []net.IP) bool {
++	if ip == nil {
++		return false
++	}
++	for _, o := range own {
++		if o.Equal(ip) {
++			return true
++		}
++	}
++	return false
++}
++
++// OwnsState reports whether st is one this ePDG installs: ESP, tagged with
++// our if_id, and with one of our own SWu addresses as an outer endpoint.
++func OwnsState(st netlink.XfrmState, own []net.IP) bool {
++	own = usableAddrs(own)
++	if st.Proto != netlink.XFRM_PROTO_ESP || st.Ifid != int(IfID) {
++		return false
++	}
++	return isOwnAddr(st.Src, own) || isOwnAddr(st.Dst, own)
++}
++
++// OwnsPolicy reports whether pol is one this ePDG installs: tagged with our
++// if_id and with a template whose outer src or dst is one of our own SWu
++// addresses. A policy with no template is never ours (buildPolicies always
++// sets exactly one).
++func OwnsPolicy(pol netlink.XfrmPolicy, own []net.IP) bool {
++	own = usableAddrs(own)
++	if pol.Ifid != int(IfID) {
++		return false
++	}
++	for _, t := range pol.Tmpls {
++		if isOwnAddr(t.Src, own) || isOwnAddr(t.Dst, own) {
++			return true
++		}
++	}
++	return false
++}
++
++// CleanupOwned removes the XFRM states and policies a previous run of this
++// ePDG left behind (crash, kill) and nothing else. own is the list of the
++// ePDG's own SWu (IKE/ESP) addresses from its configuration. With no usable
++// address (only 0.0.0.0 / ::), nothing is removed: without an address the
++// ePDG cannot tell its leftovers from another IPsec user's state. Leftovers
++// that are kept are harmless: new CHILD SAs use new random SPIs, and a
++// leftover policy for the same selector is replaced in place by
++// addOrReplacePolicy.
++func CleanupOwned(own []net.IP, dryRun bool) (CleanupResult, error) {
++	var res CleanupResult
++	own = usableAddrs(own)
++	if len(own) == 0 {
++		res.SkippedNoAddrs = true
++		return res, nil
++	}
++	var firstErr error
++	save := func(err error) {
++		if err != nil && !IsNotFound(err) && firstErr == nil {
++			firstErr = err
++		}
++	}
++	pols, err := policyListFn()
++	if err != nil {
++		return res, fmt.Errorf("xfrm: list policies: %w", err)
++	}
++	for i := range pols {
++		if !OwnsPolicy(pols[i], own) {
++			continue
++		}
++		res.Policies = append(res.Policies, pols[i])
++		if !dryRun {
++			save(policyDelFn(&pols[i]))
++		}
++	}
++	states, err := stateListFn()
++	if err != nil {
++		return res, fmt.Errorf("xfrm: list states: %w", err)
++	}
++	for i := range states {
++		if !OwnsState(states[i], own) {
++			continue
++		}
++		res.States = append(res.States, states[i])
++		if !dryRun {
++			save(stateDelFn(&states[i]))
++		}
++	}
++	return res, firstErr
+ }
+ 
+ // RemoveChildSA deletes the XFRM SAs and policies for a CHILD SA.

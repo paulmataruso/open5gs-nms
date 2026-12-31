@@ -1,8 +1,12 @@
+import { parseWholeNumber, setTimer, TIMER_MAX_SECONDS } from './easycore-settings';
+import { useCoreStack } from '../../../hooks/useCoreStack';
+import { useConfigStore } from '../../../stores';
+import { RestartCounterToggle } from './EasycoreSettings';
 import type { AllConfigs, YamlSgsapClient } from '../../../types';
 import { LoggerSection, FunctionInfoBox } from './SharedComponents';
 import { Plus, X, Shield } from 'lucide-react';
 import { FieldWithTooltip } from '../FieldsWithTooltips';
-import { addressToText, textToAddress, isAddressList, firstOf, firstAddress, asList } from './address-field';
+import { addressToText, textToAddress, isAddressList, rememberBoundAddress, addressReplacedByDev, firstOf, firstAddress, asList } from './address-field';
 import { HostnameWarning } from './hostname-warning';
 import { MME_TOOLTIPS, COMMON_TOOLTIPS } from '../../../data/tooltips';
 import { MmeMobilitySection } from './MmeMobilitySection';
@@ -19,6 +23,8 @@ const defaultMap = () => ({
 });
 
 export function MmeEditor({ configs, onChange }: Props): JSX.Element {
+  const isEasycore = useCoreStack()?.stack === 'easycore';
+  const loadedConfigs = useConfigStore((st) => st.loadedConfigs);
   // configs.mme is the full YAML: { mme: {...}, logger: {...}, global: {...} }
   const fullYaml = configs.mme;
   const mme = fullYaml.mme || {};
@@ -40,6 +46,7 @@ export function MmeEditor({ configs, onChange }: Props): JSX.Element {
   };
 
   const s1apServer = mme.s1ap?.server?.[0] || { address: '10.0.1.175' };
+  rememberBoundAddress('mme.s1ap', s1apServer);
 
   // Both lists are optional on the document. Spreading or mapping an absent
   // one throws and takes the whole config page down, so read them through
@@ -134,7 +141,8 @@ export function MmeEditor({ configs, onChange }: Props): JSX.Element {
               value={s1apServer.dev || ''}
               onChange={(v) => {
                 const { address: _addr, ...rest } = s1apServer;
-                updateMme({ s1ap: { server: [v ? { ...rest, dev: v } : { ...rest, address: s1apServer.address ?? '' }] } });
+                const { dev: _dev, ...base } = rest;
+                updateMme({ s1ap: { server: [v ? { ...base, dev: v } : { ...base, address: addressReplacedByDev('mme.s1ap') }] } });
               }}
               placeholder="eth0"
               tooltip="Bind the MME's S1AP listener to every IP currently assigned to this named network interface, instead of one fixed address. Useful when the interface's address can change without needing to revisit this page. Mutually exclusive with the Address field to the left — when this field has a value, Open5GS's s1ap.server config writes only 'dev', omitting 'address' entirely."
@@ -261,7 +269,10 @@ export function MmeEditor({ configs, onChange }: Props): JSX.Element {
                       updateMme({ sgsap: { client: [{ address: '', local_address: v, maps: [defaultMap()] }] } });
                     } else {
                       const updated = [...(mme.sgsap?.client || [])];
-                      updated[clientIdx] = { ...updated[clientIdx], local_address: v };
+                      // Cleared means "no local bind": drop the key rather than write
+                      // `local_address: ""`, which the MME would try to resolve.
+                      const { local_address: _la, ...restClient } = updated[clientIdx];
+                      updated[clientIdx] = v ? { ...restClient, local_address: v } : restClient;
                       updateMme({ sgsap: { client: updated } });
                     }
                   }}
@@ -736,20 +747,16 @@ export function MmeEditor({ configs, onChange }: Props): JSX.Element {
           3GPP mobility timers. Leave blank to omit from config (Open5GS uses built-in defaults).
           Values are in seconds.
         </p>
-        <div className="grid grid-cols-3 gap-4">
+        <div className="grid grid-cols-4 gap-4">
           <FieldWithTooltip
             label="T3402 (seconds)"
             type="number"
             value={mme.time?.t3402?.value ?? ''}
             onChange={(v) => {
-              const val = v === '' ? undefined : parseInt(v);
-              const updated: any = { ...mme.time };
-              if (val === undefined) {
-                delete updated.t3402;
-              } else {
-                updated.t3402 = { value: val };
-              }
-              updateMme({ time: Object.keys(updated).length ? updated : undefined });
+              // Whole seconds, 0 or more: the core refuses to start on anything else.
+              const parsed = parseWholeNumber(v, 0, TIMER_MAX_SECONDS);
+              if (parsed === null) return;
+              updateMme({ time: setTimer(mme.time, 't3402', parsed, loadedConfigs?.mme?.mme?.time) });
             }}
             placeholder="720"
             tooltip={MME_TOOLTIPS.t3402}
@@ -759,14 +766,10 @@ export function MmeEditor({ configs, onChange }: Props): JSX.Element {
             type="number"
             value={mme.time?.t3412?.value ?? ''}
             onChange={(v) => {
-              const val = v === '' ? undefined : parseInt(v);
-              const updated: any = { ...mme.time };
-              if (val === undefined) {
-                delete updated.t3412;
-              } else {
-                updated.t3412 = { value: val };
-              }
-              updateMme({ time: Object.keys(updated).length ? updated : undefined });
+              // Whole seconds, 0 or more: the core refuses to start on anything else.
+              const parsed = parseWholeNumber(v, 0, TIMER_MAX_SECONDS);
+              if (parsed === null) return;
+              updateMme({ time: setTimer(mme.time, 't3412', parsed, loadedConfigs?.mme?.mme?.time) });
             }}
             placeholder="3240"
             tooltip={MME_TOOLTIPS.t3412}
@@ -776,17 +779,26 @@ export function MmeEditor({ configs, onChange }: Props): JSX.Element {
             type="number"
             value={mme.time?.t3423?.value ?? ''}
             onChange={(v) => {
-              const val = v === '' ? undefined : parseInt(v);
-              const updated: any = { ...mme.time };
-              if (val === undefined) {
-                delete updated.t3423;
-              } else {
-                updated.t3423 = { value: val };
-              }
-              updateMme({ time: Object.keys(updated).length ? updated : undefined });
+              // Whole seconds, 0 or more: the core refuses to start on anything else.
+              const parsed = parseWholeNumber(v, 0, TIMER_MAX_SECONDS);
+              if (parsed === null) return;
+              updateMme({ time: setTimer(mme.time, 't3423', parsed, loadedConfigs?.mme?.mme?.time) });
             }}
             placeholder="720"
             tooltip={MME_TOOLTIPS.t3423}
+          />
+          <FieldWithTooltip
+            label="T3396 (seconds)"
+            type="number"
+            value={mme.time?.t3396?.value ?? ''}
+            onChange={(v) => {
+              // Whole seconds, 0 or more: the core refuses to start on anything else.
+              const parsed = parseWholeNumber(v, 0, TIMER_MAX_SECONDS);
+              if (parsed === null) return;
+              updateMme({ time: setTimer(mme.time, 't3396', parsed, loadedConfigs?.mme?.mme?.time) });
+            }}
+            placeholder="default"
+            tooltip="Back-off timer sent with a session-management rejection (e.g. insufficient resources) telling the UE how long to wait before retrying that APN. Blank uses the built-in value."
           />
         </div>
       </div>
@@ -839,7 +851,13 @@ export function MmeEditor({ configs, onChange }: Props): JSX.Element {
                   } else {
                     delete parameter.use_openair;
                   }
-                  onChange({ ...configs, mme: { ...fullYaml, global: { ...global, parameter } } });
+                  // Turning it back off must leave the file as it was, not add an
+                  // empty `global: parameter: {}` the operator never wrote.
+                  const nextGlobal: typeof global = { ...global, parameter };
+                  if (Object.keys(parameter).length === 0) delete nextGlobal.parameter;
+                  const { global: _g, ...withoutGlobal } = fullYaml;
+                  const nextYaml = Object.keys(nextGlobal).length === 0 ? withoutGlobal : { ...fullYaml, global: nextGlobal };
+                  onChange({ ...configs, mme: nextYaml as typeof fullYaml });
                 }}
               />
               <div className="w-10 h-6 bg-nms-border peer-checked:bg-nms-accent rounded-full transition-colors duration-200"></div>
@@ -861,6 +879,29 @@ export function MmeEditor({ configs, onChange }: Props): JSX.Element {
           </label>
         </div>
       </div>
+
+      {isEasycore && (
+        <>
+          <div>
+            <h3 className="text-sm font-semibold font-display text-nms-accent mb-1">Combined Attach Without an SGs Peer</h3>
+            <label htmlFor="mme-combined-attach" className="nms-label">When no SGs/VLR maps the UE's TAI</label>
+            <select id="mme-combined-attach" className="nms-input text-sm w-full max-w-md"
+              value={mme.combined_attach_without_sgsap === 'eps_only' ? 'eps_only' : 'combined'}
+              onChange={(e) => updateMme({ combined_attach_without_sgsap: e.target.value === 'eps_only'
+                ? 'eps_only'
+                : (loadedConfigs?.mme?.mme?.combined_attach_without_sgsap === undefined ? undefined : null) })}>
+              <option value="combined">Accept the combined attach (stock behaviour)</option>
+              <option value="eps_only">Answer EPS-only, cause #18 "CS domain not available"</option>
+            </select>
+            <p className="text-xs text-nms-text-dim mt-1">
+              EPS-only tells the phone circuit-switched service is unavailable, so it stops trying CS fallback. Choose it
+              when neither SMS over SGs nor CSFB is deployed.
+            </p>
+          </div>
+          <RestartCounterToggle nf="mme" gtpc={mme.gtpc} loaded={loadedConfigs?.mme?.mme?.gtpc?.restart_counter}
+            onChange={(v) => updateMme({ gtpc: { ...mme.gtpc, restart_counter: v } })} />
+        </>
+      )}
 
       <LoggerSection logger={fullYaml.logger || {}} onChange={updateLogger} />
     </div>

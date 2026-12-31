@@ -63,6 +63,18 @@ export function createSuciRouter(
     }
   }));
 
+  // POST /api/suci/keys/:id/repair - Convert a Profile B key the UDM cannot
+  // load (PKCS#8, from before the keytool fix) to SEC1. Same key; restarts UDM.
+  router.post('/keys/:id/repair', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
+    try {
+      res.json(await suciUseCase.repairKey(Number(req.params.id)));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error({ err: message }, 'Failed to repair SUCI key');
+      res.status(400).json({ error: message });
+    }
+  }));
+
   // PUT /api/suci/keys/:id - Regenerate existing SUCI key
   router.put('/keys/:id', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     try {

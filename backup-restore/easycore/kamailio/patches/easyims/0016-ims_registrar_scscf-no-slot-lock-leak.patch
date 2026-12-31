@@ -1,0 +1,99 @@
+ims_registrar_scscf: update_contacts() no longer leaves an IMPU's hash slot
+locked. EasyIMS fix, not upstream (master is the same as 6.0.5).
+
+update_contacts() locks the IMPU's usrloc slot, then looks up each contact
+of the REGISTER to send its reg event, and on a contact it cannot find did
+"goto error" with the slot still locked. The lock is recursive per
+process, so the SIP worker that leaked it went on, but every other process
+that touched the slot waited for ever: the usrloc timer, and the cdp
+worker that resumes REGISTERs after their MAA/SAA, so every later
+REGISTER of every user timed out (504) until the S-CSCF was restarted.
+Seen on the reference lab: a de-registration of one of ue1's contacts got a 500, and
+gdb showed the slot of ue1's implicit IMPU sip:15550009901@... held by that
+idle SIP worker, the timer and the cdp worker waiting on it. A contact can
+be gone at that point: in a de-registration, the usrloc timer may move it
+to CONTACT_DELAYED_DELETE (which lookups skip) after an earlier IMPU of the
+implicit set marked it CONTACT_DELETED, or it was removed before.
+
+A contact that is gone is now skipped (nothing to notify or remove), in the
+three loops (registration, re-registration, implicit de-registration). In
+the implicit de-registration loop the q-value error path no longer
+releases the slot a second time, and the sos error path releases the slot
+it locked (the implicit IMPU's) instead of the explicit IMPU's.
+
+Re-diffed by open5gs-nms for Kamailio 6.0.8: 6.0.8 already unlocks the slot
+before each "goto error" and already releases pi's slot on the sos path, so
+the lock leak itself is fixed upstream there. What remains, and is kept:
+a gone contact is skipped instead of failing the REGISTER (500), and the
+q-value path no longer releases the slot twice.
+
+--- a/src/modules/ims_registrar_scscf/save.c
++++ b/src/modules/ims_registrar_scscf/save.c
+@@ -952,10 +952,15 @@
+ 						if(ul.get_ucontact(
+ 								   &chi->uri, &callid, &path, 0, &ucontact)
+ 								!= 0) {
++							/* EasyIMS 0016 (re-diffed for 6.0.8): skip a contact
++							 * that is already gone (nothing to notify). 6.0.8
++							 * unlocks before "goto error", so the slot no longer
++							 * leaks, but failing the whole REGISTER with 500 for
++							 * a contact the usrloc timer already removed is
++							 * still wrong. */
+ 							LM_DBG("Contact does not exist <%.*s>\n",
+ 									chi->uri.len, chi->uri.s);
+-							ul.unlock_udomain(_d, public_identity);
+-							goto error;
++							continue;
+ 						}
+ 						event_reg(0, impu_rec, ucontact,
+ 								IMS_REGISTRAR_CONTACT_REGISTERED, 0, 0,
+@@ -1090,10 +1095,15 @@
+ 						if(ul.get_ucontact(
+ 								   &chi->uri, &callid, &path, 0, &ucontact)
+ 								!= 0) {
++							/* EasyIMS 0016 (re-diffed for 6.0.8): skip a contact
++							 * that is already gone (nothing to notify). 6.0.8
++							 * unlocks before "goto error", so the slot no longer
++							 * leaks, but failing the whole REGISTER with 500 for
++							 * a contact the usrloc timer already removed is
++							 * still wrong. */
+ 							LM_DBG("Contact does not exist <%.*s>\n",
+ 									chi->uri.len, chi->uri.s);
+-							ul.unlock_udomain(_d, public_identity);
+-							goto error;
++							continue;
+ 						}
+ 						event_reg(0, impu_rec, ucontact,
+ 								IMS_REGISTRAR_CONTACT_REFRESHED, 0, 0,
+@@ -1228,12 +1238,13 @@
+ 									if(ul.get_ucontact(&chi->uri, &callid,
+ 											   &path, 0, &ucontact)
+ 											!= 0) {
++										/* EasyIMS 0016 (re-diffed for 6.0.8):
++										 * already gone, nothing to notify or
++										 * remove */
+ 										LM_DBG("Contact does not exist "
+ 											   "<%.*s>\n",
+ 												chi->uri.len, chi->uri.s);
+-										ul.unlock_udomain(
+-												_d, &pi->public_identity);
+-										goto error;
++										continue;
+ 									}
+ 									notify_subscribers(tmp_impu_rec, ucontact,
+ 											(str *)explicit_dereg_contact,
+@@ -1242,10 +1253,12 @@
+ 									ul.release_ucontact(ucontact);
+ 
+ 									if(calc_contact_q(chi->q, &qvalue) != 0) {
++										/* EasyIMS 0016: the slot stays locked
++										 * (it is released after the loop;
++										 * releasing it here as well
++										 * released it twice) */
+ 										LM_ERR("error on <%.*s>\n",
+ 												chi->uri.len, chi->uri.s);
+-										ul.unlock_udomain(
+-												_d, &pi->public_identity);
+ 										LM_ERR("no q value of implicit "
+ 											   "de-reg....continuing\n");
+ 										continue;

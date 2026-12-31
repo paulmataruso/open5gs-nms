@@ -1,0 +1,102 @@
+ims_usrloc_scscf: registered_impus and unregistered_impus count the IMPU
+records by registration state. EasyIMS change, not upstream (master is the
+same).
+
+active_impus counts every IMPU record the S-CSCF holds, whatever its state.
+Besides the registered ones, the S-CSCF keeps a record for an identity that
+is not registered (IMPU_UNREGISTERED: its profile downloaded with a SAR
+UNREGISTERED_USER after a call or an SMS to it, TS 29.228 6.1.2), so with
+nobody registered the "registered IMPUs" figure said 2.
+
+Two new statistics walk the location domain (each hash slot locked in
+turn): registered_impus counts the records in state IMPU_REGISTERED and
+unregistered_impus those in IMPU_UNREGISTERED. active_impus is unchanged
+(its description now says what it counts).
+
+--- a/src/modules/ims_usrloc_scscf/ul_scscf_stats.c
++++ b/src/modules/ims_usrloc_scscf/ul_scscf_stats.c
+@@ -10,7 +10,9 @@
+ {
+ 	ULSCSF_SUBSCRIPTIONCOLLISIONS,
+ 	ULSCSCF_CONTACT_COLLISIONS,
+-	ULSCSCF_IMPUCOLLISIONS
++	ULSCSCF_IMPUCOLLISIONS,
++	ULSCSCF_REGISTERED_IMPUS,
++	ULSCSCF_UNREGISTERED_IMPUS
+ };
+ 
+ static counter_val_t ims_usrloc_scscf_internal_stats(
+@@ -32,7 +34,20 @@
+ 				(void *)(long)ULSCSCF_CONTACT_COLLISIONS,
+ 				"number of collisions in contact hash"},
+ 		{&ul_scscf_cnts_h.active_impus, "active_impus", 0, 0, 0,
++				"number of IMPU records, in any registration state"},
++		/* EasyIMS: active_impus counts every IMPU record, and the S-CSCF
++		 * also keeps one for an identity that is not registered
++		 * (IMPU_UNREGISTERED, after a call or an SMS to it, TS 29.228
++		 * UNREGISTERED_USER). These two count them by state. */
++		{&ul_scscf_cnts_h.registered_impus, "registered_impus", 0,
++				ims_usrloc_scscf_internal_stats,
++				(void *)(long)ULSCSCF_REGISTERED_IMPUS,
+ 				"number of registered IMPUs"},
++		{&ul_scscf_cnts_h.unregistered_impus, "unregistered_impus", 0,
++				ims_usrloc_scscf_internal_stats,
++				(void *)(long)ULSCSCF_UNREGISTERED_IMPUS,
++				"number of IMPUs kept unregistered (profile stored for "
++				"terminating services)"},
+ 		{&ul_scscf_cnts_h.active_contacts, "active_contacts", 0, 0, 0,
+ 				"number of registered contacts"},
+ 		{0, 0, 0, 0, 0, 0}};
+@@ -51,6 +66,25 @@
+ }
+ 
+ static str domain_str = {"location", 8};
++
++/* EasyIMS: count the IMPU records of a domain in one registration state,
++ * each hash slot locked in turn. */
++static counter_val_t count_impus(udomain_t *_d, enum pi_reg_states state)
++{
++	impurecord_t *r;
++	counter_val_t n = 0;
++	int i;
++
++	for(i = 0; i < _d->size; i++) {
++		lock_ulslot(_d, i);
++		for(r = _d->table[i].first; r; r = r->next) {
++			if(r->reg_state == state)
++				n++;
++		}
++		unlock_ulslot(_d, i);
++	}
++	return n;
++}
+ /** helper function for some stats (which are kept internally). to be used in future...
+  */
+ static counter_val_t ims_usrloc_scscf_internal_stats(
+@@ -71,6 +105,14 @@
+ 				//This is terrible - hardwiring domain to "location" but right now IMS is single domain but has the ability to extend to multiple domains later...
+ 			};
+ 			return _d->max_collisions;
++		case ULSCSCF_REGISTERED_IMPUS:
++		case ULSCSCF_UNREGISTERED_IMPUS:
++			if(find_domain(&domain_str, &_d) != 0) {
++				return 0;
++			}
++			return count_impus(_d, w == ULSCSCF_REGISTERED_IMPUS
++										   ? IMPU_REGISTERED
++										   : IMPU_UNREGISTERED);
+ 	};
+ 	return 0;
+ }
+--- a/src/modules/ims_usrloc_scscf/ul_scscf_stats.h
++++ b/src/modules/ims_usrloc_scscf/ul_scscf_stats.h
+@@ -21,6 +21,9 @@
+ 	counter_handle_t subscription_collisions;
+ 	counter_handle_t impu_collisions;
+ 	counter_handle_t contact_collisions;
++	/* EasyIMS: IMPU records by registration state (ul_scscf_stats.c) */
++	counter_handle_t registered_impus;
++	counter_handle_t unregistered_impus;
+ };
+ 
+ int ul_scscf_init_counters();

@@ -138,10 +138,15 @@ const RULES: EventRule[] = [
   // future Open5GS version shifts this line number, this rule will simply stop matching
   // (safe failure — silently under-counts rather than flooding false positives again); a
   // live log sample would show the new correct line to update this to.
+  // Two cores, two references, each exact: stock Open5GS c0ec755 logs it at
+  // `../src/mme/s1ap-handler.c:1885`, EasyCore-gOpen5GS at
+  // `../src/src/mme/s1ap-handler.c:1850` (its build tree adds a src/ level and
+  // the handler moved). Both are the same E_RABFailedToSetupListBearerSURes
+  // warning; widening to "any line" would bring back the false positives above.
   {
     type: 'bearer_setup_failure',
     serviceScope: ['mme'],
-    test: /Cause\[Group:\d+ Cause:\d+\] \(\.\.\/src\/mme\/s1ap-handler\.c:1885\)/,
+    test: /Cause\[Group:\d+ Cause:\d+\] \(\.\.\/src\/(?:mme\/s1ap-handler\.c:1885|src\/mme\/s1ap-handler\.c:1850)\)/,
   },
 
   // 4G: MME's S6a Authentication-Information-Request or Update-Location-Request to HSS
@@ -180,7 +185,7 @@ export const EVENT_TYPE_SERVICES: Record<MajorEventType, string[]> = RULES.reduc
 // candidate lines directly out of multi-GB log files without tailing/parsing every line.
 // Keep in sync with RULES above if event patterns change.
 export const MAJOR_EVENT_GREP_PATTERNS: Record<string, string> = {
-  mme: 'eNB-S1 accepted\\[|eNB-S1\\[[0-9.]+\\] connection refused|Attach complete|Detach request|Cause\\[Group:[0-9]+ Cause:[0-9]+\\] \\(\\.\\./src/mme/s1ap-handler\\.c:1885\\)|Authentication Information failed \\[[0-9]+\\]|Update Location failed \\[[0-9]+\\]',
+  mme: 'eNB-S1 accepted\\[|eNB-S1\\[[0-9.]+\\] connection refused|Attach complete|Detach request|Cause\\[Group:[0-9]+ Cause:[0-9]+\\] \\(\\.\\./src/(mme/s1ap-handler\\.c:1885|src/mme/s1ap-handler\\.c:1850)\\)|Authentication Information failed \\[[0-9]+\\]|Update Location failed \\[[0-9]+\\]',
   amf: 'gNB-N2 accepted\\[|gNB-N2\\[[0-9.]+\\] connection refused|Registration complete|Deregistration request',
   smf: 'UE IMSI\\[[0-9]+\\] APN\\[|Removed Session: UE IMSI:',
   udm: 'No AuthenticationSubscription',

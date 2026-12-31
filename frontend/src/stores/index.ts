@@ -59,6 +59,8 @@ export interface InterfaceStatus {
 // ── Config Store ──
 interface ConfigState {
   configs: AllConfigs | null;
+  /** The configs as last loaded from the host, for "was this key on disk?" checks. */
+  loadedConfigs: AllConfigs | null;
   loading: boolean;
   error: string | null;
   validation: ValidationResult | null;
@@ -71,6 +73,7 @@ interface ConfigState {
 
 export const useConfigStore = create<ConfigState>((set, get) => ({
   configs: null,
+  loadedConfigs: null,
   loading: false,
   error: null,
   validation: null,
@@ -79,7 +82,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const configs = await configApi.getAll();
-      set({ configs, loading: false, dirty: false });
+      set({ configs, loadedConfigs: configs, loading: false, dirty: false });
     } catch (err) {
       set({ error: String(err), loading: false });
     }

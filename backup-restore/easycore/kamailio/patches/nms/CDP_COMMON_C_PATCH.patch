@@ -1,0 +1,42 @@
+--- a/src/modules/cdp/common.c
++++ b/src/modules/cdp/common.c
+@@ -18,6 +18,28 @@ int get_accounting_record_type(AAAMessage *msg)
+ 	return -1;
+ }
+
++/**
++ * NMS patch 2026-10-01: a pure Credit-Control (RFC 4006) client has no
++ * Accounting-Record-Type AVP at all -- that AVP belongs to Diameter Base
++ * Accounting (RFC 6733 section 9), not Credit-Control, and a strict peer
++ * can reject a CCR that carries it. get_accounting_record_type() then
++ * always returns -1 for such a client, which is exactly what
++ * cc_acc_client_stateful_sm_process() (acctstatemachine.c) otherwise reads
++ * as "unknown/malformed request". CC-Request-Type (AVP 416) is the
++ * Credit-Control-native equivalent -- RFC 4006 section 8.3 requires it on
++ * every CCR -- so this is a read-only lookup callers can use as a fallback
++ * signal for the same "what kind of request is this" question, without
++ * touching the existing Accounting-Record-Type check at all.
++ */
++int get_cc_request_type(AAAMessage *msg)
++{
++	AAA_AVP *avp = AAAFindMatchingAVP(msg, 0, AVP_CC_Request_Type, 0, 0);
++	if(avp && avp->data.len == 4) {
++		return get_4bytes(avp->data.s);
++	}
++	return -1;
++}
++
+ int get_result_code(AAAMessage *msg)
+ {
+ 	AAA_AVP *avp, *avp2;
+--- a/src/modules/cdp/common.h
++++ b/src/modules/cdp/common.h
+@@ -14,6 +14,7 @@
+
+ int get_result_code(AAAMessage *msg);
+ int get_accounting_record_type(AAAMessage *msg);
++int get_cc_request_type(AAAMessage *msg);
+
+
+ #endif /* COMMON_H_ */
+

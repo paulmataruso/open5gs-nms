@@ -1,0 +1,107 @@
+From: EasyIMS
+Subject: [PATCH] OAM API: reach the Diameter service; deregister sends the RTR
+
+The API could send no Diameter request at all: the Diameter service keys
+its connected peers and outbound queues in Redis by OriginHost
+(diameterService.py sets self.hostname = self.originHost), but the
+Diameter class the API uses keys them by the machine's hostname. With the
+two different, getPeerByHostname() found no peer, the request failed to
+queue (no peer address), and GET /oam/diameter_peers listed none. The API
+now uses OriginHost too.
+
+GET /oam/deregister/<imsi> also never sent a
+Registration-Termination-Request, so the S-CSCF kept the UE registered
+while pyHSS cleared its serving S-CSCF:
+
+- the targeted RTR passed the peer as peerType=, an argument
+  sendDiameterRequest() does not take (it wants hostname=), so it raised
+  and the whole request failed;
+- it read the serving S-CSCF from the subscriber record, which has none
+  (it is on the IMS subscriber), so the targeted RTR was skipped anyway;
+- its Destination-Host was the S-CSCF's SIP URI host:port, not its
+  Diameter identity;
+- the broadcast to every S-CSCF then had no Destination-Host and failed to
+  build (string_to_hex(None)).
+
+The RTR now goes to the serving S-CSCF's Diameter peer (the first part of
+scscf_peer, its Origin-Host) with that identity as Destination-Host
+(TS 29.228 6.1.3, TS 29.229 6.1.9). Without a serving S-CSCF there is no
+registration to terminate, and no RTR is sent.
+
+---
+diff --git a/services/apiService.py b/services/apiService.py
+--- a/services/apiService.py
++++ b/services/apiService.py
+@@ -60,6 +60,13 @@
+                     productName='PyHSS-client-API'
+                 )
+ 
++# EasyIMS: the Diameter service keys its peers and outbound queues by
++# OriginHost (diameterService.py: self.hostname = self.originHost), not by
++# this machine's hostname, which the Diameter class uses: with the two
++# different, the API found no peer and queued its requests where nothing
++# reads them.
++diameterClient.hostname = originHost
++
+ databaseClient = database.Database(logTool=logTool, redisMessaging=redisMessaging)
+ 
+ apiService = Flask(__name__)
+@@ -1317,7 +1324,7 @@
+     def get(self):
+         '''Get active Diameter Peers'''
+         try:
+-            diameterPeers = redisMessaging.getAllHashData("diameterPeers", usePrefix=True, prefixHostname=originHostname, prefixServiceName='diameter')
++            diameterPeers = redisMessaging.getAllHashData("diameterPeers", usePrefix=True, prefixHostname=originHost, prefixServiceName='diameter')
+             return diameterPeers, 200
+         except Exception as E:
+             logTool.log(service='API', level='error', message=f"[API] An error occurred: {traceback.format_exc()}", redisClient=redisMessaging)
+@@ -1335,7 +1342,6 @@
+             servingMmePeer = subscriberInfo.get('serving_mme_peer', None)
+             servingMme = subscriberInfo.get('serving_mme', None)
+             servingMmeRealm = subscriberInfo.get('serving_mme_realm', None)
+-            servingScscf = subscriberInfo.get('scscf', None)
+             servingScscfPeer = imsSubscriberInfo.get('scscf_peer', None)
+             servingScscfRealm = imsSubscriberInfo.get('scscf_realm', None)
+             
+@@ -1365,31 +1371,22 @@
+ 
+             databaseClient.Update_Serving_MME(imsi=imsi, serving_mme=None)
+ 
+-            if servingScscfPeer is not None and servingScscfRealm is not None and servingScscf is not None:
+-                if ';' in servingScscfPeer:
+-                    servingScscfPeer = servingScscfPeer.split(';')[0]
+-                servingScscf = servingScscf.replace('sip:', '')
+-                if ';' in servingScscf:
+-                    servingScscf = servingScscf.split(';')[0]
++            # EasyIMS: send the RTR to the serving S-CSCF's Diameter peer
++            # (the first part of scscf_peer, its Origin-Host), addressed to
++            # that Diameter identity. The scscf SIP URI's host:port is not a
++            # Diameter identity, and a broadcast without a serving S-CSCF has
++            # no Destination-Host to put in the request (it failed to build).
++            if servingScscfPeer and servingScscfRealm:
++                servingScscfHost = servingScscfPeer.split(';')[0]
+                 diameterClient.sendDiameterRequest(
+                 requestType='RTR',
+-                peerType=servingScscfPeer,
++                hostname=servingScscfHost,
+                 imsi=imsi,
+-                destinationHost=servingScscf, 
+-                destinationRealm=servingScscfRealm, 
++                destinationHost=servingScscfHost,
++                destinationRealm=servingScscfRealm,
+                 domain=servingScscfRealm
+                 )
+ 
+-            #Broadcast the RTR to all connected SCSCF's, regardless of whether the subscriber is attached.
+-            diameterClient.broadcastDiameterRequest(
+-            requestType='RTR',
+-            peerType='SCSCF',
+-            imsi=imsi,
+-            destinationHost=servingScscf, 
+-            destinationRealm=servingScscfRealm, 
+-            domain=servingScscfRealm
+-            )
+-
+             databaseClient.Update_Serving_CSCF(imsi=imsi, serving_cscf=None)
+ 
+             # If a subscriber has an active serving apn, grab the pcrf session id for that apn and send a CCR-T, then a Registration Termination Request to the serving pgw peer.

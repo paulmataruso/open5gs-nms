@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseScrapeYaml, buildScrapeYaml, getMetrics, setMetrics } from '../scrape-config';
+import { parseScrapeYaml, buildScrapeYaml, getMetrics, setMetrics, metricsRowsFor } from '../scrape-config';
 import type { AllConfigs } from '../../../types';
 
 const cfg = (o: Record<string, unknown>): AllConfigs => o as unknown as AllConfigs;
@@ -62,7 +62,7 @@ describe('parseScrapeYaml', () => {
   });
 
   it('an unknown open5gs-<x> job resets attribution, so its target is ignored', () => {
-    const y = ['  - job_name: open5gs-amf', '  - job_name: open5gs-nssf', "      - targets: ['10.0.2.5:9100']"].join('\n');
+    const y = ['  - job_name: open5gs-amf', '  - job_name: open5gs-eir', "      - targets: ['10.0.2.5:9100']"].join('\n');
     expect(parseScrapeYaml(y)).toEqual({});
   });
 
@@ -135,5 +135,28 @@ describe('getMetrics / setMetrics', () => {
   it('setMetrics creates the section when the NF config is missing', () => {
     const out = setMetrics(cfg({}), 'hss', '127.0.0.8', 9090);
     expect(out.hss).toMatchObject({ hss: { metrics: { server: [{ address: '127.0.0.8', port: 9090 }] } } });
+  });
+});
+
+describe('EasyCore-only metrics NFs', () => {
+  it('are listed only for an EasyCore host', () => {
+    const legacy = metricsRowsFor(false).map(r => r.key);
+    const easy = metricsRowsFor(true).map(r => r.key);
+    expect(legacy).toEqual(['amf', 'smf', 'upf', 'pcf', 'mme', 'hss', 'pcrf']);
+    expect(easy).toEqual(expect.arrayContaining(['nrf', 'scp', 'ausf', 'udm', 'udr', 'nssf', 'bsf', 'sgwc', 'sgwu']));
+  });
+
+  it('names SGW jobs by config key and labels them by group, and round-trips', () => {
+    const rows = metricsRowsFor(true);
+    const edits = { sgwc: { address: '127.0.0.3', port: '9090' }, nrf: { address: '127.0.0.10', port: '9090' } };
+    const y = buildScrapeYaml(edits, rows);
+    expect(y).toContain('job_name: open5gs-sgwc');
+    expect(y).toMatch(/nf: sgwc\n\s+generation: 4g/);
+    expect(y).toMatch(/nf: nrf\n\s+generation: 5g/);
+    expect(parseScrapeYaml(y)).toEqual(edits);
+  });
+
+  it('leaves the legacy scrape text without the new jobs', () => {
+    expect(buildScrapeYaml({}, metricsRowsFor(false))).not.toContain('open5gs-nrf');
   });
 });

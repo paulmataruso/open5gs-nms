@@ -230,7 +230,9 @@ function SetupTab({ status, refresh }: { status: VowifiStatus | null; refresh: (
         <div className="nms-card !py-2.5 flex items-center justify-between">
           <p className="text-xs text-nms-text-dim flex items-center gap-1.5">
             <CheckCircle className="w-3.5 h-3.5 text-green-400 shrink-0" />
-            VectorCore installed (patch rev {status?.builtWithVectorcorePatchRev}).
+            {status?.stack === 'easycore'
+              ? <>EasyCore ePDG installed ({status.easycoreEpdgRef ? status.easycoreEpdgRef.slice(0, 7) : 'build unknown'}{status.easycoreEpdgPatchRev ? `, patch rev ${status.easycoreEpdgPatchRev}` : ''}).</>
+              : <>VectorCore installed (patch rev {status?.builtWithVectorcorePatchRev}).</>}
           </p>
           <button onClick={handleInstall} disabled={!!busy || isInstalling} className="nms-btn-ghost text-[11px] flex items-center gap-1 px-2 py-1">
             {busy === 'install' ? <RefreshCw className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />} Reinstall

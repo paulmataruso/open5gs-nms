@@ -1,0 +1,728 @@
+ims_charging: charging records (record_file). EasyIMS change, not
+upstream.
+
+New module parameters:
+  record_file (str, default empty = off): the file to append one JSON
+      line to per Ro session, when the session's charging is over.
+  record_setup_policy (str, "continue" or "reject", default "continue"):
+      the script's setup failure policy, named in the records only.
+
+The line (EasyIMS's spool format 1, internal/chargingrec/line.go):
+  {"v":1,"src":"scscf","kind":"call","session":<Ro Session-Id>,
+   "call_id":..,"dir":"orig"|"term"|"fwd","sub":<identity charged>,
+   "other":<called party, or the caller of a term leg>,"setup":ms,
+   "answer":ms,"end":ms,"requested":s,"granted":s,"used":s,
+   "peer":<Origin-Host of the CCA-Initial>,"rc_i":n,"rc_u":n,"rc_t":n,
+   "ccrs":n,"result":..,"policy":..,"reason":..}
+Times are Unix milliseconds; result codes are the Diameter Result-Code,
+-1 for no answer, absent for no such request. result is one of charged,
+unanswered, out_of_credit (a refused or zero-grant CCR-Update, the final
+units used up, or an Abort-Session-Request), refused (the CCR-Initial
+refused or granting nothing), uncharged or rejected (the CCR-Initial got
+no answer, a 3xxx answer, or could not be sent: record_setup_policy
+continue or reject), not_applicable (4011), lost_midcall (a CCR-Update got
+no usable answer: policy midcall_continue or midcall_terminate after
+ccfh_midcall).
+
+When it is written:
+  - after the CCR-Termination's answer (or its timeout, or when it could
+    not be sent): the line is built when the CCR-Termination goes out and
+    passed to its answer callback, which adds rc_t;
+  - when the CCR-Initial could not be sent (no charging peer connected):
+    at once; the session gets no dialog callbacks;
+  - when a session is released without a CCR-Termination (its CCR-Initial
+    failed: patch 0032 ends such a session, so no CCR-Update or
+    CCR-Termination follows; the call's answer and end are still
+    recorded): from destroy_ro_session().
+Applies on top of patches 0022-0034.
+The session keeps what the line needs in new fields at the end of struct
+ro_session (rec_*), set where the module already handles each step:
+Ro_Send_CCR() (setup, seconds requested), resume_on_initial_ccr() (the
+answer's Result-Code, the MSCC's if the answer was 2001, seconds granted,
+Origin-Host), dlg_answered() (answer time, before the session's own
+checks, so an uncharged call has one too), send_ccr_interim() (one more
+CCR, seconds requested), resume_ro_session_ontimeout() (the update's
+Result-Code, seconds granted, refused or lost), ro_kill_call() and the
+ASR handler, dlg_terminated() (end time). Each line is one write() to the
+file opened with O_APPEND and closed again, so lines from the SIP workers,
+the timer and the cdp workers never mix, and EasyIMS can move the file
+aside to collect it; a failure to write is logged ("charging record not
+written to <file>: <error>") and the call is not affected.
+
+--- a/src/modules/ims_charging/dialog.c
++++ b/src/modules/ims_charging/dialog.c
+@@ -1,6 +1,7 @@
+ #include "ims_charging_mod.h"
+ #include "dialog.h"
+ #include "ro_session_hash.h"
++#include "ro_record.h" /* EasyIMS */
+ #include "ro_db_handler.h"
+ #include "ims_charging_stats.h"
+ #include "../../core/parser/hf.h"
+@@ -57,6 +58,8 @@
+ 
+ 	LM_DBG("Call answered on dlg [%p] - search for Ro Session [%p]\n", dlg,
+ 			session);
++	if(!session->rec_answer) /* EasyIMS: for the charging record */
++		session->rec_answer = now / 1000;
+ 
+ 	ro_session_entry = &(ro_session_table->entries[session->h_entry]);
+ 
+@@ -237,6 +240,7 @@
+ 		//double processing for various dialog_terminated callback events.
+ 		//If however, the call was never answered, then we can continue as normal
+ 		ro_session_lock(ro_session_table, ro_session_entry);
++		ro_record_ended(ro_session); /* EasyIMS */
+ 
+ 		LM_DBG("processing dlg_terminated in Ro and session [%.*s] has active "
+ 			   "= %d\n",
+--- a/src/modules/ims_charging/ims_charging_mod.c
++++ b/src/modules/ims_charging/ims_charging_mod.c
+@@ -22,6 +22,7 @@
+ #include "ims_charging_stats.h"
+ #include "../../core/kemi.h"
+ #include "../../core/route.h" /* EasyIMS: event_route[ims_charging:outofcredit] */
++#include "ro_record.h"			/* EasyIMS: record_file */
+ 
+ MODULE_VERSION
+ 
+@@ -190,6 +191,9 @@
+ 	{"ccfh_midcall_cap", PARAM_INT, &ccfh_midcall_cap}, /* EasyIMS */
+ 	{"outofcredit_warning", PARAM_INT, &outofcredit_warning}, /* EasyIMS */
+ 	{"event_callback", PARAM_STR, &outofcredit_callback}, /* EasyIMS (KEMI) */
++	{"record_file", PARAM_STR, &ro_record_file},		  /* EasyIMS */
++	{"record_setup_policy", PARAM_STR,
++			&ro_record_setup_policy}, /* EasyIMS */
+ 	{0, 0, 0}
+ };
+ 
+@@ -309,6 +313,10 @@
+ 		goto error;
+ 	}
+ 
++	if(ro_record_init() != 0) { /* EasyIMS */
++		goto error;
++	}
++
+ 	/* bind to the tm module */
+ 	if(!(load_tm = (load_tm_f)find_export("load_tm", NO_SCRIPT, 0))) {
+ 		LM_ERR("Can not import load_tm. This module requires tm module\n");
+--- a/src/modules/ims_charging/ims_ro.c
++++ b/src/modules/ims_charging/ims_ro.c
+@@ -34,6 +34,7 @@
+ #include "ro_avp.h"
+ #include "ro_db_handler.h"
+ #include "ims_charging_stats.h"
++#include "ro_record.h" /* EasyIMS */
+ #include "../../core/str.h"
+ 
+ static pv_spec_t *custom_user_avp; /*!< AVP for custom_user setting */
+@@ -729,6 +730,8 @@
+ 	memset(i_req, 0, sizeof(struct interim_ccr));
+ 	i_req->ro_session = ro_session;
+ 	i_req->used = used;
++	ro_session->rec_ccrs++; /* EasyIMS: for the charging record */
++	ro_session->rec_req += reserve;
+ 	i_req->prev_ts = ro_session->last_event_timestamp;
+ 	ro_session->last_event_timestamp_backup = ro_session->last_event_timestamp;
+ 
+@@ -1053,6 +1056,7 @@
+ 	time_t stop_time;
+ 	time_t actual_time_micros;
+ 	int actual_time_seconds;
++	char *rec = NULL; /* EasyIMS: the charging record */
+ 
+ 	stop_time = get_current_time_micro();
+ 
+@@ -1080,6 +1084,7 @@
+ 	}
+ 
+ 	counter_add(ims_charging_cnts_h.billed_secs, (int)used);
++	rec = ro_record_final(ro_session, ro_session->billed + used); /* EasyIMS */
+ 
+ 	event_type_t *event_type;
+ 
+@@ -1214,9 +1219,9 @@
+ 
+ 	if(ro_forced_peer.len > 0) {
+ 		ret = cdpb.AAASendMessageToPeer(
+-				ccr, &ro_forced_peer, resume_on_termination_ccr, NULL);
++				ccr, &ro_forced_peer, resume_on_termination_ccr, rec);
+ 	} else {
+-		ret = cdpb.AAASendMessage(ccr, resume_on_termination_ccr, NULL);
++		ret = cdpb.AAASendMessage(ccr, resume_on_termination_ccr, rec);
+ 	}
+ 
+ 	if(ret != 1) {
+@@ -1241,6 +1246,7 @@
+ 	}
+ 
+ error0:
++	ro_record_finish(rec, NULL, 1); /* EasyIMS: not sent */
+ 	return;
+ }
+ 
+@@ -1249,6 +1255,9 @@
+ {
+ 	Ro_CCA_t *ro_cca_data = NULL;
+ 
++	/* EasyIMS: the call's charging record, with this answer's Result-Code */
++	ro_record_finish((char *)param, cca, is_timeout);
++
+ 	if(is_timeout) {
+ 		counter_inc(ims_charging_cnts_h.ccr_timeouts);
+ 		LM_ERR("Transaction timeout - did not get CCA\n");
+@@ -1473,6 +1482,7 @@
+ 		goto error;
+ 	}
+ 	LM_DBG("new session created\n");
++	ro_record_start(new_session, reservation_units); /* EasyIMS */
+ 
+ 	if(have_custom_user) {
+ 		/* EasyIMS: the CCR-Updates and the CCR-Termination send the same
+@@ -1580,6 +1590,8 @@
+ 
+ 	if(ret != 1) {
+ 		LM_ERR("Failed to send Diameter CCR\n");
++		/* EasyIMS: recorded now; the session gets no dialog callbacks */
++		ro_record_not_sent(new_session);
+ 		//        new_session->ccr_sent = 0;
+ 		/* not sent - the session was unlocked, so look it up (locked) again */
+ 		cc_acc_session = cdpb.AAAGetCCAccSession(new_session->ro_session_id);
+@@ -1693,6 +1705,13 @@
+ 
+ 	LM_DBG("Ro result code is [%d]\n", (int)ro_cca_data->resultcode);
+ 	create_cca_result_code((int)ro_cca_data->resultcode);
++	if(ssd && ssd->ro_session) { /* EasyIMS: for the charging record */
++		ro_record_initial(ssd->ro_session, cca, (int)ro_cca_data->resultcode,
++				ro_cca_data->mscc ? (int)ro_cca_data->mscc->resultcode : 0,
++				ro_cca_data->mscc && ro_cca_data->mscc->granted_service_unit
++						? ro_cca_data->mscc->granted_service_unit->cc_time
++						: 0);
++	}
+ 	if(ro_cca_data->resultcode != 2001) {
+ 		if(ro_cca_data->resultcode != 4012)
+ 			LM_ERR("Got bad CCA result code [%d] - reservation failed\n",
+@@ -2113,6 +2132,7 @@
+  */
+ int ro_kill_call(struct ro_session *ro_session, str *hdrs)
+ {
++	ro_session->rec_flags |= RO_REC_KILLED; /* EasyIMS */
+ 	if(dlgb.lookup_terminate_dlg(
+ 			   ro_session->dlg_h_entry, ro_session->dlg_h_id, hdrs)
+ 			< 0)
+@@ -2146,6 +2166,7 @@
+ 			goto end;
+ 		}
+ 
++		ro_session->rec_flags |= RO_REC_ABORTED; /* EasyIMS */
+ 		if(ro_kill_call(ro_session, NULL) < 0) {
+ 			result_code = DIAMETER_UNABLE_TO_COMPLY;
+ 		}
+--- a/src/modules/ims_charging/ro_record.c
++++ b/src/modules/ims_charging/ro_record.c
+@@ -0,0 +1,379 @@
++/*
++ * EasyIMS: charging records (record_file). See ro_record.h.
++ *
++ * The line (EasyIMS spool format 1, internal/chargingrec/line.go):
++ *   {"v":1,"src":"scscf","kind":"call","session":..,"call_id":..,
++ *    "dir":"orig|term|fwd","sub":..,"other":..,"setup":ms,"answer":ms,
++ *    "end":ms,"requested":s,"granted":s,"used":s,"peer":..,"rc_i":n,
++ *    "rc_u":n,"rc_t":n,"ccrs":n,"result":..,"policy":..,"reason":..}
++ * Result codes: the Diameter Result-Code, 0 no such request, -1 no answer.
++ * Each line is one write() to the file opened with O_APPEND, then closed:
++ * lines of several processes never mix, and EasyIMS can move the file
++ * aside to collect it.
++ */
++
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/time.h>
++#include <unistd.h>
++
++#include "../../core/dprint.h"
++#include "../../core/mem/shm_mem.h"
++#include "../cdp/diameter.h"
++#include "ims_charging_mod.h"
++#include "ro_session_hash.h"
++#include "ro_record.h"
++
++str ro_record_file = STR_NULL;
++str ro_record_setup_policy = str_init("continue");
++
++extern int ccfh_midcall;
++
++#define RO_REC_LINE 4096
++#define RO_REC_FIELD 512
++
++static char rec_path[512];
++static int rec_on = 0;
++
++int ro_record_init(void)
++{
++	if(ro_record_file.len <= 0)
++		return 0;
++	if(ro_record_file.len >= (int)sizeof(rec_path)) {
++		LM_ERR("record_file is too long\n");
++		return -1;
++	}
++	memcpy(rec_path, ro_record_file.s, ro_record_file.len);
++	rec_path[ro_record_file.len] = '\0';
++	if(ro_record_setup_policy.len != 8
++			|| strncmp(ro_record_setup_policy.s, "continue", 8) != 0) {
++		if(ro_record_setup_policy.len != 6
++				|| strncmp(ro_record_setup_policy.s, "reject", 6) != 0) {
++			LM_ERR("record_setup_policy must be continue or reject\n");
++			return -1;
++		}
++	}
++	rec_on = 1;
++	return 0;
++}
++
++static long long now_ms(void)
++{
++	struct timeval tv;
++	gettimeofday(&tv, NULL);
++	return (long long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
++}
++
++/* a growing line */
++struct rec_buf
++{
++	char *p;
++	int len, size;
++};
++
++static void put(struct rec_buf *b, const char *s, int n)
++{
++	if(n <= 0 || b->len + n >= b->size)
++		return;
++	memcpy(b->p + b->len, s, n);
++	b->len += n;
++}
++
++static void put_cs(struct rec_buf *b, const char *s)
++{
++	put(b, s, strlen(s));
++}
++
++/* ,"name":"value" with the value JSON-escaped (control characters
++ * dropped) and cut at RO_REC_FIELD bytes; nothing when empty */
++static void put_str(struct rec_buf *b, const char *name, const char *s, int n)
++{
++	char e[RO_REC_FIELD * 2 + 8];
++	int i, k = 0;
++
++	if(!s || n <= 0)
++		return;
++	if(n > RO_REC_FIELD)
++		n = RO_REC_FIELD;
++	for(i = 0; i < n && k < (int)sizeof(e) - 2; i++) {
++		unsigned char c = (unsigned char)s[i];
++		if(c == '"' || c == '\\') {
++			e[k++] = '\\';
++			e[k++] = c;
++		} else if(c >= 0x20) {
++			e[k++] = c;
++		}
++	}
++	put_cs(b, ",\"");
++	put_cs(b, name);
++	put_cs(b, "\":\"");
++	put(b, e, k);
++	put_cs(b, "\"");
++}
++
++static void put_int(struct rec_buf *b, const char *name, long long v)
++{
++	char t[64];
++	int n;
++
++	if(v == 0)
++		return;
++	n = snprintf(t, sizeof(t), ",\"%s\":%lld", name, v);
++	put(b, t, n);
++}
++
++static const char *dir_name(int dir)
++{
++	switch(dir) {
++		case RO_TERM_DIRECTION:
++			return "term";
++		case RO_FWD_DIRECTION:
++			return "fwd";
++	}
++	return "orig";
++}
++
++/* the result and policy of a session's record */
++static const char *rec_result(struct ro_session *s, const char **policy,
++		char *reason, int rsize)
++{
++	int rc = s->rec_rc_i ? s->rec_rc_i : -1;
++	int cont = ro_record_setup_policy.len == 8;
++
++	*policy = "";
++	reason[0] = '\0';
++	if(rc == 2001 && !(s->rec_flags & RO_REC_NOGRANT)) {
++		if(s->rec_flags & RO_REC_LOST) {
++			*policy = ccfh_midcall == RO_CCFH_CONTINUE ? "midcall_continue"
++													   : "midcall_terminate";
++			if(s->rec_rc_u > 0)
++				snprintf(reason, rsize,
++						"a CCR-Update was answered with Result-Code %d",
++						s->rec_rc_u);
++			else
++				snprintf(reason, rsize, "a CCR-Update got no answer");
++			return "lost_midcall";
++		}
++		if(s->rec_flags & RO_REC_ABORTED) {
++			snprintf(reason, rsize, "the charging system ended the session "
++									"(Abort-Session-Request)");
++			return "out_of_credit";
++		}
++		if(s->rec_flags & RO_REC_NOCREDIT) {
++			if(s->rec_rc_u > 0 && s->rec_rc_u != 2001)
++				snprintf(reason, rsize,
++						"a CCR-Update was refused with Result-Code %d",
++						s->rec_rc_u);
++			else
++				snprintf(reason, rsize, "a CCR-Update granted nothing more");
++			return "out_of_credit";
++		}
++		if(s->rec_flags & RO_REC_KILLED) {
++			snprintf(reason, rsize, "the last units granted were used up");
++			return "out_of_credit";
++		}
++		return s->start_time || s->rec_answer ? "charged" : "unanswered";
++	}
++	if(rc == 4011) {
++		snprintf(reason, rsize,
++				"the charging system answered 4011 (credit control not "
++				"applicable)");
++		return "not_applicable";
++	}
++	if(rc == -1 || (rc >= 3000 && rc < 4000)) {
++		*policy = cont ? "setup_continue" : "setup_reject";
++		if(rc == -1 && s->rec_ccrs == 0)
++			snprintf(reason, rsize, "the CCR-Initial could not be sent");
++		else if(rc == -1)
++			snprintf(reason, rsize, "the CCR-Initial got no answer");
++		else
++			snprintf(reason, rsize,
++					"the CCR-Initial was answered with Result-Code %d", rc);
++		return cont ? "uncharged" : "rejected";
++	}
++	if(rc == 2001)
++		snprintf(reason, rsize, "the CCR-Initial granted nothing");
++	else
++		snprintf(reason, rsize,
++				"the CCR-Initial was refused with Result-Code %d", rc);
++	return "refused";
++}
++
++/* the record of s without its closing brace (and rc_t) */
++static int rec_build(struct ro_session *s, long used, char *out, int size)
++{
++	struct rec_buf b = {out, 0, size};
++	const char *result, *policy;
++	char reason[160];
++	str *sub, *other;
++
++	result = rec_result(s, &policy, reason, sizeof(reason));
++	if(s->sub_id.len > 0)
++		sub = &s->sub_id;
++	else if(s->direction == RO_TERM_DIRECTION)
++		sub = &s->called_asserted_identity;
++	else
++		sub = &s->asserted_identity;
++	if(s->direction == RO_TERM_DIRECTION)
++		other = &s->asserted_identity;
++	else if(s->app_provided_party.len > 0)
++		other = &s->app_provided_party;
++	else
++		other = &s->called_asserted_identity;
++
++	put_cs(&b, "{\"v\":1,\"src\":\"scscf\",\"kind\":\"call\"");
++	put_str(&b, "session", s->ro_session_id.s, s->ro_session_id.len);
++	put_str(&b, "call_id", s->callid.s, s->callid.len);
++	put_str(&b, "dir", dir_name(s->direction), strlen(dir_name(s->direction)));
++	put_str(&b, "sub", sub->s, sub->len);
++	put_str(&b, "other", other->s, other->len);
++	put_int(&b, "setup", s->rec_setup);
++	if(s->rec_answer)
++		put_int(&b, "answer", s->rec_answer);
++	else if(s->start_time)
++		put_int(&b, "answer", (long long)s->start_time / 1000);
++	put_int(&b, "end", s->rec_end ? s->rec_end : now_ms());
++	put_int(&b, "requested", s->rec_req);
++	put_int(&b, "granted", s->rec_granted);
++	put_int(&b, "used", used);
++	if(s->rec_peer[0])
++		put_str(&b, "peer", s->rec_peer, strlen(s->rec_peer));
++	else if(s->origin_host.len > 0)
++		put_str(&b, "peer", s->origin_host.s, s->origin_host.len);
++	put_int(&b, "rc_i", s->rec_rc_i ? s->rec_rc_i : -1);
++	put_int(&b, "rc_u", s->rec_rc_u);
++	put_int(&b, "ccrs", s->rec_ccrs);
++	put_str(&b, "result", result, strlen(result));
++	put_str(&b, "policy", policy, strlen(policy));
++	put_str(&b, "reason", reason, strlen(reason));
++	return b.len;
++}
++
++static void rec_write(const char *line, int len)
++{
++	int fd, n;
++
++	fd = open(rec_path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0640);
++	if(fd < 0) {
++		LM_ERR("charging record not written to %s: %s\n", rec_path,
++				strerror(errno));
++		return;
++	}
++	n = write(fd, line, len);
++	if(n != len)
++		LM_ERR("charging record not written to %s: %s\n", rec_path,
++				n < 0 ? strerror(errno) : "short write");
++	close(fd);
++}
++
++/* write s's record with the CCR-Termination's result code rc_t */
++static void rec_close(char *line, int len, int rc_t)
++{
++	char t[48];
++	int n;
++
++	n = snprintf(t, sizeof(t), rc_t ? ",\"rc_t\":%d}\n" : "}\n", rc_t);
++	if(len + n >= RO_REC_LINE)
++		return;
++	memcpy(line + len, t, n);
++	rec_write(line, len + n);
++}
++
++void ro_record_start(struct ro_session *s, unsigned int requested)
++{
++	if(!rec_on || !s)
++		return;
++	s->rec_setup = now_ms();
++	s->rec_req = requested;
++	s->rec_ccrs = 1;
++}
++
++void ro_record_not_sent(struct ro_session *s)
++{
++	char line[RO_REC_LINE];
++	int len;
++
++	if(!rec_on || !s || s->rec_done)
++		return;
++	s->rec_ccrs = 0;
++	s->rec_rc_i = -1;
++	s->rec_done = 1;
++	len = rec_build(s, 0, line, sizeof(line) - 48);
++	rec_close(line, len, 0);
++}
++
++void ro_record_initial(struct ro_session *s, AAAMessage *cca, int result_code,
++		int mscc_result_code, int granted)
++{
++	if(!rec_on || !s)
++		return;
++	s->rec_rc_i = result_code;
++	if(result_code == 2001 && mscc_result_code && mscc_result_code != 2001)
++		s->rec_rc_i = mscc_result_code;
++	if(s->rec_rc_i == 2001) {
++		if(granted > 0)
++			s->rec_granted += granted;
++		else
++			s->rec_flags |= RO_REC_NOGRANT;
++	}
++	if(cca && cca->orig_host && cca->orig_host->data.len > 0) {
++		int n = cca->orig_host->data.len;
++		if(n >= (int)sizeof(s->rec_peer))
++			n = sizeof(s->rec_peer) - 1;
++		memcpy(s->rec_peer, cca->orig_host->data.s, n);
++		s->rec_peer[n] = '\0';
++	}
++}
++
++void ro_record_ended(struct ro_session *s)
++{
++	if(!rec_on || !s || s->rec_end)
++		return;
++	s->rec_end = now_ms();
++}
++
++char *ro_record_final(struct ro_session *s, long used)
++{
++	char *line;
++	int len;
++
++	if(!rec_on || !s || s->rec_done || !s->rec_setup)
++		return NULL;
++	s->rec_done = 1;
++	s->rec_ccrs++;
++	line = shm_malloc(RO_REC_LINE + sizeof(int));
++	if(!line) {
++		SHM_MEM_ERROR;
++		return NULL;
++	}
++	len = rec_build(s, used, line + sizeof(int), RO_REC_LINE - 48);
++	memcpy(line, &len, sizeof(int));
++	return line;
++}
++
++void ro_record_finish(char *rec, AAAMessage *cca, int is_timeout)
++{
++	int len, rc = -1;
++
++	if(!rec)
++		return;
++	if(!is_timeout && cca && cca->res_code && cca->res_code->data.len == 4)
++		rc = get_4bytes(cca->res_code->data.s);
++	memcpy(&len, rec, sizeof(int));
++	rec_close(rec + sizeof(int), len, rc);
++	shm_free(rec);
++}
++
++void ro_record_destroyed(struct ro_session *s)
++{
++	char line[RO_REC_LINE];
++	int len;
++
++	if(!rec_on || !s || s->rec_done || !s->rec_setup)
++		return;
++	s->rec_done = 1;
++	len = rec_build(s, s->billed > 0 ? s->billed : 0, line, sizeof(line) - 48);
++	rec_close(line, len, 0);
++}
+--- a/src/modules/ims_charging/ro_record.h
++++ b/src/modules/ims_charging/ro_record.h
+@@ -0,0 +1,47 @@
++/*
++ * EasyIMS: charging records (record_file).
++ *
++ * One JSON line per Ro session, appended to record_file when the session's
++ * charging is over: after the CCR-Termination's answer, or when the session
++ * is released without one (its CCR-Initial failed, or could not be sent).
++ * EasyIMS collects the file and lists the calls on its Charging page.
++ */
++
++#ifndef RO_RECORD_H
++#define RO_RECORD_H
++
++#include "../../core/str.h"
++#include "../cdp/diameter_api.h"
++
++struct ro_session;
++
++/* rec_flags */
++#define RO_REC_NOGRANT (1 << 0)	 /* the CCR-Initial was answered 2001 with nothing granted */
++#define RO_REC_LOST (1 << 1)	 /* a CCR-Update got no usable answer (ccfh_midcall applied) */
++#define RO_REC_NOCREDIT (1 << 2) /* a CCR-Update was refused or granted nothing */
++#define RO_REC_KILLED (1 << 3)	 /* the module ended the call */
++#define RO_REC_ABORTED (1 << 4)	 /* the charging system ended it (Abort-Session-Request) */
++#define RO_REC_FINAL (1 << 5)	 /* a final grant (Final-Unit-Indication) was given */
++
++extern str ro_record_file;
++extern str ro_record_setup_policy;
++
++int ro_record_init(void);
++
++/* the CCR-Initial is being sent */
++void ro_record_start(struct ro_session *s, unsigned int requested);
++/* the CCR-Initial could not be sent: the record is written now */
++void ro_record_not_sent(struct ro_session *s);
++/* the CCR-Initial's answer */
++void ro_record_initial(struct ro_session *s, AAAMessage *cca, int result_code,
++		int mscc_result_code, int granted);
++/* the call ended (first time only) */
++void ro_record_ended(struct ro_session *s);
++/* a CCR-Termination is being sent: the record, written with its answer
++ * by ro_record_finish(); NULL when records are off */
++char *ro_record_final(struct ro_session *s, long used);
++void ro_record_finish(char *rec, AAAMessage *cca, int is_timeout);
++/* the session is released: its record, if not written yet */
++void ro_record_destroyed(struct ro_session *s);
++
++#endif
+--- a/src/modules/ims_charging/ro_session_hash.c
++++ b/src/modules/ims_charging/ro_session_hash.c
+@@ -8,6 +8,7 @@
+ #include "ro_session_hash.h"
+ #include "ims_ro.h"
+ #include "ims_charging_mod.h" /* EasyIMS: RO_ANY_DIRECTION */
++#include "ro_record.h"		   /* EasyIMS */
+ 
+ #define MAX_ROSESSION_LOCKS 2048
+ #define MIN_ROSESSION_LOCKS 2
+@@ -176,6 +177,8 @@
+ 
+ 	LM_DBG("destroying Ro Session %p\n", ro_session);
+ 
++	ro_record_destroyed(ro_session); /* EasyIMS */
++
+ 	remove_ro_timer(&ro_session->ro_tl);
+ 
+ 	if(ro_session->ro_session_id.s && (ro_session->ro_session_id.len > 0)) {
+--- a/src/modules/ims_charging/ro_session_hash.h
++++ b/src/modules/ims_charging/ro_session_hash.h
+@@ -94,6 +94,21 @@
+ 	unsigned int oc_end;
+ 	int oc_end_set;
+ 	int oc_warned;
++	/* EasyIMS: the charging record (ro_record.c): setup, answer, end (ms),
++	 * seconds requested and granted, CCRs sent, the Result-Codes of the
++	 * CCR-Initial and the last CCR-Update, RO_REC_* flags, written yet,
++	 * the Origin-Host that answered the CCR-Initial */
++	long long rec_setup;
++	long long rec_answer;
++	long long rec_end;
++	unsigned int rec_req;
++	unsigned int rec_granted;
++	int rec_ccrs;
++	int rec_rc_i;
++	int rec_rc_u;
++	int rec_flags;
++	int rec_done;
++	char rec_peer[128];
+ };
+ 
+ /*! entries in the main ro_session table */
+--- a/src/modules/ims_charging/ro_timer.c
++++ b/src/modules/ims_charging/ro_timer.c
+@@ -18,6 +18,7 @@
+ #include "ro_db_handler.h"
+ #include "ims_charging_mod.h"
+ #include "ims_charging_stats.h"
++#include "ro_record.h" /* EasyIMS */
+ #include "../../core/counters.h"
+ /* EasyIMS: event_route[ims_charging:outofcredit] */
+ #include "../ims_dialog/dlg_hash.h"
+@@ -527,6 +528,21 @@
+ 		goto done;
+ 	}
+ 
++	/* EasyIMS: for the charging record */
++	if(i_req->failure == RO_CCR_U_PROTOCOL_ERROR
++			|| (!i_req->failure && i_req->result_code))
++		i_req->ro_session->rec_rc_u = i_req->result_code;
++	else
++		i_req->ro_session->rec_rc_u = i_req->failure ? -1 : 2001;
++	if(i_req->failure)
++		i_req->ro_session->rec_flags |= RO_REC_LOST;
++	else if(i_req->new_credit <= 0)
++		i_req->ro_session->rec_flags |= RO_REC_NOCREDIT;
++	else
++		i_req->ro_session->rec_granted += i_req->new_credit;
++	if(i_req->is_final_allocation)
++		i_req->ro_session->rec_flags |= RO_REC_FINAL;
++
+ 	if(i_req->failure) {
+ 		/* EasyIMS: the OCS did not take this update's usage: leave it to
+ 		 * the next CCR (the CCR-Termination reports it). A refused update

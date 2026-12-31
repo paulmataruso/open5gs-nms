@@ -39,6 +39,7 @@
 // re-install without the user having to remember it was ever live-patched.
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { EASYCORE_PATCHER_SKIP_GUARD } from '../../domain/services/easycore-stack';
 
 const execFileAsync = promisify(execFile);
 
@@ -76,7 +77,7 @@ export const SMF_PATCH_MARKER_FILE = '/etc/open5gs-nms/smf-late-csr-patch.json';
 export function buildSmfLateCsrPatchScript(): string {
   return `#!/bin/bash
 set -e
-
+${EASYCORE_PATCHER_SKIP_GUARD}
 MARKER="${SMF_PATCH_MARKER_FILE}"
 PATCH_REV=${SMF_LATE_CSR_PATCH_REV}
 SRC_DIR="${SMF_SRC_DIR}"

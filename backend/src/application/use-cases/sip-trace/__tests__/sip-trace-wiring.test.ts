@@ -30,6 +30,21 @@ function code(s: string): string {
     .join('\n');
 }
 const IMS_CODE = code(IMS);
+// Line comments only. code()'s non-greedy block-comment strip loses whole
+// regions of this file (see the deploy-order test below), including some of
+// the include writes the dispatcher tests must see; none of the dispatcher
+// names appear inside a block comment, so this copy is safe for them.
+const IMS_LINES = IMS.split('\n').map(l => l.replace(/^\s*\/\/.*$/, '')).join('\n');
+// The EasyCore stack's generators (ims-easycore.ts); ims-controller.ts picks
+// between them and its own legacy ones per host stack.
+const EASY = fs.readFileSync(path.join(SRC, 'interfaces/rest/ims-easycore.ts'), 'utf-8');
+const EASY_CODE = code(EASY);
+const STACKS = ['legacy', 'easycore'] as const;
+const STACK_TEMPLATES = STACKS.flatMap(stack => [
+  [stack, 'kamailio_pcscf/kamailio_pcscf.cfg'],
+  [stack, 'kamailio_icscf/kamailio_icscf.cfg'],
+  [stack, 'kamailio_scscf/kamailio_scscf.cfg'],
+] as const);
 
 /** Every argument object literal passed to `fn(` in real code. */
 function callArgs(src: string, fn: string): string[] {
@@ -139,18 +154,75 @@ describe('SIP tracing config wiring', () => {
     }
   });
 
-  it('every scscfIncludeCfg call site supplies the flags, directly or via the builder', () => {
-    const calls = callArgs(IMS_CODE, 'scscfIncludeCfg');
-    expect(calls.length).toBeGreaterThanOrEqual(4);
+  /**
+   * Every write goes through the per-stack dispatcher (scscfIncludeForStack
+   * and friends), which forwards its params untouched to the legacy or the
+   * EasyCore generator. So the requirement moves to the dispatcher's call
+   * sites, and the generators themselves may only be called from inside it.
+   */
+  function dispatcherBody(fn: string): string {
+    const start = IMS_LINES.indexOf(`function ${fn}(`);
+    expect(start).toBeGreaterThan(-1);
+    return IMS_LINES.slice(start, IMS_LINES.indexOf('\n}', start));
+  }
+
+  it('every scscf include write supplies the flags, directly or via the builder', () => {
+    const calls = callArgs(IMS_LINES, 'scscfIncludeForStack');
+    // configureIms, three setters, writeCscfIncludes, renderImsCscfFiles
+    expect(calls.length).toBeGreaterThanOrEqual(6);
     const unsafe = calls.filter(c =>
       !c.includes('scscfParamsFromState') && !c.includes('sipTracing'));
     expect(unsafe).toEqual([]);
+    // ...and nothing bypasses the dispatcher.
+    expect(callArgs(IMS_LINES, 'scscfIncludeCfg')).toEqual(['(p)']);
+    expect(dispatcherBody('scscfIncludeForStack')).toMatch(/easycoreScscfIncludeCfg\(p, icscf\)/);
+    expect(dispatcherBody('scscfIncludeForStack')).toMatch(/scscfIncludeCfg\(p\)/);
   });
 
-  it.each(['pcscfIncludeCfg', 'icscfIncludeCfg'])('every %s call site passes sipTracing', fn => {
-    const calls = callArgs(IMS_CODE, fn);
-    expect(calls.length).toBeGreaterThanOrEqual(1);
+  it.each([
+    ['pcscfIncludeForStack', 'pcscfIncludeCfg'],
+    ['icscfIncludeForStack', 'icscfIncludeCfg'],
+  ])('every %s call site passes sipTracing, and the dispatcher forwards it', (dispatcher, legacy) => {
+    const calls = callArgs(IMS_LINES, dispatcher);
+    // configureIms, writeCscfIncludes, renderImsCscfFiles
+    expect(calls.length).toBeGreaterThanOrEqual(3);
     expect(calls.filter(c => !c.includes('sipTracing'))).toEqual([]);
+    const inner = callArgs(IMS_LINES, legacy);
+    expect(inner).toHaveLength(1);
+    expect(inner[0]).toMatch(/sipTracing: p\.sipTracing/);
+    expect(dispatcherBody(dispatcher)).toMatch(new RegExp(`easycore${legacy[0].toUpperCase()}${legacy.slice(1)}\\(p\\)`));
+  });
+
+  it.each([
+    ['easycorePcscfIncludeCfg', 'pcscf'],
+    ['easycoreIcscfIncludeCfg', 'icscf'],
+    ['easycoreScscfIncludeCfg', 'scscf'],
+  ])('%s emits the capture defines for its own instance', (fn, role) => {
+    const body = EASY_CODE.slice(EASY_CODE.indexOf(`function ${fn}(`));
+    expect(body.slice(0, body.indexOf('\n}'))).toMatch(
+      new RegExp(`easycoreCaptureDefines\\('${role}', p\\.sipTracing === true\\)`),
+    );
+  });
+
+  it('the EasyCore capture defines come from CAPTURE_PORTS and are unconditional', () => {
+    const fn = EASY_CODE.slice(EASY_CODE.indexOf('export function easycoreCaptureDefines'));
+    const body = fn.slice(0, fn.indexOf('\n}'));
+    expect(EASY_CODE).toMatch(/import \{ CAPTURE_PORTS \} from '\.\.\/\.\.\/application\/use-cases\/sip-trace\/sip-trace-store'/);
+    expect(body).toMatch(/#!define CAPTURE_NODE "sip:\$\{HEP_COLLECTOR_BIND\}:\$\{CAPTURE_PORTS\[role\]\}"/);
+    expect(body).toMatch(/traceOn \? '#!define CAPTURE_TRACE_ON/);
+    expect(body).not.toMatch(/return '';/);
+    expect(EASY_CODE).toMatch(/const HEP_COLLECTOR_BIND = '127\.0\.0\.1'/);
+    for (const port of Object.values(CAPTURE_PORTS)) {
+      expect(EASY_CODE).not.toMatch(new RegExp(`sip:127\\.0\\.0\\.1:${port}`));
+    }
+  });
+
+  it('on EasyCore, switching siptrace also keeps the P-CSCF $shv(trace_on) mirror in step', () => {
+    const fn = IMS_CODE.slice(IMS_CODE.indexOf('async function siptraceRpc('));
+    const body = fn.slice(0, fn.indexOf('\n}'));
+    expect(body).toMatch(/'pv\.shvSet', 'trace_on', 'int'/);
+    // RPC only -- never a restart.
+    expect(body).not.toMatch(/systemctl/);
   });
 
   it('CAPTURE_NODE does not depend on tracing being on, so siptrace stays loaded', () => {
@@ -169,23 +241,16 @@ describe('SIP tracing config wiring', () => {
     expect(fn).toMatch(/if \(!traceOn && !templateHandlesCaptureTraceOn\(instance\)\) return '';/);
   });
 
-  it.each([
-    ['kamailio_pcscf/kamailio_pcscf.cfg'],
-    ['kamailio_icscf/kamailio_icscf.cfg'],
-    ['kamailio_scscf/kamailio_scscf.cfg'],
-  ])('%s starts tracing off unless CAPTURE_TRACE_ON is defined', rel => {
+  it.each(STACK_TEMPLATES)('%s %s starts tracing off unless CAPTURE_TRACE_ON is defined', (stack, rel) => {
     // A template hardcoding `trace_on 1` would make merely loading the module
     // start duplicating every SIP message to a port nobody asked for.
-    const cfg = fs.readFileSync(path.join(SRC, 'config/ims-templates', rel), 'utf-8');
-    expect(cfg).toMatch(/#!ifdef CAPTURE_TRACE_ON\nmodparam\("siptrace", "trace_on", 1\)\n#!else\nmodparam\("siptrace", "trace_on", 0\)\n#!endif/);
+    const cfg = fs.readFileSync(path.join(SRC, 'config/ims-templates', stack, rel), 'utf-8');
+    // (The EasyCore P-CSCF also sets its $shv(trace_on) mirror in each branch.)
+    expect(cfg).toMatch(/#!ifdef CAPTURE_TRACE_ON\nmodparam\("siptrace", "trace_on", 1\)\n(?:modparam\("pv", "shvset", "trace_on=i:1"\)\n)?#!else\nmodparam\("siptrace", "trace_on", 0\)\n(?:modparam\("pv", "shvset", "trace_on=i:0"\)\n)?#!endif/);
     expect(cfg).toMatch(/modparam\("siptrace", "trace_to_database", 0\)/);
   });
 
-  it.each([
-    ['kamailio_pcscf/kamailio_pcscf.cfg'],
-    ['kamailio_icscf/kamailio_icscf.cfg'],
-    ['kamailio_scscf/kamailio_scscf.cfg'],
-  ])('%s traces the whole transaction, not just the one message', rel => {
+  it.each(STACK_TEMPLATES)('%s %s traces the whole transaction, not just the one message', (stack, rel) => {
     // The bug this pins, found live 2026-10-13: siptrace's default mode is
     // "message", so a bare sip_trace() mirrors the single message in hand and
     // NO replies. The capture then contains requests and not one 100/180/200,
@@ -196,7 +261,7 @@ describe('SIP tracing config wiring', () => {
     // transaction mode only if `msg->flags & trace_flag` is already set, and
     // the template called sip_trace() BEFORE setflag(FLT_CAPTURE). Stating the
     // mode explicitly removes the dependency on line order entirely.
-    const cfg = fs.readFileSync(path.join(SRC, 'config/ims-templates', rel), 'utf-8');
+    const cfg = fs.readFileSync(path.join(SRC, 'config/ims-templates', stack, rel), 'utf-8');
     expect(cfg).toMatch(/sip_trace_mode\("t"\);/);
     // No bare sip_trace() anywhere -- that is the call that silently means
     // "message mode" unless a flag happens to have been set first.
@@ -231,10 +296,10 @@ describe('SIP tracing config wiring', () => {
     expect(ctl).toMatch(/kind: q\.kind === 'all' \? 'all' : 'calls'/);
   });
 
-  it('every scscfIncludeCfg call site still preserves the three pre-existing toggles', () => {
+  it('every scscf include write still preserves the three pre-existing toggles', () => {
     // Guards the reverse mistake too: adding tracing must not have dropped
     // what the existing setters were careful to preserve.
-    for (const c of callArgs(IMS_CODE, 'scscfIncludeCfg')) {
+    for (const c of callArgs(IMS_LINES, 'scscfIncludeForStack')) {
       // A call through the shared builder inherits all three; the test above
       // asserts the builder really sets them.
       if (c.includes('scscfParamsFromState')) continue;
@@ -273,8 +338,8 @@ describe('SIP tracing config wiring', () => {
     const cfgStart = IMS.indexOf('export async function configureIms');
     expect(cfgStart).toBeGreaterThan(-1);
     const body = IMS.slice(cfgStart);
-    const deploy = body.indexOf('for (const entry of IMS_STATIC_TEMPLATES) {');
-    const include = body.indexOf('pcscfIncludeCfg({');
+    const deploy = body.indexOf('for (const entry of imsStaticTemplates(stack)) {');
+    const include = body.indexOf('pcscfIncludeForStack(stack, {');
     expect(deploy).toBeGreaterThan(-1);
     expect(include).toBeGreaterThan(-1);
     expect(deploy).toBeLessThan(include);

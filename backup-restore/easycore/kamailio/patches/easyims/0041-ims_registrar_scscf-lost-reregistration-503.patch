@@ -1,0 +1,157 @@
+ims_registrar_scscf: a re-REGISTER whose IMPU was deleted while its SAR was
+pending gets 503 with Retry-After, and update_contacts() frees what it
+allocated on its error paths. EasyIMS change, not upstream.
+
+1. When the IMPU of a re-registration is deleted between the SAR and its
+   answer (an RTR from the HSS, or the last contact expiring), the SAA's
+   update_contacts() found no IMPU record ("No IMPU record fond for
+   re-registration") and the REGISTER was answered 500 "SAR failed", which
+   the I-CSCF relayed as "500 Server error on UAR select next S-CSCF". The
+   answer to a re-registration SAR carries no user data (user_data_always
+   is 0), so the record cannot be recreated there. update_contacts() now
+   returns -2 for it, the SAA callback sets the new rerrno R_REREG_LOST,
+   and the reply is 503 with Retry-After (5 s unless retry_after is set):
+   the CSCFs already pass a 503 with its Retry-After on to the UE, which
+   registers again as a new registration.
+
+2. The error paths of update_contacts() after store_explicit_dereg_contact()
+   did not free explicit_dereg_contact (a small shm leak per failure). The
+   error label frees it.
+
+--- a/src/modules/ims_registrar_scscf/save.c
++++ b/src/modules/ims_registrar_scscf/save.c
+@@ -884,6 +884,7 @@
+ 
+ 	int num_explicit_dereg_contact = 0;
+ 	str *explicit_dereg_contact = 0;
++	int ret_error = -1;
+ 
+ 	if(msg) {
+ 		expires_hdr = cscf_get_expires_hdr(msg,
+@@ -977,8 +978,16 @@
+ 			reg_state = IMS_USER_REGISTERED;
+ 			ul.lock_udomain(_d, public_identity);
+ 			if(ul.get_impurecord(_d, public_identity, &impu_rec) != 0) {
+-				LM_ERR("No IMPU record fond for re-registration...aborting\n");
++				/* EasyIMS: the IMPU was deleted (an RTR, or its contacts
++				 * expired) between the SAR and its answer. The SAA carries
++				 * no user data for a re-registration, so it cannot be
++				 * recreated here: -2 makes the caller answer 503 with
++				 * Retry-After, and the UE registers afresh. */
++				LM_WARN("No IMPU record for re-registration of <%.*s>: it was "
++						"deleted while the SAR was pending\n",
++						public_identity->len, public_identity->s);
+ 				ul.unlock_udomain(_d, public_identity);
++				ret_error = -2;
+ 				goto error;
+ 			}
+ 
+@@ -1376,7 +1385,12 @@
+ 	return ret;
+ 
+ error:
+-	return -1;
++	/* EasyIMS: the error paths after store_explicit_dereg_contact() leaked
++	 * the list it allocated */
++	if(explicit_dereg_contact) {
++		shm_free(explicit_dereg_contact);
++	}
++	return ret_error;
+ }
+ 
+ int assign_server_unreg(
+--- a/src/modules/ims_registrar_scscf/cxdx_sar.c
++++ b/src/modules/ims_registrar_scscf/cxdx_sar.c
+@@ -115,6 +115,7 @@
+ 	str xml_data = {0, 0}, ccf1 = {0, 0}, ccf2 = {0, 0}, ecf1 = {0, 0},
+ 		ecf2 = {0, 0};
+ 	ims_subscription *s = 0;
++	int ret_update;
+ 	rerrno = R_FINE;
+ 
+ 	if(!param) {
+@@ -267,12 +268,14 @@
+ 		}
+ 
+ 		//here we update the contacts and also build the new contact header for the 200 OK reply
+-		if(update_contacts(req, data->domain, &data->public_identity,
+-				   data->sar_assignment_type, &s, &ccf1, &ccf2, &ecf1, &ecf2,
+-				   &data->contact_header)
+-				<= 0) {
++		ret_update = update_contacts(req, data->domain, &data->public_identity,
++				data->sar_assignment_type, &s, &ccf1, &ccf2, &ecf1, &ecf2,
++				&data->contact_header);
++		if(ret_update <= 0) {
+ 			LM_ERR("Error processing REGISTER\n");
+-			rerrno = R_SAR_FAILED;
++			/* EasyIMS: update_contacts() returns -2 when the IMPU of a
++			 * re-registration is gone: 503 with Retry-After, not 500 */
++			rerrno = (ret_update == -2) ? R_REREG_LOST : R_SAR_FAILED;
+ 			goto error;
+ 		}
+ 
+--- a/src/modules/ims_registrar_scscf/reply.c
++++ b/src/modules/ims_registrar_scscf/reply.c
+@@ -197,6 +197,7 @@
+ #define EI_R_PARSE_PATH "Path parse error"				/* R_PARSE_PATH */
+ #define EI_R_PATH_UNSUP "No support for found Path indicated" /* R_PATH_UNSUP */
+ #define EI_R_SAR_FAILED "SAR failed"						  /* R_SAR_FAILED */
++#define EI_R_REREG_LOST "Registration ended, register again" /* R_REREG_LOST */
+ 
+ str error_info[] = {{EI_R_FINE, sizeof(EI_R_FINE) - 1},
+ 		{EI_R_UL_DEL_R, sizeof(EI_R_UL_DEL_R) - 1},
+@@ -228,7 +229,8 @@
+ 		{EI_R_CALLID_LEN, sizeof(EI_R_CALLID_LEN) - 1},
+ 		{EI_R_PARSE_PATH, sizeof(EI_R_PARSE_PATH) - 1},
+ 		{EI_R_PATH_UNSUP, sizeof(EI_R_PATH_UNSUP) - 1},
+-		{EI_R_SAR_FAILED, sizeof(EI_R_SAR_FAILED) - 1}
++		{EI_R_SAR_FAILED, sizeof(EI_R_SAR_FAILED) - 1},
++		{EI_R_REREG_LOST, sizeof(EI_R_REREG_LOST) - 1}
+ 
+ };
+ 
+@@ -263,7 +265,8 @@
+ 		400, /* R_CALLID_LEN */
+ 		400, /* R_PARSE_PATH */
+ 		420, /* R_PATH_UNSUP */
+-		500	 /* R_SAR_FAILED */
++		500, /* R_SAR_FAILED */
++		503	 /* R_REREG_LOST */
+ };
+ 
+ 
+@@ -275,7 +278,11 @@
+ 	char *buf, *ra_s;
+ 	int ra_len;
+ 
+-	ra_s = int2str(cfg_get(registrar, registrar_cfg, retry_after), &ra_len);
++	/* EasyIMS: 5 s when retry_after is not set (R_REREG_LOST always asks) */
++	ra_s = int2str(cfg_get(registrar, registrar_cfg, retry_after) > 0
++							   ? cfg_get(registrar, registrar_cfg, retry_after)
++							   : 5,
++			&ra_len);
+ 	buf = (char *)pkg_malloc(RETRY_AFTER_LEN + ra_len + CRLF_LEN);
+ 	if(!buf) {
+ 		LM_ERR("no pkg memory left\n");
+@@ -773,7 +780,8 @@
+ 				LUMP_RPL_HDR | LUMP_RPL_NODUP);
+ 
+ 		if(code >= 500 && code < 600
+-				&& cfg_get(registrar, registrar_cfg, retry_after)) {
++				&& (cfg_get(registrar, registrar_cfg, retry_after)
++						|| rerrno == R_REREG_LOST)) {
+ 			if(add_retry_after(_m) < 0) {
+ 				return -1;
+ 			}
+--- a/src/modules/ims_registrar_scscf/rerrno.h
++++ b/src/modules/ims_registrar_scscf/rerrno.h
+@@ -65,7 +65,8 @@
+ 	R_CALLID_LEN,  /*!< Callid too long */
+ 	R_PARSE_PATH,  /*!< Error while parsing Path */
+ 	R_PATH_UNSUP,  /*!< Path not supported by UAC */
+-	R_SAR_FAILED   /*!< SAR failed */
++	R_SAR_FAILED,  /*!< SAR failed */
++	R_REREG_LOST   /*!< IMPU of a re-registration gone while the SAR was pending */
+ 
+ } rerr_t;
+ 

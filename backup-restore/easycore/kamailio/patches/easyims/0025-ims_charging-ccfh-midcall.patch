@@ -1,0 +1,430 @@
+ims_charging: what a call does when a CCR-Update fails (ccfh_midcall), and
+fixes in the same code. EasyIMS change, not upstream.
+
+New module parameters:
+  ccfh_midcall (int, default 0)
+      0 (terminate): the call ends when its current reservation runs out.
+      1 (continue): no more CCR-Updates are sent; the call goes on
+      uncharged and is ended ccfh_midcall_cap seconds after the failure
+      (ims_dialog sends a BYE both ways with "Reason: outofcredit", as for
+      calls out of credit). The CCR-Termination is still sent, with the
+      units used.
+  ccfh_midcall_cap (int, seconds, default 3600)
+
+A failure is a CCR-Update that could not be sent, got no answer before
+cdp's transaction timeout, or got a 3xxx Result-Code. A refusal (a 4xxx or
+5xxx Result-Code, or a grant of zero seconds) is not a failure: the call
+gets credit control as before (it ends when its reservation runs out).
+Each failure logs one warning with the Call-ID and what failed, and with
+ccfh_midcall 1 the new counter ims_charging:ccfh_midcall_continued counts
+it. The units a failed update reported are left to the next CCR, so the
+CCR-Termination reports them (a refused update did take them).
+
+Fixes in the same code, older than this patch:
+- A CCR-Update that could not be sent at all (no peer, no route) dropped
+  the session's timer: the call went on uncharged for as long as it
+  lasted. It is now a failure as above.
+- send_ccr_interim() cleared only 8 bytes of its request
+  (memset(sizeof(sizeof(...)))) and did not check the allocation.
+- A call the module ended (out of credit, or after a failed update) left
+  its Ro session in the session table for good, and in active_ro_sessions
+  ("inconsistent ro timer data" in the log): the fired timer's reference
+  was never released. It is now.
+- After an answer that granted nothing, the call ran on for about one more
+  reservation: the time used was counted from when the update was sent,
+  not from the start of the reservation.
+- An answer that arrived after the call had ended (its CCR-Termination
+  sent) set a timer again, which then tried to send CCR-Updates for, or
+  end, a call that was over.
+
+--- a/src/modules/ims_charging/ims_charging_mod.c
++++ b/src/modules/ims_charging/ims_charging_mod.c
+@@ -85,6 +85,11 @@
+ 		0; /*log-level to use to report slow processing of CDP callback event - default ERROR*/
+ int single_ro_session_per_dialog =
+ 		0; /*whether to to have 1 ro_session per dialog or let user decide from config - default is an ro session every time Ro_CCR called from config file*/
++/* EasyIMS: what a call does when a CCR-Update fails (not sent, no answer, a
++ * 3xxx Result-Code): RO_CCFH_TERMINATE ends it when its reservation runs out,
++ * RO_CCFH_CONTINUE lets it go on uncharged for ccfh_midcall_cap seconds */
++int ccfh_midcall = RO_CCFH_TERMINATE;
++int ccfh_midcall_cap = 3600;
+ 
+ /** module functions */
+ static int mod_init(void);
+@@ -175,6 +180,8 @@
+ 	{"use_pani_from_term_invite", PARAM_INT,
+ 			&cfg.use_pani_from_term_invite}, /*wheter to read and use P-Access-Network-Info header from INVITE on term scenario*/
+ 	{"node_func", PARAM_INT, &cfg.node_func}, /* node functionality */
++	{"ccfh_midcall", PARAM_INT, &ccfh_midcall}, /* EasyIMS */
++	{"ccfh_midcall_cap", PARAM_INT, &ccfh_midcall_cap}, /* EasyIMS */
+ 	{0, 0, 0}
+ };
+ 
+@@ -241,6 +248,17 @@
+ 		LM_ERR("node_func: invalid value - must be between 0 and 6\n");
+ 		return 0;
+ 	}
++	/* EasyIMS */
++	if(ccfh_midcall != RO_CCFH_TERMINATE && ccfh_midcall != RO_CCFH_CONTINUE) {
++		LM_ERR("ccfh_midcall: invalid value - must be 0 (terminate) or 1 "
++			   "(continue)\n");
++		return 0;
++	}
++	if(ccfh_midcall_cap <= 0) {
++		LM_ERR("ccfh_midcall_cap: invalid value - must be at least 1 "
++			   "second\n");
++		return 0;
++	}
+ 
+ 	init_custom_user(custom_user_spec.s ? &custom_user_avp : 0);
+ 	init_app_provided_party(
+--- a/src/modules/ims_charging/ims_charging_mod.h
++++ b/src/modules/ims_charging/ims_charging_mod.h
+@@ -26,6 +26,10 @@
+  * 0, RO_ORIG_DIRECTION, for that) */
+ #define RO_ANY_DIRECTION -2
+ 
++/* EasyIMS: ccfh_midcall values */
++#define RO_CCFH_TERMINATE 0
++#define RO_CCFH_CONTINUE 1
++
+ /** Return and break the execution of routing script */
+ #define RO_RETURN_BREAK 0
+ /** Return true in the routing script */
+--- a/src/modules/ims_charging/ims_charging_stats.c
++++ b/src/modules/ims_charging/ims_charging_stats.c
+@@ -48,6 +48,11 @@
+ 				"total number of successful interim CCRs"},
+ 		{&ims_charging_cnts_h.ccr_replies_received, "ccr_replies_received", 0,
+ 				0, 0, "total number of CCR replies received"},
++		/* EasyIMS */
++		{&ims_charging_cnts_h.ccfh_midcall_continued, "ccfh_midcall_continued",
++				0, 0, 0,
++				"calls continued uncharged after a failed CCR-Update "
++				"(ccfh_midcall 1)"},
+ 		{0, 0, 0, 0, 0, 0}};
+ 
+ int ims_charging_init_counters()
+--- a/src/modules/ims_charging/ims_charging_stats.h
++++ b/src/modules/ims_charging/ims_charging_stats.h
+@@ -28,6 +28,7 @@
+ 	counter_handle_t successful_interim_ccrs;
+ 	counter_handle_t active_ro_sessions;
+ 	counter_handle_t ccr_replies_received;
++	counter_handle_t ccfh_midcall_continued; /* EasyIMS */
+ };
+ 
+ int ims_charging_init_counters();
+--- a/src/modules/ims_charging/ims_ro.c
++++ b/src/modules/ims_charging/ims_ro.c
+@@ -719,8 +719,18 @@
+ 	int ret = 0;
+ 	event_type_t *event_type;
+ 
+-	memset(i_req, 0, sizeof(sizeof(struct interim_ccr)));
++	/* EasyIMS: check the allocation, clear all of it (sizeof(sizeof()) was 8
++	 * bytes), and note what the failure policy needs */
++	if(!i_req) {
++		SHM_MEM_ERROR;
++		unref_ro_session(ro_session, 1, 1);
++		return;
++	}
++	memset(i_req, 0, sizeof(struct interim_ccr));
+ 	i_req->ro_session = ro_session;
++	i_req->used = used;
++	i_req->prev_ts = ro_session->last_event_timestamp;
++	ro_session->last_event_timestamp_backup = ro_session->last_event_timestamp;
+ 
+ 	str sip_method = str_init("dummy");
+ 	str sip_event = str_init("dummy");
+@@ -845,7 +855,7 @@
+ 	}
+ 
+ 	LM_DBG("Sending CCR Diameter message.\n");
+-	ro_session->last_event_timestamp_backup = ro_session->last_event_timestamp;
++	/* EasyIMS: last_event_timestamp_backup is set above */
+ 	ro_session->last_event_timestamp =
+ 			get_current_time_micro(); /*this is to make sure that if we get a term request now that we don't double bill for this time we are about to bill for in the interim */
+ 
+@@ -884,12 +894,15 @@
+ 		session might be restarted by a re-auth request from the server or by call end*/
+ 	}
+ 
+-	shm_free(i_req);
+-	//
+-	// since callback function will be never called because of the error, we need to release the lock on the session
+-	// to it can be reused later.
+-	//
+-	unref_ro_session(ro_session, 1, 1);
++	/* EasyIMS: the update was not sent (no peer or route, or the CC session
++	 * was not ready). Releasing the timer's reference here left the session
++	 * without a timer: the call went on uncharged for as long as it lasted.
++	 * Handle it as a failed update instead (ccfh_midcall), which also
++	 * releases that reference and frees i_req. */
++	i_req->failure = RO_CCR_U_NOT_SENT;
++	i_req->new_credit = 0;
++	i_req->credit_valid_for = 0;
++	resume_ro_session_ontimeout(i_req, 1);
+ 
+ 	return;
+ }
+@@ -900,6 +913,10 @@
+ 	struct interim_ccr *i_req = (struct interim_ccr *)param;
+ 	Ro_CCA_t *ro_cca_data = NULL;
+ 	int error_or_timeout = 0;
++	/* EasyIMS: a failure for the ccfh_midcall policy (no usable answer, a
++	 * 3xxx protocol error) as opposed to a refusal (4xxx, 5xxx) */
++	int failure = RO_CCR_U_NO_ANSWER;
++	unsigned int result_code = 0;
+ 
+ 	if(is_timeout) {
+ 		counter_inc(ims_charging_cnts_h.ccr_timeouts);
+@@ -935,8 +952,15 @@
+ 		LM_ERR("Got bad CCA result code [%d] - reservation failed\n",
+ 				ro_cca_data->resultcode);
+ 		error_or_timeout = 1;
++		result_code = ro_cca_data->resultcode;
++		/* EasyIMS: 3xxx (e.g. 3002 UNABLE_TO_DELIVER, 3004 TOO_BUSY) is a
++		 * failure, anything else a refusal */
++		failure = (result_code >= 3000 && result_code < 4000)
++						  ? RO_CCR_U_PROTOCOL_ERROR
++						  : 0;
+ 		goto error;
+ 	} else {
++		failure = 0; /* EasyIMS: answered */
+ 		LM_DBG("Valid CCA response with time chunk of [%i] and validity "
+ 			   "[%i].\n",
+ 				ro_cca_data->mscc->granted_service_unit->cc_time,
+@@ -999,6 +1023,8 @@
+ 	if(i_req) {
+ 		i_req->credit_valid_for = 0;
+ 		i_req->new_credit = 0;
++		i_req->failure = failure; /* EasyIMS */
++		i_req->result_code = result_code;
+ 	}
+ 
+ success:
+--- a/src/modules/ims_charging/ims_ro.h
++++ b/src/modules/ims_charging/ims_ro.h
+@@ -18,8 +18,18 @@
+ 	int new_credit;
+ 	int credit_valid_for;
+ 	unsigned int is_final_allocation;
++	/* EasyIMS: for the mid-call failure policy (ccfh_midcall) */
++	unsigned int used;	/* the seconds this CCR-Update reported */
++	time_t prev_ts;		/* last_event_timestamp before it */
++	int failure;		/* RO_CCR_U_* below, 0: answered */
++	unsigned int result_code; /* with RO_CCR_U_PROTOCOL_ERROR */
+ };
+ 
++/* EasyIMS: how a CCR-Update failed */
++#define RO_CCR_U_NOT_SENT 1
++#define RO_CCR_U_NO_ANSWER 2
++#define RO_CCR_U_PROTOCOL_ERROR 3
++
+ void credit_control_session_callback(int event, void *session);
+ void remove_aaa_session(str *session_id);
+ int Ro_Send_CCR(struct sip_msg *msg, struct dlg_cell *dlg, int dir,
+--- a/src/modules/ims_charging/ro_session_hash.h
++++ b/src/modules/ims_charging/ro_session_hash.h
+@@ -88,6 +88,7 @@
+ 	str origin_host;
+ 	int ro_timer_buffer;
+ 	str sub_id; /* EasyIMS: custom_user_avp's identity (shm), or empty */
++	int ccfh_continued; /* EasyIMS: uncharged after a failed CCR-Update */
+ };
+ 
+ /*! entries in the main ro_session table */
+--- a/src/modules/ims_charging/ro_timer.c
++++ b/src/modules/ims_charging/ro_timer.c
+@@ -23,6 +23,8 @@
+ extern int interim_request_credits;
+ extern int ro_timer_buffer;
+ extern int ro_db_mode;
++extern int ccfh_midcall;	 /* EasyIMS */
++extern int ccfh_midcall_cap; /* EasyIMS */
+ extern ims_dlg_api_t dlgb;
+ extern struct ims_charging_counters_h ims_charging_cnts_h;
+ 
+@@ -280,6 +282,22 @@
+ 	}
+ }
+ 
++/* EasyIMS: how a CCR-Update failed, for the log */
++static void ccfh_describe(struct interim_ccr *i_req, char *buf, int size)
++{
++	switch(i_req->failure) {
++		case RO_CCR_U_NOT_SENT:
++			snprintf(buf, size, "could not be sent");
++			break;
++		case RO_CCR_U_PROTOCOL_ERROR:
++			snprintf(buf, size, "was answered with Result-Code %u",
++					i_req->result_code);
++			break;
++		default:
++			snprintf(buf, size, "got no answer");
++	}
++}
++
+ void resume_ro_session_ontimeout(
+ 		struct interim_ccr *i_req, int timeout_or_error)
+ {
+@@ -287,6 +305,7 @@
+ 	long used_secs;
+ 	struct ro_session_entry *ro_session_entry = NULL;
+ 	int call_terminated = 0;
++	char what[64] = "";
+ 
+ 	if(!i_req) {
+ 		LM_ERR("This is so wrong: i_req is NULL\n");
+@@ -298,15 +317,47 @@
+ 	LM_DBG("credit=%d credit_valid_for=%d\n", i_req->new_credit,
+ 			i_req->credit_valid_for);
+ 
+-	used_secs = rint(
+-			(now
+-					- ((timeout_or_error == 1
+-							   && i_req->ro_session->last_event_timestamp_backup
+-										  > 0)
+-									? i_req->ro_session
+-											  ->last_event_timestamp_backup
+-									: i_req->ro_session->last_event_timestamp))
+-			/ (float)1000000);
++	/* EasyIMS: the call ended while the update was on its way and its
++	 * CCR-Termination went out: nothing is left to time (a new timer would
++	 * have sent CCR-Updates for, or tried to end, a call that is over) */
++	if(i_req->ro_session->active < 0 || i_req->ro_session->ccr_sent) {
++		LM_DBG("Ro session [%.*s] ended during its CCR-Update\n",
++				i_req->ro_session->ro_session_id.len,
++				i_req->ro_session->ro_session_id.s);
++		goto done;
++	}
++
++	if(i_req->failure) {
++		/* EasyIMS: the OCS did not take this update's usage: leave it to
++		 * the next CCR (the CCR-Termination reports it). A refused update
++		 * was taken. */
++		if(i_req->ro_session->billed >= (long)i_req->used)
++			i_req->ro_session->billed -= i_req->used;
++		else
++			i_req->ro_session->billed = 0;
++		counter_add(ims_charging_cnts_h.billed_secs, -(int)i_req->used);
++		i_req->ro_session->last_event_timestamp = i_req->prev_ts;
++		ccfh_describe(i_req, what, sizeof(what));
++	}
++
++	/* EasyIMS: the seconds of the current reservation used, counted from
++	 * where the update started (prev_ts); for an answer with a zero grant
++	 * they were counted from the update's own send time, so the call ran on
++	 * for about a whole reservation after it had run out */
++	if(i_req->prev_ts > 0)
++		used_secs = rint((now - i_req->prev_ts) / (float)1000000);
++	else
++		used_secs = rint(
++				(now
++						- ((timeout_or_error == 1
++								   && i_req->ro_session
++													  ->last_event_timestamp_backup
++											  > 0)
++										? i_req->ro_session
++												  ->last_event_timestamp_backup
++										: i_req->ro_session
++												  ->last_event_timestamp))
++				/ (float)1000000);
+ 
+ 	/* check to make sure diameter server is giving us sane values */
+ 	if(i_req->credit_valid_for != 0
+@@ -317,7 +368,31 @@
+ 		i_req->new_credit = i_req->credit_valid_for;
+ 	}
+ 
+-	if(i_req->new_credit > 0) {
++	if(i_req->failure && ccfh_midcall == RO_CCFH_CONTINUE) {
++		/* EasyIMS: ccfh_midcall 1: no more CCR-Updates; the call goes on
++		 * uncharged and ends ccfh_midcall_cap seconds from now (as calls
++		 * out of credit end); the CCR-Termination still reports the usage */
++		LM_WARN("call [%.*s]: CCR-Update %s: continuing the call uncharged "
++				"for %d seconds at most (ccfh_midcall 1)\n",
++				i_req->ro_session->callid.len, i_req->ro_session->callid.s,
++				what, ccfh_midcall_cap);
++		counter_inc(ims_charging_cnts_h.ccfh_midcall_continued);
++		i_req->ro_session->ccfh_continued = 1;
++		i_req->ro_session->event_type = no_more_credit;
++		if(insert_ro_timer(&i_req->ro_session->ro_tl, ccfh_midcall_cap) != 0) {
++			LM_CRIT("unable to insert timer for Ro Session [%.*s]\n",
++					i_req->ro_session->ro_session_id.len,
++					i_req->ro_session->ro_session_id.s);
++		} else {
++			ref_ro_session(i_req->ro_session, 1, 0);
++		}
++		i_req->ro_session->flags |= RO_SESSION_FLAG_CHANGED;
++		if(ro_db_mode == DB_MODE_REALTIME) {
++			if(update_ro_dbinfo_unsafe(i_req->ro_session) != 0) {
++				LM_ERR("Failed to update Ro session in DB... continuing\n");
++			}
++		}
++	} else if(i_req->new_credit > 0) {
+ 		//now insert the new timer
+ 		i_req->ro_session->last_event_timestamp = get_current_time_micro();
+ 		i_req->ro_session->event_type = answered;
+@@ -372,6 +447,13 @@
+ 			i_req->ro_session->last_event_timestamp = get_current_time_micro();
+ 
+ 		int whatsleft = i_req->ro_session->reserved_secs - used_secs;
++		if(i_req->failure) {
++			/* EasyIMS: ccfh_midcall 0 */
++			LM_WARN("call [%.*s]: CCR-Update %s: ending the call when its "
++					"reservation runs out, in %d seconds (ccfh_midcall 0)\n",
++					i_req->ro_session->callid.len, i_req->ro_session->callid.s,
++					what, whatsleft > 0 ? whatsleft : 0);
++		}
+ 		if(whatsleft <= 0) {
+ 			// TODO we need to handle this situation more precisely.
+ 			// in case CCR times out, we get a call shutdown but the error message assumes it was due to a lack of credit.
+@@ -388,6 +470,12 @@
+ 			ro_session_unlock(ro_session_table, ro_session_entry);
+ 
+ 			ro_kill_call(i_req->ro_session, NULL);
++			/* EasyIMS: and release the fired timer's reference. dlg_terminated()
++			 * does not: it finds no timer to remove ("inconsistent ro timer
++			 * data") and releases only the dialog's, so every call ended here
++			 * stayed in the session table and in active_ro_sessions. The
++			 * dialog's reference keeps the session until dlg_terminated(). */
++			unref_ro_session(i_req->ro_session, 1, 1);
+ 			call_terminated = 1;
+ 		} else {
+ 			LM_DBG("No more credit for user - letting call run out of money in "
+@@ -407,6 +495,7 @@
+ 	//
+ 	// if call was forcefully terminated, the lock was released before dlgb.lookup_terminate_dlg() function call.
+ 	//
++done:
+ 	if(!call_terminated) {
+ 		unref_ro_session(i_req->ro_session, 1,
+ 				0); //unref from the initial timer that fired this event.
+@@ -426,6 +515,8 @@
+ 	long used_secs;
+ 	int adjustment;
+ 	str default_out_of_credit_hdrs = {"Reason: outofcredit\r\n", 21};
++	struct ro_session_entry *ro_session_entry; /* EasyIMS */
++	int ended;								   /* EasyIMS */
+ 
+ 	LM_DBG("We have a fired timer [p=%p] and tl=[%i].\n", tl, tl->timeout);
+ 
+@@ -547,6 +638,15 @@
+ 					   "session.\n");
+ 	}
+ 
+-	ro_kill_call(ro_session, &default_out_of_credit_hdrs);
++	/* EasyIMS: unless the call ended already, end it; then release the
++	 * fired timer's reference, which dlg_terminated() does not (see
++	 * resume_ro_session_ontimeout()) */
++	ro_session_entry = &(ro_session_table->entries[ro_session->h_entry]);
++	ro_session_lock(ro_session_table, ro_session_entry);
++	ended = (ro_session->active < 0 || ro_session->ccr_sent);
++	ro_session_unlock(ro_session_table, ro_session_entry);
++	if(!ended)
++		ro_kill_call(ro_session, &default_out_of_credit_hdrs);
++	unref_ro_session(ro_session, 1, 1);
+ 	return;
+ }
