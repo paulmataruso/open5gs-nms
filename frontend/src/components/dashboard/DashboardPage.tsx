@@ -179,15 +179,15 @@ export function DashboardPage(): JSX.Element {
   // chrony status above, not polled: the list is "seen in the last hour", so
   // a reading a few minutes old says the same thing.
   const [chronyClients, setChronyClients] = useState<ChronyClient[]>([]);
-  // CBRS SAS — one read of SASBench's own status. It is the SAS; the NMS has
+  // CBRS SAS — one read of EasySASBench's own status. It is the SAS; the NMS has
   // no SAS state of its own to blend in, so one object covers both SAS cards.
   const [sasStatus, setSasStatus] = useState<SasStatus | null>(null);
-  // Grant counts come from SASBench keyed by state; GRANTED means "has a
+  // Grant counts come from EasySASBench keyed by state; GRANTED means "has a
   // grant, not yet cleared to transmit" and AUTHORIZED means "transmitting".
   const sasAuthorized = sasStatus?.counts?.grantsByState?.AUTHORIZED ?? 0;
   const sasGranted = sasStatus?.counts?.grantsByState?.GRANTED ?? 0;
   // Band occupancy and the radio breakdowns the backend derives from the real
-  // grant ranges — see sas-controller.ts: SASBench's own authorizedMHz sums
+  // grant ranges — see sas-controller.ts: EasySASBench's own authorizedMHz sums
   // grant widths and so overstates how much of the band is actually in use.
   const sasDerived = sasStatus?.derived;
   // Per-RAT UE counts, each { active, total } where active = communicating
@@ -232,7 +232,7 @@ export function DashboardPage(): JSX.Element {
     axios.get(`${API}/chrony/clients`)
       .then(res => setChronyClients(res.data.clients ?? []))
       .catch(() => setChronyClients([]));
-    // CBRS SAS — SASBench. getStatus() resolves even when SASBench is down
+    // CBRS SAS — EasySASBench. getStatus() resolves even when EasySASBench is down
     // (reachable:false), so an unreachable SAS renders as a real state rather
     // than two cards stuck on a dash.
     sasApi.getStatus().then(s => setSasStatus(s)).catch(() => setSasStatus(null));
@@ -618,7 +618,7 @@ export function DashboardPage(): JSX.Element {
             </div>
           </div>
         </div>
-        {/* CBRS SAS — ONE card for every SAS reading. SASBench *is* the SAS
+        {/* CBRS SAS — ONE card for every SAS reading. EasySASBench *is* the SAS
             here, and all of this comes from its single /api/v1/status, so
             splitting it across two cards in two grid columns read as two
             subsystems that could disagree. Grants and radios share the header
@@ -752,7 +752,7 @@ export function DashboardPage(): JSX.Element {
               </>
             ) : (
               <p className="text-xs text-nms-text-dim">
-                SASBench is not answering — no radio can register, get a grant or heartbeat.
+                EasySASBench is not answering — no radio can register, get a grant or heartbeat.
               </p>
             )}
           </div>

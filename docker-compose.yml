@@ -116,17 +116,17 @@ services:
       # variable by name so the password is never returned to the browser.
       - BAICELLS_RADIO_PASSWORD=${BAICELLS_RADIO_PASSWORD:-}
       - RADIO_CREDENTIALS_KEY=${RADIO_CREDENTIALS_KEY:-}
-      # SASBench — the backend reads its REST API server-side, so no SAS
+      # EasySASBench — the backend reads its REST API server-side, so no SAS
       # credential is ever handed to the browser. These MUST be passed through:
       # without them the backend silently falls back to admin/admin and
       # 127.0.0.1:8094, so setting SAS_ADMIN_PASSWORD in .env (which
-      # .env.example tells you to do) would authenticate SASBench's own admin
+      # .env.example tells you to do) would authenticate EasySASBench's own admin
       # account while leaving the NMS on the default — every SAS read then 401s
       # and the SAS page and dashboard card report the SAS as unreachable while
       # it is in fact running perfectly.
       #
       # SASBENCH_CONTEXT is the same value the sasbench service builds from,
-      # so the SAS page can say which SASBench revision this deployment is
+      # so the SAS page can say which EasySASBench revision this deployment is
       # pinned to and whether upstream has moved past it. It must stay in step
       # with that service's own default.
       #
@@ -137,7 +137,7 @@ services:
       - SASBENCH_USER=${SASBENCH_USER:-admin}
       - SAS_ADMIN_PASSWORD=${SAS_ADMIN_PASSWORD:-admin}
       - SASBENCH_DIR=${SASBENCH_DIR:-/opt/sasbench}
-      - SASBENCH_CONTEXT=${SASBENCH_CONTEXT:-https://github.com/paulmataruso/SASBench.git#e244bb825178d57e3adeeaaebb2941b3fab5fea9}
+      - SASBENCH_CONTEXT=${SASBENCH_CONTEXT:-https://github.com/paulmataruso/EasySASBench.git#58cdff54efc82e8c6f9ebc434d369af78ca9fa76}
       # ── Auto-Configuration (env-driven) ─────────────────────────────────
       # Declare an address range and the whole deployment addresses and
       # configures itself on `docker compose up`. Off unless explicitly
@@ -399,33 +399,34 @@ services:
       com.open5gs.nms.service: "genieacs"
 
   # ─────────────────────────────────────────────────────────
-  # SASBench — the CBRS Spectrum Access System (WINNF-TS-0016)
+  # EasySASBench — the CBRS Spectrum Access System (WINNF-TS-0016)
   #
-  # This is the SAS. The NMS does not implement one: SASBench owns the
+  # This is the SAS. The NMS does not implement one: EasySASBench owns the
   # SAS-CBSD protocol ports and binds them itself, so radios connect to it
   # directly. Nothing in this stack proxies, terminates TLS for, or rewrites
-  # that traffic — deliberately, so what SASBench logs is what the radio sent,
+  # that traffic — deliberately, so what EasySASBench logs is what the radio sent,
   # from the address it really came from.
   #
   #   SAS_HTTP_PORT   (8899) ← CBSD protocol, plain HTTP
   #   SAS_HTTPS_PORT  (8443) ← CBSD protocol, HTTPS / mutual TLS
-  #   SASBENCH_UI_PORT(8094) ← SASBench admin UI + REST API (/api/v1)
+  #   SASBENCH_UI_PORT(8094) ← EasySASBench admin UI + REST API (/api/v1)
   #
-  # 8094 rather than SASBench's own default of 8080: PyHSS already binds
+  # 8094 rather than EasySASBench's own default of 8080: PyHSS already binds
   # 127.0.0.1:8080 on this host (same collision SigScale OCS hit — see
   # CLAUDE.md architectural pattern #17).
   #
-  # The build context lives OUTSIDE this repository (SASBENCH_DIR, default
-  # /opt/sasbench) and must stay there: SASBench is proprietary, this project
-  # is AGPL-3.0, so its source must never be vendored in here. Clone it to
-  # that path before the first `docker compose up` — see INSTALL.md.
+  # EasySASBench (formerly SASBench) is a separate repository, built from a
+  # pinned remote git context below, and is never vendored into this AGPL-3.0
+  # project. The service, container, image and volume names keep the old
+  # `sasbench` / `sas-data` identifiers so existing deployments keep their SAS
+  # data.
   # ─────────────────────────────────────────────────────────
   sasbench:
     # The build context is a REMOTE GIT URL, pinned to a commit, so that
     # `git pull && docker compose build && docker compose up -d` works on any
     # host with nothing cloned and no extra step — for a new install and an
     # existing one alike. BuildKit fetches the repository itself and uses
-    # SASBench's own Dockerfile, so the build steps are never duplicated here
+    # EasySASBench's own Dockerfile, so the build steps are never duplicated here
     # and cannot drift from it.
     #
     # This replaced a local-directory context, which could not meet that bar:
@@ -435,6 +436,10 @@ services:
     # Guarding that with a Compose profile kept the stack up but left the SAS
     # switched off until the operator cloned a repository by hand. A URL is
     # always resolvable, so neither the profile nor the clone is needed.
+    #
+    # An update from the SAS page writes SASBENCH_CONTEXT=<repo>#<commit> into
+    # .env, which Compose reads on every build, so the choice survives later
+    # plain builds; the page can also delete that line to return to this default.
     #
     # Pinned to a commit rather than tracking `main` on purpose: real radios
     # hold grants from this SAS, so every deployment gets the exact revision
@@ -446,7 +451,7 @@ services:
     # instead (e.g. SASBENCH_CONTEXT=/opt/sasbench when developing SASBench
     # itself).
     build:
-      context: ${SASBENCH_CONTEXT:-https://github.com/paulmataruso/SASBench.git#e244bb825178d57e3adeeaaebb2941b3fab5fea9}
+      context: ${SASBENCH_CONTEXT:-https://github.com/paulmataruso/EasySASBench.git#58cdff54efc82e8c6f9ebc434d369af78ca9fa76}
     # Ordered after nginx only for the upgrade case: a deployment predating
     # SASBench has an nginx container still serving a pre-pull config that
     # terminated SAS TLS on 8443. Recreating nginx is what releases that port,

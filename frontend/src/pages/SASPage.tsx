@@ -1,38 +1,35 @@
 import { useCallback, useEffect, useState, type JSX } from 'react';
 import {
   Shield, ExternalLink, RefreshCw, AlertTriangle, Radio, Signal, Activity,
-  GitBranch, CheckCircle2, BarChart3, Lock,
+  GitBranch, Download, Undo2, Loader2, CheckCircle2, BarChart3, Lock,
 } from 'lucide-react';
 import {
   sasApi, sasbenchUiUrl,
   type SasStatus, type SasCbsd, type SasGrant, type SasListener, type SasBenchVersion,
-  type SasSpectrum,
+  type SasSpectrum, type SasUpdateTarget,
 } from '../api/sas';
+import { useAuth } from '../contexts/auth-context';
+import { ConfirmModal } from '../components/common/ConfirmModal';
+import toast from 'react-hot-toast';
 import { BandOccupancy } from '../components/sas/BandOccupancy';
 
 // ── CBRS SAS ────────────────────────────────────────────────────────────────
-// A status view of SASBench, which IS the SAS on this deployment: it runs as
+// A status view of EasySASBench, which IS the SAS on this deployment: it runs as
 // its own container and binds the SAS-CBSD protocol ports directly, so radios
 // connect to it and nothing in this NMS sits in the protocol path.
 //
 // This page is deliberately read-only about SAS *state*. Everything that
 // changes it — registrations, grants, spectrum, PKI, fault injection,
-// settings — lives in SASBench's own admin UI, linked from the header.
+// settings — lives in EasySASBench's own admin UI, linked from the header.
 // Rebuilding any of that here would mean two consoles disagreeing about one
 // system's state.
 //
-// SASBench's own software is reported here but never changed from here. The
-// sasbench image is built from a remote git context PINNED by this NMS
-// release, so the installed revision is a property of the release: a newer
-// SASBench arrives by moving that pin and pulling, the same way every other
-// part of this stack is updated.
-//
-// There used to be an "Update SASBench" button that rebuilt at upstream's
-// current commit. It was removed rather than kept, because with a pinned
-// context its effect silently reverted on the operator's next
-// `docker compose build` — a control that undoes itself is worse than no
-// control. What is kept is the comparison, so an operator can see that
-// upstream has moved and know a pin bump is due.
+// EasySASBench's own software is reported here and, for admins, updated here.
+// The image is built from a remote git context pinned by this NMS release; an
+// update writes a pin override into the deployment's .env (backend side) so it
+// survives later `docker compose build`s, and "Return to release version"
+// drops it again. upToDate is three-valued: undefined means "not established"
+// and must never render as current.
 
 const MHz = (hz: number) => (hz / 1e6).toFixed(1);
 
@@ -77,7 +74,7 @@ function StatCard({ label, value, hint, tone = 'default' }: {
 function ListenerRow({ name, l, extra }: { name: string; l?: SasListener; extra?: string }): JSX.Element {
   // "enabled but not listening" is the state worth seeing: it means the port
   // was wanted and could not be bound, which is almost always a collision
-  // with something else on the host rather than a SASBench fault.
+  // with something else on the host rather than a EasySASBench fault.
   const bad = !!l && l.enabled && !l.listening;
   return (
     <div className="flex items-center justify-between py-2 border-b border-nms-border last:border-0">
@@ -112,6 +109,11 @@ export function SASPage(): JSX.Element {
   const [refreshing, setRefreshing] = useState(false);
   const [version, setVersion] = useState<SasBenchVersion | null>(null);
   const [checking, setChecking] = useState(false);
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
+  const [updating, setUpdating] = useState(false);
+  const [updateLog, setUpdateLog] = useState('');
+  const [confirmTarget, setConfirmTarget] = useState<SasUpdateTarget | null>(null);
 
   const load = useCallback(async () => {
     setRefreshing(true);
@@ -159,6 +161,25 @@ export function SASPage(): JSX.Element {
     return () => clearInterval(t);
   }, [load, loadVersion]);
 
+  const runUpdate = useCallback(async (target: SasUpdateTarget) => {
+    setConfirmTarget(null);
+    setUpdating(true);
+    setUpdateLog('');
+    try {
+      const r = await sasApi.update(target, (chunk) => setUpdateLog((prev) => prev + chunk));
+      if (r.ok) toast.success('EasySASBench updated');
+      else toast.error('EasySASBench update failed — see the log');
+    } catch (err) {
+      setUpdateLog((prev) => prev + `\n\u274c ${String(err)}`);
+      toast.error('EasySASBench update failed — see the log');
+    } finally {
+      setUpdating(false);
+      // The container was just recreated, so everything on this page is stale.
+      await loadVersion(false);
+      await load();
+    }
+  }, [load, loadVersion]);
+
   const counts = status?.counts;
   const uiUrl = sasbenchUiUrl(status?.uiPort ?? 8094);
   const authorized = counts?.grantsByState?.AUTHORIZED ?? 0;
@@ -171,11 +192,11 @@ export function SASPage(): JSX.Element {
     ? version.upToDate === false
     : !!version?.managed && !!version?.behind && version.behind > 0;
   // Occupancy and the radio/grant breakdowns the NMS derives from the real
-  // grant ranges; absent when SASBench answered /status but not /spectrum.
+  // grant ranges; absent when EasySASBench answered /status but not /spectrum.
   const derived = status?.derived;
   const https = status?.listeners?.https;
-  // SASBench reports the negotiated suites as one colon-separated string;
-  // the list itself is long and belongs in SASBench's own TLS page, so the
+  // EasySASBench reports the negotiated suites as one colon-separated string;
+  // the list itself is long and belongs in EasySASBench's own TLS page, so the
   // count is what is useful at a glance here.
   const cipherCount = https?.ciphers ? https.ciphers.split(':').filter(Boolean).length : null;
 
@@ -189,7 +210,7 @@ export function SASPage(): JSX.Element {
             CBRS SAS
           </h1>
           <p className="text-sm text-nms-text-dim mt-1">
-            Spectrum Access System status, served by SASBench. Radios connect to SASBench
+            Spectrum Access System status, served by EasySASBench. Radios connect to EasySASBench
             directly — this page is read-only.
           </p>
         </div>
@@ -207,7 +228,7 @@ export function SASPage(): JSX.Element {
           )}
           {status?.reachable && status.version && (
             <span className="px-2.5 py-1 rounded-md text-xs font-medium bg-nms-surface-2 text-nms-text border border-nms-border font-mono">
-              SASBench {status.version}
+              EasySASBench {status.version}
             </span>
           )}
           {status?.profile && (
@@ -217,7 +238,7 @@ export function SASPage(): JSX.Element {
           )}
           {behindUpstream && (
             <span className="px-2.5 py-1 rounded-md text-xs font-medium bg-nms-amber/10 text-nms-amber border border-nms-amber/30">
-              newer SASBench upstream
+              newer EasySASBench upstream
             </span>
           )}
           <button
@@ -236,7 +257,7 @@ export function SASPage(): JSX.Element {
             className="nms-btn-primary flex items-center gap-2"
           >
             <ExternalLink className="w-4 h-4" />
-            Open SASBench
+            Open EasySASBench
           </a>
         </div>
       </div>
@@ -247,7 +268,7 @@ export function SASPage(): JSX.Element {
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-nms-red shrink-0 mt-0.5" />
             <div className="min-w-0">
-              <p className="text-sm font-medium text-nms-red">SASBench is not answering</p>
+              <p className="text-sm font-medium text-nms-red">EasySASBench is not answering</p>
               <p className="text-sm text-nms-text-dim mt-1">
                 No SAS is running, so radios cannot register, get grants or heartbeat.
                 Existing grants stay valid on each radio only until its transmit expiry
@@ -268,14 +289,14 @@ export function SASPage(): JSX.Element {
         </div>
       )}
 
-      {/* SASBench software — reported, never changed from here. */}
+      {/* EasySASBench software — reported, and updatable by admins. */}
       {version && (
         <div className={`nms-card ${behindUpstream ? 'border-nms-amber/40' : ''}`}>
           <div className="flex items-start justify-between flex-wrap gap-3">
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-nms-text flex items-center gap-2">
                 <GitBranch className="w-4 h-4 text-nms-accent" />
-                SASBench software
+                EasySASBench software
               </h2>
               <p className="text-xs text-nms-text-dim mt-1">
                 {version.source === 'checkout'
@@ -351,7 +372,7 @@ export function SASPage(): JSX.Element {
                       ? <>This deployment builds from the checkout above, so update it there and
                           rebuild: <code className="text-nms-text">docker compose build sasbench
                           &amp;&amp; docker compose up -d sasbench</code>.</>
-                      : <>A newer SASBench arrives by moving the pinned revision, so it ships in an
+                      : <>A newer EasySASBench arrives by moving the pinned revision, so it ships in an
                           NMS release: <code className="text-nms-text">git pull &amp;&amp; docker
                           compose build &amp;&amp; docker compose up -d</code>. The SAS is pinned on
                           purpose — every deployment runs the revision its release was tested
@@ -371,6 +392,59 @@ export function SASPage(): JSX.Element {
                       ?? 'Not compared against upstream yet — use Check upstream.'}
                   </span>
                 </p>
+              )}
+
+              {isAdmin && (
+                <div className="mt-3 pt-3 border-t border-nms-border space-y-2">
+                  {version.pinSource === 'override' && (
+                    <p className="text-xs text-nms-text-dim">
+                      This deployment runs an operator-selected EasySASBench revision instead of the
+                      one this release ships
+                      {version.releaseRef ? <> (<code className="text-nms-text">{version.releaseRef.slice(0, 12)}</code>)</> : null}.
+                    </p>
+                  )}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {version.upToDate === false && version.canUpdate && (
+                      <button
+                        onClick={() => setConfirmTarget('upstream')}
+                        disabled={updating}
+                        className="nms-btn-primary flex items-center gap-2"
+                      >
+                        <Download className="w-4 h-4" />
+                        Update to latest
+                      </button>
+                    )}
+                    {version.pinSource === 'override' && (
+                      <button
+                        onClick={() => setConfirmTarget('release')}
+                        disabled={updating || version.canUpdate === false}
+                        className="nms-btn-ghost flex items-center gap-2"
+                      >
+                        <Undo2 className="w-4 h-4" />
+                        Return to release version
+                      </button>
+                    )}
+                    {updating && (
+                      <span className="flex items-center gap-2 text-sm text-nms-text-dim">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Updating — this can take several minutes…
+                      </span>
+                    )}
+                  </div>
+                  {version.canUpdate === false && version.updateBlockedReason && (
+                    <p className="text-xs text-nms-amber break-words">
+                      Updating is not available: {version.updateBlockedReason}
+                    </p>
+                  )}
+                </div>
+              )}
+              {updateLog && (
+                <pre
+                  role="log"
+                  aria-live="polite"
+                  aria-label="EasySASBench update output"
+                  className="mt-3 max-h-72 overflow-auto rounded-md bg-nms-bg border border-nms-border p-3 text-[11px] font-mono text-nms-text whitespace-pre-wrap break-words"
+                >{updateLog}</pre>
               )}
 
               {version.fetchError && (
@@ -395,6 +469,16 @@ export function SASPage(): JSX.Element {
           )}
         </div>
       )}
+
+      <ConfirmModal
+        open={confirmTarget !== null}
+        title={confirmTarget === 'release' ? 'Return to release version?' : 'Update EasySASBench?'}
+        message={`This rebuilds and recreates the EasySASBench container${confirmTarget === 'release' ? ' at the revision this NMS release ships' : ' at upstream\'s latest revision'}. Radios will miss a heartbeat or two while the SAS listeners restart, and the build can take several minutes.`}
+        confirmLabel={confirmTarget === 'release' ? 'Return to release' : 'Update'}
+        danger={false}
+        onConfirm={() => { if (confirmTarget) void runUpdate(confirmTarget); }}
+        onCancel={() => setConfirmTarget(null)}
+      />
 
       {loading && !status && (
         <div className="nms-card text-sm text-nms-text-dim">Loading SAS status…</div>
@@ -422,7 +506,7 @@ export function SASPage(): JSX.Element {
               tone={authorized > 0 ? 'good' : 'default'}
               hint={granted ? `${granted} granted, not yet transmitting` : 'radios cleared to transmit'}
             />
-            {/* Band occupancy, not the sum of grant widths. SASBench's own
+            {/* Band occupancy, not the sum of grant widths. EasySASBench's own
                 authorizedMHz adds every grant up and so exceeds the band
                 whenever GAA grants overlap — which is the normal case here.
                 The headline is therefore the UNION, with the sum as context. */}
@@ -444,7 +528,7 @@ export function SASPage(): JSX.Element {
             />
           </div>
 
-          {/* Band occupancy — the same band plan SASBench's Spectrum page
+          {/* Band occupancy — the same band plan EasySASBench's Spectrum page
               draws, from the same /api/v1/spectrum data, so the two cannot
               disagree about one band. */}
           <div className="nms-card">
@@ -496,7 +580,7 @@ export function SASPage(): JSX.Element {
               />
             ) : (
               <p className="text-sm text-nms-text-dim py-6 text-center">
-                Band plan unavailable — SASBench answered its status but not its
+                Band plan unavailable — EasySASBench answered its status but not its
                 spectrum overview.
               </p>
             )}
@@ -592,7 +676,7 @@ export function SASPage(): JSX.Element {
                   {https?.clientAuth === 'require' && (
                     <p className="text-xs text-nms-amber mt-3">
                       Mutual TLS is required, so a radio without a client certificate
-                      SASBench trusts cannot register at all.
+                      EasySASBench trusts cannot register at all.
                     </p>
                   )}
                 </>
@@ -636,7 +720,7 @@ export function SASPage(): JSX.Element {
               </dl>
               {(counts?.faultRules ?? 0) > 0 && (
                 <p className="text-xs text-nms-amber mt-3">
-                  Fault injection is active — SASBench is deliberately returning
+                  Fault injection is active — EasySASBench is deliberately returning
                   non-normal responses to some requests.
                 </p>
               )}
@@ -758,7 +842,7 @@ export function SASPage(): JSX.Element {
 
           <p className="text-xs text-nms-text-dim">
             Registrations, grants, spectrum, certificates, fault injection and settings are
-            managed in SASBench's own console — <a href={uiUrl} target="_blank" rel="noopener noreferrer" className="text-nms-accent hover:underline">open it</a>.
+            managed in EasySASBench's own console — <a href={uiUrl} target="_blank" rel="noopener noreferrer" className="text-nms-accent hover:underline">open it</a>.
           </p>
         </>
       )}

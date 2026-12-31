@@ -11,7 +11,7 @@ import { fmtAgo } from './format';
  * CBRS SAS, built for a phone.
  *
  * Read-only, which is not a mobile compromise — the desktop page is read-only
- * too. The NMS does not implement a SAS; SASBench does, and this is a view
+ * too. The NMS does not implement a SAS; EasySASBench does, and this is a view
  * onto its REST API.
  *
  * The desktop page's centrepiece is the band-occupancy chart: a frequency axis
@@ -22,7 +22,7 @@ import { fmtAgo } from './format';
  * spectrum in use, peak overlap depth (the figure that actually predicts
  * co-channel contention) and the largest free run.
  *
- * Occupancy deliberately shows the NMS-derived union, NOT SASBench's own
+ * Occupancy deliberately shows the NMS-derived union, NOT EasySASBench's own
  * authorizedMHz: on GAA the SAS authorises overlapping grants by design, so
  * that figure routinely exceeds the band itself and answers "how much did we
  * hand out" rather than "how much of the band is in use".
@@ -50,13 +50,13 @@ export function MobileSasPage(): JSX.Element {
   }, [load]);
 
   if (loading) {
-    return <MScreen title="SAS"><MLoading label="Reading SASBench" /></MScreen>;
+    return <MScreen title="SAS"><MLoading label="Reading EasySASBench" /></MScreen>;
   }
 
   if (!status || !status.reachable) {
     return (
       <MScreen title="SAS">
-        <MEmpty icon={Shield} title="SASBench unreachable"
+        <MEmpty icon={Shield} title="EasySASBench unreachable"
           hint={status?.error ?? 'The SAS did not answer. Radios keep their current grants meanwhile.'} />
       </MScreen>
     );
@@ -154,7 +154,7 @@ export function MobileSasPage(): JSX.Element {
 
       <p className="flex items-start gap-1.5 text-[11px] text-nms-text-dim">
         <ExternalLink className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
-        The band-occupancy chart, grant detail and SASBench's own admin UI are on the
+        The band-occupancy chart, grant detail and EasySASBench's own admin UI are on the
         desktop SAS page.
       </p>
     </MScreen>

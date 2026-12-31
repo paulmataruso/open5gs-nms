@@ -19,7 +19,7 @@ import { parseGitContext } from '../sas-controller';
 const repoRoot = path.resolve(__dirname, '../../../../..');
 const read = (rel: string) => fs.readFileSync(path.join(repoRoot, rel), 'utf-8');
 
-const CONTEXT_RE = /https:\/\/github\.com\/paulmataruso\/SASBench\.git#[0-9a-f]{40}/g;
+const CONTEXT_RE = /https:\/\/github\.com\/paulmataruso\/EasySASBench\.git#[0-9a-f]{40}/g;
 
 describe('sasbench build context', () => {
   const compose = read('docker-compose.yml');
@@ -58,7 +58,7 @@ describe('sasbench build context', () => {
     // module-fixall only needs the repository, not the commit: it decides
     // "is this a URL at all", so it is checked for the repo alone.
     expect(read('backend/src/application/use-cases/module-fixall-usecase.ts'))
-      .toContain('https://github.com/paulmataruso/SASBench.git');
+      .toContain('https://github.com/paulmataruso/EasySASBench.git');
   });
 
   it('keeps the nginx conf as a DIRECTORY mount', () => {
@@ -71,30 +71,30 @@ describe('sasbench build context', () => {
   });
 });
 
-// The SAS page's Update button rebuilt SASBench at upstream's HEAD. With a
-// pinned build context that state silently reverted on the operator's next
-// plain `docker compose build`, so the route, its client method and its nginx
-// streaming-timeout entry were deleted rather than left to mislead. Deleting
-// the client is what makes a stale call site fail to compile; these pin the
-// rest, because re-adding a route is easy and the reason not to is not obvious
-// from the code.
-describe('no SAS update route', () => {
-  it('the backend exposes no /update route', () => {
-    const src = read('backend/src/interfaces/rest/sas-controller.ts');
-    expect(src).not.toMatch(/router\.(post|put|patch)\(\s*['"]\/update['"]/);
+// The SAS page's Update button once rebuilt at upstream's HEAD with the pin in an
+// exported env var only, so the next plain `docker compose build` silently
+// reverted it. The route is back, but it must record the pin in .env (which
+// compose reads on every build) and must never touch nginx.
+describe('SAS update route', () => {
+  const src = read('backend/src/interfaces/rest/sas-controller.ts');
+
+  it('is an admin-only POST /update', () => {
+    expect(src).toMatch(/router\.post\(\s*'\/update',\s*requireAdmin/);
   });
 
-  it('the frontend client has no update call', () => {
-    const src = read('frontend/src/api/sas.ts');
-    expect(src).not.toContain('/api/sas/update');
-    expect(src).not.toMatch(/^\s*update:/m);
+  it('persists the pin in .env and recreates only the sasbench service', () => {
+    expect(src).toContain('writePinOverride');
+    expect(src).toContain('docker compose up -d --no-deps sasbench');
+    expect(src).not.toMatch(/export SASBENCH_CONTEXT/);
   });
 
-  it('nginx no longer routes it to the streaming-timeout location', () => {
-    // Left in the regex it would be a location matching nothing, which reads
-    // as though the route still exists.
+  it('restores the previous .env when the rebuild fails', () => {
+    expect(src).toContain('rollback');
+  });
+
+  it('nginx gives it the long streaming timeout', () => {
     const conf = read('nginx/conf.d/nms.conf');
-    expect(conf).not.toMatch(/location[^\n]*sas\/update/);
+    expect(conf).toMatch(/location\s+~\s+\^\/api\/sas\/update\$\s*\{[^}]*proxy_read_timeout\s+1800s/);
   });
 
   it('reports upToDate as three-valued, so "unknown" is not "current"', () => {
@@ -109,8 +109,8 @@ describe('no SAS update route', () => {
 
 describe('parseGitContext', () => {
   it('reads a repository and commit out of a pinned URL', () => {
-    expect(parseGitContext('https://github.com/paulmataruso/SASBench.git#abc123'))
-      .toEqual({ repo: 'https://github.com/paulmataruso/SASBench.git', ref: 'abc123' });
+    expect(parseGitContext('https://github.com/paulmataruso/EasySASBench.git#abc123'))
+      .toEqual({ repo: 'https://github.com/paulmataruso/EasySASBench.git', ref: 'abc123' });
   });
 
   it('defaults to HEAD when no ref is given', () => {

@@ -1,14 +1,16 @@
 import axios from 'axios';
 
-// SASBench, the CBRS SAS. It runs as its own container and owns the SAS-CBSD
+// EasySASBench, the CBRS SAS. It runs as its own container and owns the SAS-CBSD
 // protocol ports directly — radios talk to it, not to this NMS. Everything
-// that changes SAS *state* lives in SASBench's own admin UI, which the SAS
+// that changes SAS *state* lives in EasySASBench's own admin UI, which the SAS
 // page links to; nothing here writes it.
 //
-// The one thing this NMS does own is keeping SASBench itself current: it
-// reports which SASBench revision this release pins, and whether upstream has
-// moved past it (see getVersion). Applying a newer SASBench means moving that
-// pin and pulling, so there is no update call here.
+// The one thing this NMS does own is keeping EasySASBench itself current: it
+// reports which EasySASBench revision this release pins, and whether upstream has
+// moved past it (see getVersion). `update` applies a newer revision: the
+// backend records it as a SASBENCH_CONTEXT override in the deployment's .env
+// (so a later `docker compose build` keeps it), rebuilds only the sasbench
+// container, and streams the build. Target 'release' drops the override.
 const api = axios.create({ baseURL: '/api/sas', withCredentials: true });
 
 export interface SasListener {
@@ -22,7 +24,7 @@ export interface SasOccupancy {
   bandLowHz: number;
   bandHighHz: number;
   bandMHz: number;
-  /** Sum of grant widths — SASBench's own authorizedMHz. Can exceed the band. */
+  /** Sum of grant widths — EasySASBench's own authorizedMHz. Can exceed the band. */
   grantedMHz: number;
   /** Union of grant ranges: distinct spectrum in use. Never exceeds bandMHz. */
   distinctMHz: number;
@@ -33,7 +35,7 @@ export interface SasOccupancy {
   liveGrants: number;
 }
 
-/** Derived by the NMS from the real grant ranges, not reported by SASBench. */
+/** Derived by the NMS from the real grant ranges, not reported by EasySASBench. */
 export interface SasDerived {
   occupancy: SasOccupancy;
   radiosWithGrant: number;
@@ -94,9 +96,9 @@ export interface SasSpectrum {
 }
 
 export interface SasStatus {
-  /** False when SASBench could not be reached at all — the card's main state. */
+  /** False when EasySASBench could not be reached at all — the card's main state. */
   reachable: boolean;
-  /** Host port of SASBench's own admin UI, for the link out. */
+  /** Host port of EasySASBench's own admin UI, for the link out. */
   uiPort: number;
   error?: string;
   httpStatus?: number;
@@ -113,18 +115,18 @@ export interface SasStatus {
       clientAuth: string;
       /** Names of the server certificates in use, e.g. one RSA and one ECDSA. */
       serverCerts?: string[];
-      /** How many CAs SASBench will accept a client certificate from. */
+      /** How many CAs EasySASBench will accept a client certificate from. */
       trustAnchors?: number;
-      /** Colon-separated OpenSSL suite names, as SASBench reports them. */
+      /** Colon-separated OpenSSL suite names, as EasySASBench reports them. */
       ciphers?: string;
       protocols?: string;
     };
   };
-  /** The protocol URLs SASBench advertises, one per host address. */
+  /** The protocol URLs EasySASBench advertises, one per host address. */
   urls?: string[];
   /** Band occupancy and radio/grant breakdowns the NMS derives itself. */
   derived?: SasDerived;
-  /** Whether SASBench asks radios for a measurement report, and when. */
+  /** Whether EasySASBench asks radios for a measurement report, and when. */
   triggers?: { measInRegistration: boolean; measInHeartbeat: boolean };
   flags?: {
     ntiaExclusionZones: boolean;
@@ -175,7 +177,7 @@ export interface SasGrant {
   /** dBm/MHz. */
   maxEirp: number;
   channelType: 'GAA' | 'PAL';
-  /** Epoch ms. SASBench stores every timestamp this way, not as an ISO string. */
+  /** Epoch ms. EasySASBench stores every timestamp this way, not as an ISO string. */
   grantExpireTime: number;
   transmitExpireTime: number | null;
   heartbeatInterval: number;
@@ -187,7 +189,7 @@ export interface SasBenchVersion {
   managed: boolean;
   dir: string;
   /**
-   * Where the running SASBench came from. 'pinned' is the normal case: the
+   * Where the running EasySASBench came from. 'pinned' is the normal case: the
    * image is built from a remote git context pinned by this NMS release, so
    * there is no checkout to be behind or dirty and `upToDate` is the answer.
    * 'checkout' is SASBENCH_CONTEXT pointed at a local path, where the
@@ -224,8 +226,23 @@ export interface SasBenchVersion {
   fetchedAt?: string | null;
   /** Set when the last refresh failed — `behind` may then be stale. */
   fetchError?: string;
-  /** The version SASBench reports about itself, when reachable. */
+  /** The version EasySASBench reports about itself, when reachable. */
   runningVersion?: string;
+  /** 'override' = an operator updated via the UI to a revision other than this release's default. */
+  pinSource?: 'release' | 'override';
+  /** The revision this NMS release ships. */
+  releaseRef?: string;
+  canUpdate?: boolean;
+  updateBlockedReason?: string;
+}
+
+export type SasUpdateTarget = 'upstream' | 'release';
+
+/** Pure: a streamed update is a success only if its final marker line is a tick. */
+export function parseUpdateOutcome(output: string): boolean {
+  const lines = output.split('\n').map((l) => l.trim()).filter(Boolean);
+  const last = lines[lines.length - 1] ?? '';
+  return last.startsWith('\u2705');
 }
 
 export const sasApi = {
@@ -250,7 +267,7 @@ export const sasApi = {
   },
 
   /**
-   * Installed vs upstream SASBench.
+   * Installed vs upstream EasySASBench.
    *
    * `refresh` contacts the git remote, so it is only passed when the operator
    * asks — the page's own poll must never send it, or a status page becomes a
@@ -261,13 +278,44 @@ export const sasApi = {
     return data;
   },
 
+  /**
+   * Rebuild and recreate EasySASBench at `target` ('upstream' = latest,
+   * 'release' = this release's default). Streams the build log to `onChunk`.
+   * Read with fetch(), not axios, which buffers the whole body. A stream with
+   * no final tick/cross line counts as failure.
+   */
+  update: async (
+    target: SasUpdateTarget,
+    onChunk: (text: string) => void,
+  ): Promise<{ ok: boolean; output: string }> => {
+    const res = await fetch('/api/sas/update', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target }),
+    });
+    let output = '';
+    const push = (t: string) => { output += t; onChunk(t); };
+    if (!res.body) {
+      push(await res.text());
+    } else {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        push(decoder.decode(value, { stream: true }));
+      }
+    }
+    return { ok: res.ok && parseUpdateOutcome(output), output };
+  },
 };
 
 /**
- * URL of SASBench's own admin UI.
+ * URL of EasySASBench's own admin UI.
  *
  * Built from the browser's current hostname, not from anything the backend
- * reports: SASBench binds the host directly, and the backend's own view of
+ * reports: EasySASBench binds the host directly, and the backend's own view of
  * its address (127.0.0.1) is not reachable from the operator's machine.
  */
 export function sasbenchUiUrl(uiPort: number): string {

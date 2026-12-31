@@ -1,7 +1,13 @@
 import { Router } from 'express';
 import type pino from 'pino';
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as nodePath from 'node:path';
 import type { IHostExecutor } from '../../domain/interfaces/host-executor';
+import type { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { asyncRoute } from './middleware/async-route';
+import { requireAdmin } from './middleware/auth-middleware';
+import { readPinOverride, writePinOverride } from '../../domain/services/sasbench-pin';
 
 // ── CBRS SAS ────────────────────────────────────────────────────────────────
 // This NMS does not implement a SAS. SASBench does, as its own container, and
@@ -37,6 +43,13 @@ export interface SasBenchConfig {
    * An operator developing SASBench can point it at a local path instead.
    */
   context: string;
+  /**
+   * The release-default build context (docker-compose.yml's default), kept
+   * apart from `context` because `context` is the container's frozen env,
+   * which already holds an .env override once an update has been applied.
+   * Falls back to `context` when not supplied.
+   */
+  releaseContext?: string;
 }
 
 /**
@@ -318,8 +331,20 @@ export interface SasBenchVersion {
   /** 'pinned' only: the repository and commit the stack builds from. */
   repoUrl?: string;
   pinnedRef?: string;
-  /** 'pinned' only: false when upstream has moved past the pinned ref. */
+  /** 'pinned' only: false when upstream has moved past the pinned ref. undefined = not established. */
   upToDate?: boolean;
+  /** 'release': the pin is this NMS release's default; 'override': an update wrote SASBENCH_CONTEXT into .env. */
+  pinSource?: 'release' | 'override';
+  /** The release-default ref (full), whatever is currently effective. */
+  releaseRef?: string;
+  /** Short (7) form of releaseRef. */
+  releaseCommit?: string;
+  /** The UI may offer an update. */
+  canUpdate?: boolean;
+  /** Why canUpdate is false. */
+  updateBlockedReason?: string;
+  /** The full upstream HEAD SHA when it was fetched. */
+  upstreamCommitFull?: string;
   /** Why it is not managed, or why `behind` could not be determined. */
   reason?: string;
   remoteUrl?: string;
@@ -410,7 +435,7 @@ async function readPinnedVersion(
     .executeCommand('git', ['ls-remote', parsed.repo, 'HEAD'], 60000, { expectedFailure: true })
     .catch(() => null);
   if (!r || r.exitCode !== 0) {
-    lastFetchError = ((r?.stderr || r?.stdout || 'git ls-remote failed') as string).trim().slice(0, 300);
+    lastFetchError = (r?.stderr || r?.stdout || 'git ls-remote failed').trim().slice(0, 300);
     v.fetchError = lastFetchError;
     return v;
   }
@@ -424,6 +449,7 @@ async function readPinnedVersion(
     return v;
   }
   v.upstreamCommit = upstream.slice(0, 7);
+  v.upstreamCommitFull = upstream;
   // Compare full against full when the pin is a full SHA; otherwise the pin
   // is a branch/tag name and "up to date" is not a question this can answer.
   if (/^[0-9a-f]{40}$/i.test(parsed.ref)) {
@@ -434,17 +460,162 @@ async function readPinnedVersion(
   return v;
 }
 
+/** One update at a time — two concurrent builds of the same image race. */
+let updateInFlight = false;
+
+/**
+ * Run a script on the HOST and stream its output to the caller.
+ *
+ * detached so nsenter leads its own process group (CLAUDE.md pattern #20:
+ * `nsenter -p` forks internally, so the direct child is not the process doing
+ * the work and a single-PID kill would orphan the real one).
+ */
+function runHostScript(script: string, write: (t: string) => void): Promise<number> {
+  return new Promise<number>((resolve) => {
+    const child = spawn('nsenter', ['-t', '1', '-m', '-u', '-i', '-p', '--', 'bash', '-c', script], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    });
+    child.stdout.on('data', (d: Buffer) => write(d.toString()));
+    child.stderr.on('data', (d: Buffer) => write(d.toString()));
+    child.on('close', (c) => resolve(c ?? 1));
+    child.on('error', (e) => { write(String(e)); resolve(1); });
+  });
+}
+
+/**
+ * "compose up -d returned 0" is not "the SAS is serving again" — wait for
+ * EasySASBench's own health endpoint to report its listeners back up before
+ * calling an update done (CLAUDE.md: verify, don't trust success).
+ */
+async function waitForSasbench(
+  cfg: SasBenchConfig,
+  write: (t: string) => void,
+): Promise<{ version?: string } | null> {
+  write('\n=== Waiting for EasySASBench to come back ===');
+  for (let i = 0; i < 30; i++) {
+    const h = await sasbench<SasHealth>(cfg, '/health', 3000);
+    const d = h.ok ? (h.data as SasHealth & { listeners?: { http?: boolean; https?: boolean } }) : null;
+    if (d && (d as { status?: string }).status === 'ok' && d.listeners?.http !== undefined) {
+      write(`EasySASBench ${d.version} is up — SAS HTTP ${d.listeners.http ? 'listening' : 'DOWN'}, `
+        + `SAS HTTPS ${d.listeners.https ? 'listening' : 'DOWN'}`);
+      return { version: d.version };
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return null;
+}
+
+// ── Effective build context ─────────────────────────────────────────────────
+// cfg.context is the backend container's env, frozen when the container was
+// created, so it goes stale the moment an update edits .env. The effective
+// context is therefore read from the compose project's own .env each time:
+// override if present, else the release default.
+
+let composeDirCache: string | null = null;
+
+/** The directory `docker compose` must run from — the NMS's own project. */
+async function composeDir(host: IHostExecutor): Promise<string | null> {
+  if (composeDirCache) return composeDirCache;
+  try {
+    const r = await host.executeLocalCommand('docker', [
+      'inspect', 'open5gs-nms-backend', '--format',
+      '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}',
+    ]);
+    const dir = r.stdout.trim();
+    if (r.exitCode === 0 && dir && dir !== '<no value>' && dir.startsWith('/')) {
+      composeDirCache = dir;
+      return dir;
+    }
+  } catch { /* fall through */ }
+  return null;
+}
+
+const hostEnvPath = (dir: string): string => `/proc/1/root${dir}/.env`;
+
+async function readHostEnv(dir: string): Promise<string | null> {
+  try { return await fs.promises.readFile(hostEnvPath(dir), 'utf-8'); }
+  catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? '' : null; }
+}
+
+/** Atomic replace that keeps the file's mode and owner. */
+async function writeHostEnv(dir: string, text: string): Promise<void> {
+  const target = hostEnvPath(dir);
+  const tmp = nodePath.join(nodePath.dirname(target), `.env.sasbench-tmp-${process.pid}`);
+  let st: fs.Stats | null = null;
+  try { st = await fs.promises.stat(target); } catch { /* new file */ }
+  await fs.promises.writeFile(tmp, text, { mode: st ? st.mode & 0o7777 : 0o600 });
+  try {
+    if (st) {
+      await fs.promises.chmod(tmp, st.mode & 0o7777);
+      await fs.promises.chown(tmp, st.uid, st.gid);
+    }
+    await fs.promises.rename(tmp, target);
+  } catch (e) {
+    await fs.promises.unlink(tmp).catch(() => {});
+    throw e;
+  }
+}
+
+interface EffectiveContext {
+  effective: string;
+  release: string;
+  pinSource: 'release' | 'override';
+  dir: string | null;
+  /** .env text as read, or null when it could not be read. */
+  envText: string | null;
+}
+
+async function resolveContext(cfg: SasBenchConfig, host: IHostExecutor): Promise<EffectiveContext> {
+  const release = cfg.releaseContext || cfg.context;
+  const dir = await composeDir(host);
+  const envText = dir ? await readHostEnv(dir) : null;
+  const override = envText ? readPinOverride(envText) : null;
+  if (override) return { effective: override, release, pinSource: 'override', dir, envText };
+  // A local path in the container's own env (developer mode) is honoured.
+  const effective = cfg.context && !cfg.context.includes('://') ? cfg.context : release;
+  return { effective, release, pinSource: 'release', dir, envText };
+}
+
 async function readVersion(
   cfg: SasBenchConfig,
   host: IHostExecutor,
   opts: { fetch: boolean },
 ): Promise<SasBenchVersion> {
+  const ctx = await resolveContext(cfg, host);
   // A remote context is the default, and then there is no local checkout to
   // inspect — asking git about one would report a missing directory as a
   // fault on a perfectly healthy deployment.
-  const parsed = parseGitContext(cfg.context);
-  if (parsed) return readPinnedVersion(cfg, host, parsed, opts);
+  const parsed = parseGitContext(ctx.effective);
+  if (parsed) {
+    const v = await readPinnedVersion(cfg, host, parsed, opts);
+    const rel = parseGitContext(ctx.release);
+    v.pinSource = ctx.pinSource;
+    v.releaseRef = rel?.ref;
+    v.releaseCommit = rel && /^[0-9a-f]{7,40}$/i.test(rel.ref) ? rel.ref.slice(0, 7) : rel?.ref;
+    if (!ctx.dir) {
+      v.canUpdate = false;
+      v.updateBlockedReason = 'Could not resolve this deployment\'s compose project directory.';
+    } else if (ctx.envText === null) {
+      v.canUpdate = false;
+      v.updateBlockedReason = `Could not read ${ctx.dir}/.env.`;
+    } else {
+      v.canUpdate = true;
+    }
+    return v;
+  }
+  const local = await readCheckoutVersion(cfg, host, opts);
+  local.canUpdate = false;
+  local.updateBlockedReason = 'SASBENCH_CONTEXT points at a local path (developer mode). '
+    + 'Rebuild from that checkout by hand.';
+  return local;
+}
 
+async function readCheckoutVersion(
+  cfg: SasBenchConfig,
+  host: IHostExecutor,
+  opts: { fetch: boolean },
+): Promise<SasBenchVersion> {
   const dir = cfg.dir;
   const git = (args: string[]) =>
     host.executeCommand('git', ['-C', dir, ...args], 60000, { expectedFailure: true });
@@ -459,7 +630,7 @@ async function readVersion(
       managed: false,
       dir,
       reason: `${dir} is not a git checkout, so the NMS cannot update it. Replace it with one: `
-        + `git clone https://github.com/paulmataruso/SASBench.git ${dir}`,
+        + `git clone https://github.com/paulmataruso/EasySASBench.git ${dir}`,
     };
   }
 
@@ -530,6 +701,7 @@ export function createSasRouter(
   cfg: SasBenchConfig,
   logger: pino.Logger,
   hostExecutor: IHostExecutor,
+  auditLogger?: IAuditLogger,
 ): Router {
   const router = Router();
 
@@ -618,6 +790,151 @@ export function createSasRouter(
     } catch (err) {
       logger.error({ err }, 'Reading the SASBench version failed');
       res.status(500).json({ managed: false, dir: cfg.dir, reason: String((err as { message?: unknown }).message ?? err) });
+    }
+  }));
+
+
+  // Apply an update: record the new pin in the compose project's .env, rebuild
+  // the sasbench image and recreate ONLY that container.
+  //
+  // The pin goes in .env (not an exported env var) so a later plain
+  // `docker compose build` builds the same revision instead of silently
+  // reverting. When the target is the release default the override line is
+  // REMOVED, so a future NMS release that bumps the default is not shadowed.
+  //
+  // Streams its output chunked (CLAUDE.md pattern #5: nginx has a dedicated
+  // long-timeout location for this path). Deliberately NOT killed when the
+  // browser disconnects: half a `docker compose build` is worse than a whole
+  // one. The LAST line is always "✅ ..." on success or "❌ ..." on failure.
+  router.post('/update', requireAdmin, asyncRoute(async (req, res) => {
+    const user = (req as { user?: { username?: string } }).user?.username ?? 'unknown';
+    const body = (req.body ?? {}) as { target?: unknown };
+    const target: 'upstream' | 'release' = body.target === 'release' ? 'release' : 'upstream';
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Transfer-Encoding', 'chunked');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.flushHeaders();
+    const write = (t: string): void => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(t.endsWith('\n') ? t : t + '\n');
+    };
+    const audit = async (success: boolean, details: string): Promise<void> => {
+      await auditLogger?.log({ action: 'sasbench_update', user, details, success }).catch(() => {});
+    };
+    const finish = async (ok: boolean, msg: string): Promise<void> => {
+      write(`\n${ok ? '✅' : '❌'} ${msg}`);
+      await audit(ok, msg);
+      if (!res.writableEnded) res.end();
+    };
+
+    if (updateInFlight) {
+      write('❌ A SAS update is already running. Wait for it to finish.');
+      return void res.end();
+    }
+    updateInFlight = true;
+    try {
+      const ctx = await resolveContext(cfg, hostExecutor);
+      const cur = parseGitContext(ctx.effective);
+      const rel = parseGitContext(ctx.release);
+      if (!cur || !rel) {
+        return await finish(false, 'SASBENCH_CONTEXT points at a local path (developer mode); rebuild from that checkout by hand.');
+      }
+      if (!ctx.dir || ctx.envText === null) {
+        return await finish(false, 'Could not resolve or read this deployment\'s compose project .env, so the pin cannot be recorded.');
+      }
+      const dir = ctx.dir;
+      const releaseFull = /^[0-9a-f]{40}$/i.test(rel.ref) ? rel.ref.toLowerCase() : null;
+      const curFull = /^[0-9a-f]{40}$/i.test(cur.ref) ? cur.ref.toLowerCase() : null;
+
+      let newOverride: string | null; // null = remove the override line
+      let label: string;
+      if (target === 'release') {
+        if (ctx.pinSource !== 'override') {
+          write('Already on the release version; no override is set. Nothing to do.');
+          return await finish(true, 'Already on the release version. Nothing to update.');
+        }
+        newOverride = null;
+        label = `release default ${rel.ref.slice(0, 7)}`;
+      } else {
+        write(`Checking ${cur.repo} for its latest commit...`);
+        lastFetchAt = Date.now();
+        const r = await hostExecutor
+          .executeCommand('git', ['ls-remote', cur.repo, 'HEAD'], 60000, { expectedFailure: true })
+          .catch(() => null);
+        const up = (r?.stdout || '').trim().split(/\s+/)[0] || '';
+        if (!r || r.exitCode !== 0 || !/^[0-9a-f]{40}$/i.test(up)) {
+          lastFetchError = (r?.stderr || r?.stdout || 'git ls-remote failed').trim().slice(0, 300);
+          return await finish(false, `Could not read upstream's latest commit: ${lastFetchError}`);
+        }
+        lastFetchOkAt = lastFetchAt;
+        lastFetchError = null;
+        const upl = up.toLowerCase();
+        if (curFull === upl) {
+          write(`Pinned ${upl.slice(0, 7)} is already upstream's latest commit.`);
+          return await finish(true, 'Already up to date. Nothing to update.');
+        }
+        if (releaseFull === upl) {
+          newOverride = null;
+          label = `upstream ${upl.slice(0, 7)} (same as the release default)`;
+        } else {
+          newOverride = `${cur.repo}#${upl}`;
+          label = `upstream ${upl.slice(0, 7)}`;
+        }
+      }
+
+      write(`SAS update: ${cur.ref.slice(0, 7)} -> ${label}`);
+      write(`Compose project: ${dir}`);
+      write('Recreating the container drops the SAS protocol listeners briefly; radios will miss a heartbeat.');
+
+      const previous = ctx.envText;
+      const next = writePinOverride(previous, newOverride);
+      if (next !== previous) {
+        await writeHostEnv(dir, next);
+        write(newOverride === null
+          ? `Removed the SASBENCH_CONTEXT override from ${dir}/.env (back to the release default).`
+          : `Recorded SASBENCH_CONTEXT=${newOverride} in ${dir}/.env.`);
+      }
+      const rollback = async (why: string): Promise<void> => {
+        try {
+          if (next !== previous) await writeHostEnv(dir, previous);
+          write(`Restored the previous ${dir}/.env, so the recorded pin still matches what is running.`);
+        } catch (e) {
+          write(`WARNING: could not restore ${dir}/.env (${String((e as Error).message)}); check SASBENCH_CONTEXT by hand.`);
+        }
+        write(why);
+      };
+
+      const script = [
+        'set -o pipefail',
+        `cd ${JSON.stringify(dir)} || exit 1`,
+        'echo "=== Rebuilding the sasbench image ==="',
+        'docker compose build sasbench || exit 11',
+        'echo',
+        'echo "=== Recreating the sasbench container (nginx untouched) ==="',
+        'docker compose up -d --no-deps sasbench || exit 12',
+      ].join('\n');
+      const code = await runHostScript(script, write);
+      if (code !== 0) {
+        await rollback(code === 12
+          ? 'The image built but the container could not be recreated; check `docker compose ps sasbench`.'
+          : 'The build failed; the previous image is still in place.');
+        lastFetchAt = 0;
+        return await finish(false, `Update failed (exit ${code}). The previous pin was restored.`);
+      }
+
+      const health = await waitForSasbench(cfg, write);
+      lastFetchAt = 0; // next GET /version re-reads upstream and the new .env
+      if (!health) {
+        return await finish(false,
+          'The new container did not report healthy within 60 s. The new pin is recorded in .env; check `docker logs sasbench`.');
+      }
+      await finish(true, `EasySASBench ${health.version ?? ''} is running (${label}).`.replace('  ', ' '));
+    } catch (err) {
+      logger.error({ err }, 'SAS update failed');
+      await finish(false, String((err as { message?: unknown })?.message ?? err));
+    } finally {
+      updateInFlight = false;
     }
   }));
 

@@ -26,6 +26,8 @@ export interface AppConfig {
   sasbenchPassword: string;
   sasbenchDir: string;
   sasbenchContext: string;
+  /** The release-default context alone, ignoring any .env override. */
+  sasbenchReleaseContext: string;
   // Simlessly eSIM RSP API
   simlesslyAccessKey: string;
   simlesslySecretKey: string;
@@ -81,7 +83,11 @@ export function loadAppConfig(): AppConfig {
     // default in step with docker-compose.yml's own.
     sasbenchContext:
       process.env.SASBENCH_CONTEXT
-      || 'https://github.com/paulmataruso/SASBench.git#e244bb825178d57e3adeeaaebb2941b3fab5fea9',
+      || 'https://github.com/paulmataruso/EasySASBench.git#58cdff54efc82e8c6f9ebc434d369af78ca9fa76',
+    // The release default alone. `sasbenchContext` above is the container's
+    // frozen env, which already carries an .env override after a UI update;
+    // this is what "return to release version" returns to.
+    sasbenchReleaseContext: 'https://github.com/paulmataruso/EasySASBench.git#58cdff54efc82e8c6f9ebc434d369af78ca9fa76',
     // Simlessly eSIM RSP API — obtained from the Developer module on the user's
     // Simlessly account; empty until the user supplies real values.
     simlesslyAccessKey: process.env.SIMLESSLY_ACCESS_KEY || '',

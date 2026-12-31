@@ -208,24 +208,24 @@ AUTOCONFIG_SUBNET=255.255.255.0
 
 ![Femtocell Config Loaded](docs/screenshots/femto-config-loaded.png)
 
-### CBRS SAS (SASBench)
+### CBRS SAS (EasySASBench)
 
-The Spectrum Access System is [SASBench](https://github.com/paulmataruso/SASBench),
+The Spectrum Access System is [EasySASBench](https://github.com/paulmataruso/EasySASBench),
 which runs as one of this stack's containers and owns the SAS-CBSD protocol
 ports directly. Radios connect to it; nothing in this NMS proxies, terminates
 TLS for, or rewrites that traffic.
 
 - **WINNF-TS-0016 SAS-CBSD protocol** — registration, spectrumInquiry, grant, heartbeat, relinquishment, deregistration, over plain HTTP and over HTTPS with optional mutual TLS (WINNF-TS-0065)
-- **Starts with the stack, with nothing to clone** — `docker compose build && docker compose up -d` brings it up on any host: the image is built from a remote git context pinned to the SASBench revision this release was tested against, so every deployment runs the same SAS. Ports and settings profile come from `.env`
-- **Its own PKI** — root CA, sub-CAs, server and CBSD certificates, CRLs, all built and managed inside SASBench
-- **Status page in the NMS** — the SAS entry in the navigation shows listener state, TLS policy, registered CBSDs, live grants and recent message/error counts, read from SASBench's REST API, plus a link into SASBench's own console
+- **Starts with the stack, with nothing to clone** — `docker compose build && docker compose up -d` brings it up on any host: the image is built from a remote git context pinned to the EasySASBench revision this release was tested against, so every deployment runs the same SAS. Ports and settings profile come from `.env`
+- **Its own PKI** — root CA, sub-CAs, server and CBSD certificates, CRLs, all built and managed inside EasySASBench
+- **Status page in the NMS** — the SAS entry in the navigation shows listener state, TLS policy, registered CBSDs, live grants and recent message/error counts, read from EasySASBench's REST API, plus a link into EasySASBench's own console
 - **Band occupancy** — the managed band drawn as a frequency axis with GAA availability, PAL channels, active protections and every live grant packed into lanes and coloured per radio. Occupancy is measured as the union of the grant ranges, with the deepest grant overlap and the largest free block alongside it — on GAA the SAS authorizes overlapping grants by design, so the sum of grant widths can exceed the band and does not describe how much of it is in use
 - **Dashboard card** — the same data on the main dashboard, including a clear "SAS unreachable" state
-- **Upstream drift is reported, never applied behind your back** — the SAS page shows the pinned revision and says when upstream has moved past it. Taking a newer SASBench means bumping the pin and pulling, so the SAS is versioned with the release and two deployments on the same tag always run the same SAS
-- **Lab-only** — SASBench is a bench/test SAS, not an FCC-approved SAS Administrator. For live CBRS operation, CBSDs must obtain grants from an approved SAS.
+- **Updated from the NMS** — the SAS page shows the pinned revision and says when upstream has moved past it. The *Update to latest* button (admin only) pins the newest EasySASBench commit in `.env`, rebuilds and recreates only the EasySASBench container (radios miss a heartbeat or two while it restarts) and waits until it reports healthy; if the build fails, the previous pin is restored. *Return to release version* removes the override. Pulling a new NMS release also updates the SAS, unless an override is set in `.env`
+- **Lab-only** — EasySASBench is a bench/test SAS, not an FCC-approved SAS Administrator. For live CBRS operation, CBSDs must obtain grants from an approved SAS.
 
 Registrations, grants, spectrum, certificates, fault injection and settings are
-managed in SASBench's own console, not here — one system, one place to change it.
+managed in EasySASBench's own console, not here — one system, one place to change it.
 
 ### Baicells eNodeB Provisioning *(Beta)*
 - **GenieACS TR-069 ACS integration** — radios register automatically via CWMP on port 7547
