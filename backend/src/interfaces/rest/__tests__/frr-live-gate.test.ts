@@ -38,3 +38,26 @@ describe('waitForServiceAddresses (dummies step)', () => {
     expect(missing.map(m => m.dummyName)).toEqual(['dummy-amf']);
   });
 });
+
+import { managementAddressAdvertised } from '../frr-controller';
+
+describe('managementAddressAdvertised (advertise step)', () => {
+  const RIB = 'K>* 0.0.0.0/0 [0/100] via 172.16.0.1, eth0, src 172.16.0.4, 00:00:09\nC>* 192.168.253.0/24 is directly connected, ens19';
+  const LSA = [
+    '    Link connected to: a Transit Network',
+    '     (Link ID) Designated Router address: 192.168.253.1',
+    '    Link connected to: Stub Network',
+    '     (Link ID) Net: 10.0.71.6',
+    '     (Link Data) Network Mask: 255.255.255.255',
+  ].join('\n');
+  it('is not fooled by the kernel default route naming the mgmt address as its src', () => {
+    expect(managementAddressAdvertised('172.16.0.4', RIB, LSA)).toBe(false);
+    expect(managementAddressAdvertised('172.16.0.4', RIB, null)).toBe(false);
+  });
+  it('catches a mgmt subnet in the router LSA, and a mgmt address in a non-kernel RIB line', () => {
+    const leak = `${LSA}\n    Link connected to: Stub Network\n     (Link ID) Net: 172.16.0.0\n     (Link Data) Network Mask: 255.255.255.0`;
+    expect(managementAddressAdvertised('172.16.0.4', RIB, leak)).toBe(true);
+    expect(managementAddressAdvertised('172.16.0.4', RIB, `${LSA}\n     (Link Data) Router Interface address: 172.16.0.4`)).toBe(true);
+    expect(managementAddressAdvertised('172.16.0.4', 'C>* 172.16.0.4/32 is directly connected, eth0', null)).toBe(true);
+  });
+});

@@ -157,6 +157,29 @@ export function normaliseProtocolConfig(cfg: Record<string, unknown> | null): Re
   return out;
 }
 
+/**
+ * Whether the management address is actually being advertised.
+ *
+ * This used to be a substring search of `show ip route`, which is the local
+ * RIB, not what we advertise: FRR prints the kernel default as
+ * `K>* 0.0.0.0/0 ... via <gw>, eth0, src <mgmt-ip>`, so every host with a
+ * DHCP default route failed the advertise step with "Management IP ... is
+ * being advertised" while its router LSA carried only the transit and the
+ * service /32s. For OSPF the self-originated router LSA is the ground truth;
+ * otherwise the RIB is still used, minus kernel routes, which FRR never
+ * advertises unless redistributed (and then they appear as their own lines).
+ */
+export function managementAddressAdvertised(ip: string, rib: string, ospfSelfOriginated: string | null): boolean {
+  if (ospfSelfOriginated !== null) {
+    const nets = [...ospfSelfOriginated.matchAll(/Net:\s*(\d+\.\d+\.\d+\.\d+)\s*\n\s*\(Link Data\) Network Mask:\s*(\d+\.\d+\.\d+\.\d+)/g)];
+    const toInt = (a: string): number => a.split('.').reduce((n, o) => ((n << 8) | Number(o)) >>> 0, 0);
+    // A multi-access link appears as a Transit Network carrying our interface address.
+    if (new RegExp(`Router Interface address:\\s*${ip.replace(/\./g, '\\.')}\\b`).test(ospfSelfOriginated)) return true;
+    return nets.some(([, net, mask]) => ((toInt(ip) & toInt(mask)) >>> 0) === ((toInt(net) & toInt(mask)) >>> 0));
+  }
+  return rib.split('\n').filter(l => !/^\s*K/.test(l)).some(l => new RegExp(`\\b${ip.replace(/\./g, '\\.')}\\b`).test(l));
+}
+
 /** Poll `ip addr` for up to `tries` seconds; returns the mappings still missing. */
 export async function waitForServiceAddresses(
   mappings: ServiceMapping[], tries = 15,
@@ -927,7 +950,10 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
             .filter((a) => a.family === 'inet')
             .map((a) => a.local)
             .filter((ip): ip is string => ip !== undefined);
-          const leaked = mgmtIps.filter((ip) => frrRoutes.includes(ip));
+          const ospfSelf = state.protocol === 'ospf'
+            ? (await nsenter('vtysh', ['-c', 'show ip ospf database router self-originate']).catch(() => ({ stdout: '' }))).stdout
+            : null;
+          const leaked = mgmtIps.filter((ip) => managementAddressAdvertised(ip, frrRoutes, ospfSelf));
           if (leaked.length > 0) {
             return res.status(400).json({ success: false, error: `Management IP ${leaked[0]} is being advertised via FRR — check passive-interface config.` });
           }
