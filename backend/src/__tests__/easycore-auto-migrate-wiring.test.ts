@@ -63,6 +63,23 @@ describe('EasyCore auto-migration wiring', () => {
     expect(remove).toContain('stack_is_easycore || die');
   });
 
+  it('diverts stock files out of the library directory, and pins the stock packages out of apt', () => {
+    const mh = read('backup-restore/easycore/migrate-host.sh');
+    // A <path>.distrib beside libogsX.so.2.8.0 is adopted by ldconfig as the
+    // SONAME target: a reinstalled stock package put its libraries under the
+    // EasyCore binaries (seen live on a test host).
+    expect(mh).not.toMatch(/--divert "[^"]*\.distrib"/);
+    expect(mh).toContain('DIVERT_ROOT=/var/lib/open5gs-nms/dpkg-diverted');
+    const remove = mh.slice(mh.indexOf('\nremove-stock)'), mh.indexOf('\nsweep-stock)'));
+    // Older .distrib diversions are moved before the checksums are taken.
+    expect(remove.indexOf('[ "$to" = "$p.distrib" ] || continue')).toBeGreaterThan(-1);
+    expect(remove.indexOf('[ "$to" = "$p.distrib" ] || continue')).toBeLessThan(remove.indexOf('md5sum_list >"$work/before"'));
+    expect(remove).toContain("'Package: open5gs*'");
+    expect(remove).toContain("'Pin-Priority: -1'");
+    const rollback = mh.slice(mh.indexOf('\nrollback)'));
+    expect(rollback).toContain('rm -f "$APT_PIN"');
+  });
+
   it('restores what remove-stock took away on rollback, offline', () => {
     const mh = read('backup-restore/easycore/migrate-host.sh');
     const rollback = mh.slice(mh.indexOf('\nrollback)'));

@@ -31,8 +31,9 @@ the stock packages install, under the same systemd units.
   `CORE_STACK=legacy` in `.env` switches it off (a `CORE_STACK=legacy`
   bootstrap now writes that into `.env`). The manual procedure is still
   documented and is what the automatic one runs.
-- **The stock Open5GS packages are removed after the migration**, so apt can
-  no longer reinstall or upgrade them over EasyCore. They are `dpkg --remove`d,
+- **The stock Open5GS packages are removed after the migration**, and pinned
+  out of apt (priority -1), so apt can no longer reinstall or upgrade them
+  over EasyCore. They are `dpkg --remove`d,
   never purged (configuration is kept), with their stop/mask maintainer
   scripts neutralised so nothing restarts, and every EasyCore file is
   diverted beforehand and checksum-compared afterwards. Stale stock binaries

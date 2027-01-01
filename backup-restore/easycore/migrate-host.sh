@@ -37,6 +37,19 @@ NEEDRESTART_FILE=/etc/needrestart/conf.d/90-open5gs-nms.conf
 # tests. Nothing else honours it.
 EC_ROOT=${EC_ROOT:-}
 LIBDIR=/usr/lib/x86_64-linux-gnu
+# Where a diverted stock file lands if dpkg ever installs one again. NOT
+# "<path>.distrib" beside the original: ldconfig treats libogscore.so.2.8.0.distrib
+# in the library directory as a newer libogscore.so.2 and points the SONAME
+# link at it, so a reinstalled stock package silently put its libraries under
+# the EasyCore binaries (and restarted every NF onto the mix).
+DIVERT_ROOT=/var/lib/open5gs-nms/dpkg-diverted
+# Keeps apt from installing the stock packages again after remove-stock.
+APT_PIN=/etc/apt/preferences.d/90-open5gs-nms-easycore
+divert_to() { echo "$DIVERT_ROOT$1"; }
+divert_add() { # divert_add <abs path>
+	install -d -m 0755 "$(dirname "$(divert_to "$1")")"
+	dpkg-divert --quiet --local --no-rename --divert "$(divert_to "$1")" --add "$1"
+}
 
 step() { echo "==STEP:$1=="; }
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -170,7 +183,7 @@ core-install)
 		[ -n "$pkgs" ] && apt-mark hold $pkgs >/dev/null && echo "$pkgs" >"$dir/held-packages"
 		while IFS= read -r rel; do
 			if dpkg -S "/$rel" >/dev/null 2>&1; then
-				dpkg-divert --quiet --local --no-rename --divert "/$rel.distrib" --add "/$rel"
+				divert_add "/$rel"
 				echo "/$rel" >>"$dir/diversions"
 			fi
 		done <"$stage/FILES"
@@ -355,6 +368,25 @@ remove-stock)
 	trap 'rm -rf "$work"' EXIT
 	protected_list "$dir" >"$work/protected"
 	[ -s "$work/protected" ] || die "no record of the EasyCore core files ($dir/core or /opt/easycore-stage/core/FILES); refusing to guess"
+	# Diversions an older migration pointed at <path>.distrib move to
+	# DIVERT_ROOT (see there), together with any stock file a reinstall already
+	# put there, so ldconfig can never adopt it. The EasyCore file at <path> is
+	# never touched: every step is --no-rename. Done before the checksums are
+	# taken, and followed by ldconfig, so a host that already had a stock package
+	# reinstalled (SONAME links pointing at the stock copy) is measured healed.
+	while IFS= read -r p; do
+		to=$(dpkg-divert --truename "$p")
+		[ "$to" = "$p.distrib" ] || continue
+		[ "$(dpkg-divert --listpackage "$p")" = LOCAL ] || continue
+		new=$(divert_to "$p")
+		install -d -m 0755 "$(dirname "$new")"
+		if [ -e "$to" ] || [ -L "$to" ]; then mv -f "$to" "$new"; fi
+		dpkg-divert --quiet --local --no-rename --remove "$p"
+		dpkg-divert --quiet --local --no-rename --divert "$new" --add "$p"
+		grep -qxF -- "$p" "$dir/diversions" 2>/dev/null || echo "$p" >>"$dir/diversions"
+		echo "diversion of $p moved to $new"
+	done <"$work/protected"
+	ldconfig
 	ts=$(date -u +%Y%m%dT%H%M%SZ)
 	md5sum_list() { while IFS= read -r p; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$(md5sum <"$p" 2>/dev/null | cut -d' ' -f1 || echo link) $p"; else echo "MISSING $p"; fi; done <"$work/protected"; }
 	md5sum_list >"$work/before"
@@ -392,7 +424,9 @@ remove-stock)
 		while IFS= read -r p; do
 			dpkg_owned "$p" || continue
 			if [ -z "$(dpkg-divert --listpackage "$p")" ]; then
-				dpkg-divert --quiet --local --no-rename --divert "$p.distrib" --add "$p"
+				# (divert_add, spelled out for the wiring test's ordering check)
+				install -d -m 0755 "$(dirname "$(divert_to "$p")")"
+				dpkg-divert --quiet --local --no-rename --divert "$(divert_to "$p")" --add "$p"
 				echo "$p" >>"$dir/diversions"
 				echo "diverted $p"
 			fi
@@ -453,6 +487,20 @@ remove-stock)
 		[ "$rc" = 0 ] || echo "WARN: dpkg --remove exited $rc"
 	else
 		echo "no stock Open5GS packages installed"
+	fi
+
+	# Pin every stock Open5GS package out of apt. A removed package has nothing
+	# to upgrade, but an explicit \`apt-get install open5gs\` (stock docs, or a
+	# package that depends on it) would install it again and restart every NF.
+	if [ ! -f "$APT_PIN" ]; then
+		printf '%s\n' \
+			'# open5gs-nms: this host runs EasyCore-gOpen5GS, built from source.' \
+			'# The stock packages must not be installed over it. Removed by' \
+			'# backup-restore/easycore/migrate-host.sh rollback.' \
+			'Package: open5gs*' \
+			'Pin: release *' \
+			'Pin-Priority: -1' >"$APT_PIN"
+		echo "apt pinned: $APT_PIN"
 	fi
 
 	"$0" sweep-stock "$dir"
@@ -534,6 +582,7 @@ rollback)
 	if [ -s "$dir/diversions" ]; then
 		while IFS= read -r p; do dpkg-divert --quiet --local --no-rename --remove "$p" || true; done <"$dir/diversions"
 	fi
+	rm -f "$APT_PIN"
 	# || true: remove-stock may have removed some of these, and apt-mark fails
 	# on a package that is no longer installed.
 	# shellcheck disable=SC2046
