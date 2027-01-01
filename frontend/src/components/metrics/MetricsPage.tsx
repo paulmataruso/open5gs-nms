@@ -3,7 +3,7 @@ import { BarChart2, RefreshCw, Save, AlertTriangle, ExternalLink, Table2, FileCo
 import { useConfigStore } from '../../stores';
 import { configApi } from '../../api';
 import type { AllConfigs } from '../../types';
-import { metricsRowsFor, getMetrics, setMetrics, buildScrapeYaml, parseScrapeYaml } from './scrape-config';
+import { metricsRowsFor, nfsWithoutMetrics, getMetrics, setMetrics, buildScrapeYaml, parseScrapeYaml } from './scrape-config';
 import { useCoreStack } from '../../hooks/useCoreStack';
 import type { EditState } from './scrape-config';
 import toast from 'react-hot-toast';
@@ -267,7 +267,9 @@ export function MetricsPage(): JSX.Element {
             Each NF exposes Prometheus metrics at{' '}
             <span className="font-mono text-nms-text">http://&lt;address&gt;:&lt;port&gt;/metrics</span>.
             When you apply changes, <span className="text-nms-text">prometheus.yml is automatically regenerated and Prometheus is live-reloaded</span> — no manual steps needed.
-            NFs without a <span className="font-mono">metrics:</span> block (NRF, SCP, AUSF, UDM, UDR, NSSF, BSF, SGW-C, SGW-U) do not expose Prometheus metrics.
+            {nfsWithoutMetrics(easycore).length > 0
+              ? <> The stock core serves no metrics for {nfsWithoutMetrics(easycore).join(', ')}, so they are not listed.</>
+              : <> An NF with no <span className="font-mono">metrics:</span> address serves none until one is set here.</>}
           </span>
         </div>
       )}

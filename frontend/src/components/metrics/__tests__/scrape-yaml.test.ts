@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseScrapeYaml, buildScrapeYaml, getMetrics, setMetrics, metricsRowsFor } from '../scrape-config';
+import { parseScrapeYaml, buildScrapeYaml, getMetrics, setMetrics, metricsRowsFor, nfsWithoutMetrics } from '../scrape-config';
 import type { AllConfigs } from '../../../types';
 
 const cfg = (o: Record<string, unknown>): AllConfigs => o as unknown as AllConfigs;
@@ -158,5 +158,15 @@ describe('EasyCore-only metrics NFs', () => {
 
   it('leaves the legacy scrape text without the new jobs', () => {
     expect(buildScrapeYaml({}, metricsRowsFor(false))).not.toContain('open5gs-nrf');
+  });
+
+  it('the help note names no NF as metrics-less on EasyCore, where every row can serve them', () => {
+    expect(nfsWithoutMetrics(true)).toEqual([]);
+    expect(nfsWithoutMetrics(false)).toEqual(['NRF', 'SCP', 'AUSF', 'UDM', 'UDR', 'NSSF', 'BSF', 'SGW-C', 'SGW-U']);
+    // A row listed for a stack must never also be named as metrics-less on it.
+    for (const easy of [true, false]) {
+      const listed = metricsRowsFor(easy).map(r => r.label);
+      expect(nfsWithoutMetrics(easy).filter(l => listed.includes(l))).toEqual([]);
+    }
   });
 });

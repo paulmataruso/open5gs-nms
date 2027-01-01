@@ -46,6 +46,12 @@ export function metricsRowsFor(easycore: boolean): MetricsRow[] {
   return METRICS_NFS.filter((r) => easycore || !r.easycoreOnly);
 }
 
+/** The NFs this host's core serves no metrics for, for the page's help note.
+ *  Empty on EasyCore, where every NF in the table can serve them. */
+export function nfsWithoutMetrics(easycore: boolean): string[] {
+  return easycore ? [] : METRICS_NFS.filter((r) => r.easycoreOnly).map((r) => r.label);
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /** One NF's parsed YAML document, as loosely as this file needs to see it.
