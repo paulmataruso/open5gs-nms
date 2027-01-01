@@ -2221,7 +2221,21 @@ export function orderSessionListDnnFirst(
   return [...lines.slice(0, range.start), ...lead, ...ordered, ...tail, ...lines.slice(range.end)];
 }
 
-export function updateSmfImsSession(raw: string, pcscfIp: string, _dnsIp?: string): string {
+/**
+ * The DNS server the IMS APN hands to UEs: the BIND address when it is one a
+ * UE can reach, else the P-CSCF address (which configureIms() then adds to
+ * BIND's listen-on, so the address handed out always answers). This used to
+ * be the P-CSCF address unconditionally, on the assumption that "pcscfIp
+ * hosts BIND" -- false on a fresh host (BIND listens on 127.0.0.1 only) and
+ * false wherever DNS has its own address, so UEs were given a resolver with
+ * nothing on :53.
+ */
+export function imsUeDnsIp(pcscfIp: string, dnsIp?: string): string {
+  return dnsIp && !dnsIp.startsWith('127.') && dnsIp !== '0.0.0.0' ? dnsIp : pcscfIp;
+}
+
+export function updateSmfImsSession(raw: string, pcscfIp: string, dnsIp?: string): string {
+  const ueDns = imsUeDnsIp(pcscfIp, dnsIp);
   let lines = raw.split('\n');
 
   // Step 1: Ensure a clean ims session entry (subnet + gateway + dnn only)
@@ -2277,13 +2291,13 @@ export function updateSmfImsSession(raw: string, pcscfIp: string, _dnsIp?: strin
         endIdx++;
       }
       // Keep only the list-item lines that belong to subnet/gateway/dnn
-      // Re-insert dns: pointing to our BIND9 server (pcscfIp hosts it)
+      // Re-insert dns: pointing to our BIND9 server (see imsUeDnsIp)
       const kept = lines.slice(startIdx, endIdx)
         .filter(l => l.trim() === '' || /^\s*[-\s]*(subnet|gateway|dnn):\s/.test(l));
       // Match the entry's own indentation rather than assuming 6 spaces, so a
       // file indented differently doesn't get a misaligned dns block.
       const fieldIndent = ' '.repeat(blockIndent + 2);
-      kept.push(`${fieldIndent}dns:`, `${fieldIndent}  - ${pcscfIp}`);
+      kept.push(`${fieldIndent}dns:`, `${fieldIndent}  - ${ueDns}`);
       lines.splice(startIdx, endIdx - startIdx, ...kept);
     }
   } else {
@@ -2309,7 +2323,7 @@ export function updateSmfImsSession(raw: string, pcscfIp: string, _dnsIp?: strin
         insertIdx++;
       }
       const indent = ' '.repeat(sessionIndent + 2);
-      const imsEntry = `${indent}- subnet: 10.46.0.0/24\n${indent}  gateway: 10.46.0.1\n${indent}  dnn: ims\n${indent}  dns:\n${indent}    - ${pcscfIp}`;
+      const imsEntry = `${indent}- subnet: 10.46.0.0/24\n${indent}  gateway: 10.46.0.1\n${indent}  dnn: ims\n${indent}  dns:\n${indent}    - ${ueDns}`;
       lines.splice(insertIdx, 0, ...imsEntry.split('\n'));
     }
   }
@@ -3805,7 +3819,7 @@ export async function configureIms(
   // instance, so nothing here overwrites the whole options{} block anymore. We still
   // need our own dnsIp actually listened on, so merge it in via the same safe upsert
   // the BIND page's own UI uses, rather than replacing whatever's already configured.
-  writeListenOn([...readListenOn(), dnsIp]);
+  writeListenOn([...new Set([...readListenOn(), dnsIp, imsUeDnsIp(pcscfIp, dnsIp)])]);
 
   let namedLocalRaw  = fs.existsSync(`${HOST_BIND_DIR}/named.conf.local`)
     ? fs.readFileSync(`${HOST_BIND_DIR}/named.conf.local`, 'utf-8')

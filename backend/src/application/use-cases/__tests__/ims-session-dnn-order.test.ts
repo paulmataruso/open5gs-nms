@@ -1,6 +1,8 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import * as yaml from 'js-yaml';
 import {
-  orderSessionListDnnFirst, updateSmfImsSession, updateUpfImsSession,
+  orderSessionListDnnFirst, updateSmfImsSession, updateUpfImsSession, imsUeDnsIp,
 } from '../../../interfaces/rest/ims-controller';
 
 // Open5GS picks the FIRST session subnet whose dnn is empty OR equal to the
@@ -233,5 +235,26 @@ describe('IMS session pool ordering (dnn-specific before default)', () => {
       '    - subnet: 10.45.0.0/16', '      # note', '      gateway: 10.45.0.1',
       '', '  mtu: 1400',
     ]);
+  });
+});
+
+describe('IMS APN DNS handed to UEs (imsUeDnsIp)', () => {
+  type S = { dnn?: string; dns?: string[] };
+  const imsDns = (smf: string): string[] | undefined =>
+    (yaml.load(smf) as { smf: { session: S[] } }).smf.session.find(x => x.dnn === 'ims')?.dns;
+  it('is the BIND address when BIND has its own UE-reachable address', () => {
+    expect(imsDns(updateSmfImsSession(STOCK_SMF, '192.0.2.10', '192.0.2.53'))).toEqual(['192.0.2.53']);
+  });
+  it('falls back to the P-CSCF address when BIND is loopback-only (the fresh host)', () => {
+    expect(imsDns(updateSmfImsSession(STOCK_SMF, '192.0.2.10', '127.0.0.1'))).toEqual(['192.0.2.10']);
+    expect(imsUeDnsIp('192.0.2.10')).toBe('192.0.2.10');
+  });
+  it('re-points an existing IMS session when the DNS address changes', () => {
+    const once = updateSmfImsSession(STOCK_SMF, '192.0.2.10', '127.0.0.1');
+    expect(imsDns(updateSmfImsSession(once, '192.0.2.10', '192.0.2.53'))).toEqual(['192.0.2.53']);
+  });
+  it('configureIms makes BIND listen on whatever address it hands out', () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '../../../interfaces/rest/ims-controller.ts'), 'utf-8');
+    expect(src).toContain('writeListenOn([...new Set([...readListenOn(), dnsIp, imsUeDnsIp(pcscfIp, dnsIp)])]);');
   });
 });
