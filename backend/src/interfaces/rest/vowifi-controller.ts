@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { certNeedsIssueTest } from '../../domain/services/cert-san-check';
 import { spawn } from 'child_process';
 import { hostRepoDir } from '../../infrastructure/system/host-repo-dir';
 import * as fs from 'fs';
@@ -478,19 +479,30 @@ export function aaaConfigFile(opts: {
 // self-signed SAS/ACS certs (already accepted by real Sercomm/Baicells radios in
 // this specific deployment's configuration), but a real limitation worth surfacing,
 // not silently papered over (see integration plan §5.3's OPEN QUESTION).
-function epdgCertGenScript(epdgFqdn: string): string {
-  return `if [ ! -f ${VECTORCORE_EPDG_CONFIG_DIR}/certs/epdg.crt ]; then
-  mkdir -p ${VECTORCORE_EPDG_CONFIG_DIR}/certs
-  cd ${VECTORCORE_EPDG_CONFIG_DIR}/certs
+//
+// "Only if missing" was too narrow for the LEAF: the ePDG's name is derived from
+// SMF's Diameter realm, so the DNS/FQDN Migration Wizard (localdomain ->
+// epc.mncXXX.mccXXX.3gppnetwork.org) or a PLMN change renames it, and the
+// VectorCore ePDG refuses to start when its certificate's SAN does not cover
+// epdg.name -- a crash loop on every Configure after such a change. The leaf is
+// therefore re-issued whenever it does not match the current name; the CA is
+// kept, so anything that already trusts it keeps working.
+export function epdgCertGenScript(epdgFqdn: string, certDir = `${VECTORCORE_EPDG_CONFIG_DIR}/certs`): string {
+  return `mkdir -p ${certDir}
+cd ${certDir}
+if [ ! -f ca.crt ] || [ ! -f ca.key ]; then
   openssl genrsa -out ca.key 4096
   openssl req -x509 -new -nodes -key ca.key -sha256 -days 3650 -subj "/CN=open5gs-nms VectorCore ePDG Lab CA" -out ca.crt
+  rm -f epdg.crt
+fi
+if ${certNeedsIssueTest('epdg.crt', epdgFqdn)}; then
   openssl genrsa -out epdg.key 2048
   openssl req -new -key epdg.key -subj "/CN=${epdgFqdn}" -out epdg.csr
   openssl x509 -req -in epdg.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 -days 825 \\
     -extfile <(printf "subjectAltName=DNS:${epdgFqdn}\\nkeyUsage=critical,digitalSignature,keyEncipherment\\nextendedKeyUsage=serverAuth") -out epdg.crt
   rm -f epdg.csr
-  chmod 0640 ca.crt epdg.crt epdg.key
-fi`;
+fi
+chmod 0640 ca.crt epdg.crt epdg.key`;
 }
 
 export function vectorcoreEpdgUnit(opts: { easycore?: boolean } = {}): string {

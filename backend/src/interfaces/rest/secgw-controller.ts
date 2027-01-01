@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { certNeedsIssueTest } from '../../domain/services/cert-san-check';
 import { spawn, execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -568,6 +569,8 @@ async function readCertMeta(hostRealCertPath: string): Promise<{ certIssuedAt: s
 // incoming client certs) plus its own server cert+key. VoWiFi's single-leaf case didn't
 // need this distinction; SecGW's CA signs many client certs over the module's lifetime,
 // so keeping the signing key in a narrower-scope, NMS-owned directory is worth the split.
+// The server cert is re-issued when it no longer covers gatewayFqdn (derived from the
+// PLMN, so a PLMN change renames it), the same rule as the ePDG's certificate.
 function secgwCaAndServerCertGenScript(gatewayFqdn: string): string {
   return `mkdir -p ${SECGW_PKI_DIR} ${SWANCTL_X509_DIR} ${SWANCTL_X509CA_DIR} ${SWANCTL_PRIVATE_DIR}
 if [ ! -f ${SECGW_PKI_DIR}/ca.crt ]; then
@@ -576,7 +579,7 @@ if [ ! -f ${SECGW_PKI_DIR}/ca.crt ]; then
   openssl req -x509 -new -nodes -key ca.key -sha256 -days 3650 -subj "/CN=open5gs-nms SecGW CA" -out ca.crt
   chmod 0640 ca.key ca.crt
 fi
-if [ ! -f ${SWANCTL_X509_DIR}/server.crt ]; then
+if ${certNeedsIssueTest(`${SWANCTL_X509_DIR}/server.crt`, gatewayFqdn)}; then
   cd ${SECGW_PKI_DIR}
   openssl genrsa -out server.key 2048
   openssl req -new -key server.key -subj "/CN=${gatewayFqdn}" -out server.csr
