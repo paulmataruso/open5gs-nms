@@ -211,9 +211,19 @@ export async function persistNetplan(
   assertIface(iface);
   for (const ip of addresses) assertIp(ip);
 
-  const target = path.join(HOST_NETPLAN_DIR, AUTOCONFIG_NETPLAN_FILE);
+  return persistNetplanFile(AUTOCONFIG_NETPLAN_FILE, netplanDropIn(iface, addresses, prefix));
+}
+
+/**
+ * Writes one netplan drop-in and validates it with `netplan generate`, never
+ * `netplan apply` (see persistNetplan for why). Shared by the L2 secondary
+ * addresses and L3 mode's transit address.
+ */
+export async function persistNetplanFile(fileName: string, content: string): Promise<NetplanPersistResult> {
+  if (!/^[0-9A-Za-z._-]+\.yaml$/.test(fileName)) throw new Error(`Invalid netplan file name: ${fileName}`);
+  const target = path.join(HOST_NETPLAN_DIR, fileName);
   fs.mkdirSync(HOST_NETPLAN_DIR, { recursive: true });
-  fs.writeFileSync(target, netplanDropIn(iface, addresses, prefix), { encoding: 'utf-8', mode: 0o600 });
+  fs.writeFileSync(target, content, { encoding: 'utf-8', mode: 0o600 });
 
   try {
     await nsenter('netplan', ['generate'], 30000);
@@ -229,9 +239,9 @@ export async function persistNetplan(
   }
 }
 
-/** Removes the drop-in. Live addresses are untouched. */
-export function removeNetplanDropIn(): boolean {
-  const target = path.join(HOST_NETPLAN_DIR, AUTOCONFIG_NETPLAN_FILE);
+/** Removes a drop-in (the L2 one by default). Live addresses are untouched. */
+export function removeNetplanDropIn(fileName: string = AUTOCONFIG_NETPLAN_FILE): boolean {
+  const target = path.join(HOST_NETPLAN_DIR, fileName);
   if (!fs.existsSync(target)) return false;
   fs.unlinkSync(target);
   return true;

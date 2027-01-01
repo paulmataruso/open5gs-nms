@@ -21,10 +21,12 @@
  *     `DEFAULT_EPDG_IP` is the address BIND uses; SecGW's default gateway is
  *     the one ePDG actually runs on), which is precisely what allocating a
  *     real range avoids.
- *   - **`interfaceMode: 'existing'`**, because this feature binds service
- *     addresses on one real NIC. The alternative, `'dummy'`, creates a /32
- *     netdev and expects a routing protocol to carry it — the layer-3 design
- *     this is explicitly not.
+ *   - **`interfaceMode` follows the plan's mode.** Flat (L2) mode binds every
+ *     service address on one real NIC, so the modules run `'existing'`. L3
+ *     mode puts each address on its own /32 dummy that OSPF advertises, so
+ *     they run `'dummy'` — the module then owns its own interface (VoWiFi's
+ *     `dummy-epdg`, SecGW's `dummy-secgw`), under the same name L3 mode
+ *     created it with, and re-creates it on its own Configure and restore.
  */
 
 import type pino from 'pino';
@@ -64,6 +66,11 @@ export interface ModuleConfigResult {
   skipped?: boolean;
   error?: string;
   detail?: string;
+}
+
+/** The interface mode modules that own a bind address are configured with. */
+export function moduleInterfaceMode(plan: AutoconfigPlan): 'dummy' | 'existing' {
+  return plan.mode === 'l3' ? 'dummy' : 'existing';
 }
 
 /**
@@ -138,8 +145,9 @@ const CONFIGURATORS: Array<{
     run: async (plan) => {
       const epdgIp = planAddress(plan, 'epdg');
       if (!epdgIp) throw new Error('plan has no ePDG address');
-      await configureVowifi({ epdgIp, aaaListenIp: DEFAULT_AAA_LISTEN_IP, interfaceMode: 'existing' });
-      return `ePDG ${epdgIp} on the existing interface`;
+      const interfaceMode = moduleInterfaceMode(plan);
+      await configureVowifi({ epdgIp, aaaListenIp: DEFAULT_AAA_LISTEN_IP, interfaceMode });
+      return `ePDG ${epdgIp} ${interfaceMode === 'dummy' ? 'on dummy-epdg' : 'on the existing interface'}`;
     },
   },
   {
@@ -150,7 +158,10 @@ const CONFIGURATORS: Array<{
       // The pool is a single CIDR by design; the allocator guaranteed it is
       // aligned and entirely free, which is what makes it safe to hand one
       // address out of it per radio.
-      await configureSecgw({ gatewayIp, interfaceMode: 'existing', poolCidr: plan.secgwPoolCidr });
+      // configureSecgw() reports failure in its result rather than throwing,
+      // so the result has to be read or a failed Configure counts as done.
+      const r = await configureSecgw({ gatewayIp, interfaceMode: moduleInterfaceMode(plan), poolCidr: plan.secgwPoolCidr });
+      if (!r.success) throw new Error(r.error ?? 'SecGW Configure failed');
       return `gateway ${gatewayIp}, per-radio pool ${plan.secgwPoolCidr}`;
     },
   },

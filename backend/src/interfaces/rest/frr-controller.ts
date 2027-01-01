@@ -31,12 +31,16 @@ import { parseLiveRoutingProcess, ueNetworkStatementCommands } from '../../appli
 import {
   buildFrrConfig, liveProtocolOf, generateTransitNetplan, generateDummyNetplan,
   generateEigrpTransitConfig, DEFAULT_FRR_LOG_LEVEL, FRR_LOG_LEVELS,
-  mergeProtocolConfig, ospfPriority,
+  mergeProtocolConfig, ospfPriority, mappingCidr,
 } from '../../application/use-cases/frr/frr-config-generator';
 import type {
   UeSubnet, MigrationPhase, FrrLogLevel, Protocol, ServiceMapping, RouteFilter, MigrationState,
 } from '../../application/use-cases/frr/frr-config-generator';
 import { planUeNatRules, ueNatRuleArgs } from '../../application/use-cases/host-tuning';
+import {
+  parseLiveOspf, planIncrementalOspf, l3MigrationState, forbiddenL3ConfigLines, vtyshArgs,
+  type DesiredOspf,
+} from '../../application/use-cases/frr/autoconfig-ospf';
 import { asRecord } from '../../domain/services/json-shape';
 import { asyncRoute } from './middleware/async-route';
 
@@ -259,7 +263,7 @@ function syncOutFilterFromMappings(state: MigrationState): void {
   if (!state.routeFilters) return;
   const outFilter = state.routeFilters.find(f => f.direction === 'out' && f.action === 'permit');
   if (outFilter) {
-    outFilter.prefixes = state.serviceMappings.map(s => `${s.ip}/32`);
+    outFilter.prefixes = state.serviceMappings.map(mappingCidr);
   }
 }
 
@@ -387,6 +391,205 @@ async function writeGeneratedFrrConf(
   }
   fs.writeFileSync(HOST_FRR_CONF, config, 'utf-8');
   return true;
+}
+
+/**
+ * Builds and installs FRR from source with the given daemons enabled — the
+ * same shared script the FRR page's "Reinstall (Source)" tool uses. Exported
+ * for Auto-Configuration's L3 mode, so a fresh host gets FRR the same way the
+ * migration wizard gives it one rather than through a second install path.
+ */
+export async function installFrrFromSource(
+  daemonOverrides: Record<string, boolean>,
+  write: (s: string) => void,
+): Promise<void> {
+  write(`Building FRR (${DEFAULT_FRR_TAG}) from source — this can take several minutes...\n`);
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  const snapshotDir = `/etc/open5gs-nms/frr-migration-snapshots/${ts}`;
+  const script = buildFrrSourceScript({
+    targetTag: DEFAULT_FRR_TAG,
+    snapshotDir,
+    daemonOverrides,
+  });
+  const scriptHostDir = '/proc/1/root/opt/frr-build';
+  fs.mkdirSync(scriptHostDir, { recursive: true });
+  fs.writeFileSync(`${scriptHostDir}/run.sh`, script, { mode: 0o755 });
+
+  await new Promise<void>((resolve, reject) => {
+    const child = exec(`nsenter -t 1 -m -u -i -n -p -- bash /opt/frr-build/run.sh`, { maxBuffer: 1024 * 1024 * 64 });
+    child.stdout?.on('data', (d: Buffer) => write(d.toString()));
+    child.stderr?.on('data', (d: Buffer) => write(d.toString()));
+    child.on('close', code => code === 0 ? resolve() : reject(new Error(`build exited with code ${code} — see log above`)));
+  });
+}
+
+// ─── Auto-Configuration L3 mode ───────────────────────────────────────────────
+//
+// Lives here, not in the orchestrator, so it goes through this file's own
+// guarded write path (writeGeneratedFrrConf), state file and apply logic
+// rather than growing a second copy of any of them. The decisions are pure
+// and tested in application/use-cases/frr/autoconfig-ospf.ts.
+
+export interface AutoconfigOspfDecision {
+  /** fresh: nothing routing yet. incremental: ospfd running, add what is missing. */
+  method: 'fresh' | 'incremental' | 'unchanged' | 'refused' | 'not-installed';
+  refusals: string[];
+  /** incremental: the exact vtysh commands. */
+  commands: string[];
+  changes: string[];
+  /** fresh: the exact frr.conf that would be written. */
+  config?: string;
+}
+
+const L3_FRR_DAEMONS: Record<string, boolean> = { zebra: true, mgmtd: true, ospfd: true };
+
+/**
+ * What applying the plan to FRR would do, reading only.
+ *
+ * Shared by the dry-run endpoint and the real apply, so the preview is the
+ * decision the run will make rather than a second guess at it.
+ */
+export async function planAutoconfigOspf(
+  desired: DesiredOspf,
+  mgmtInterface: string | null,
+  uePools: string[],
+  withdraw: string[] = [],
+): Promise<AutoconfigOspfDecision> {
+  const { stdout: which } = await nsenter('which', ['vtysh']).catch(() => ({ stdout: '' }));
+  const fresh = (): Promise<AutoconfigOspfDecision> => freshDecision(desired, mgmtInterface, uePools);
+  if (!which.trim()) {
+    const d = await fresh();
+    return { ...d, method: d.method === 'refused' ? 'refused' : 'not-installed' };
+  }
+  const { stdout: running } = await nsenter('vtysh', ['-c', 'show running-config']).catch(() => ({ stdout: '' }));
+  const live = parseLiveOspf(running);
+  if (live.protocols.length === 0) return fresh();
+
+  let effectiveRid: string | null = null;
+  if (live.ospf) {
+    const { stdout } = await nsenter('vtysh', ['-c', 'show ip ospf json']).catch(() => ({ stdout: '' }));
+    try {
+      const rid = (JSON.parse(stdout || '{}') as Record<string, unknown>).routerId;
+      if (typeof rid === 'string' && rid !== '0.0.0.0') effectiveRid = rid;
+    } catch { /* no OSPF process answering */ }
+  }
+  const inc = planIncrementalOspf(desired, live, effectiveRid, withdraw);
+  if (inc.refusals.length > 0) return { method: 'refused', ...inc };
+  return { method: inc.commands.length > 0 ? 'incremental' : 'unchanged', ...inc };
+}
+
+async function freshDecision(
+  desired: DesiredOspf,
+  mgmtInterface: string | null,
+  uePools: string[],
+): Promise<AutoconfigOspfDecision> {
+  const state = l3MigrationState(loadState(), desired, mgmtInterface, new Date());
+  const config = await generateFrrConfig(state);
+  const bad = forbiddenL3ConfigLines(config, uePools);
+  if (!config.trim() || bad.length > 0) {
+    return {
+      method: 'refused', commands: [], changes: [], config,
+      refusals: bad.length > 0
+        ? [`the generated frr.conf contains lines L3 mode never writes: ${bad.join('; ')}`]
+        : ['the generated frr.conf was empty'],
+    };
+  }
+  return { method: 'fresh', refusals: [], commands: [], changes: desired.advertised.map(p => `+ ${p}`), config };
+}
+
+/**
+ * Applies the plan to FRR. Never restarts a router that is already routing:
+ * an existing ospfd is only ever changed incrementally over vtysh, and a
+ * restart happens only on the fresh path, where no routing process exists yet.
+ */
+export async function applyAutoconfigOspf(
+  desired: DesiredOspf,
+  mgmtInterface: string | null,
+  uePools: string[],
+  withdraw: string[],
+  write: (s: string) => void = () => {},
+): Promise<{ ok: boolean; method: AutoconfigOspfDecision['method']; detail: string }> {
+  let decision = await planAutoconfigOspf(desired, mgmtInterface, uePools, withdraw);
+
+  if (decision.method === 'not-installed') {
+    await installFrrFromSource(L3_FRR_DAEMONS, write);
+    decision = await planAutoconfigOspf(desired, mgmtInterface, uePools, withdraw);
+  }
+  if (decision.method === 'refused') {
+    return { ok: false, method: 'refused', detail: `left FRR unchanged: ${decision.refusals.join('; ')}` };
+  }
+  if (decision.method === 'unchanged') {
+    return { ok: true, method: 'unchanged', detail: 'FRR already advertises every planned prefix' };
+  }
+
+  if (decision.method === 'incremental') {
+    await nsenter('vtysh', vtyshArgs(decision.commands), 60000);
+    await nsenter('vtysh', ['-c', 'write memory'], 60000);
+    // Record it for the FRR page, but only when the stored state is not
+    // describing some other protocol — that stale-state case is exactly what
+    // frrRegenerationBlocker() exists for, and it is not ours to overwrite.
+    const prev = loadState();
+    if (!prev.protocol || prev.protocol === 'ospf') {
+      const next = l3MigrationState(prev, desired, mgmtInterface, new Date());
+      // Incremental path: the live router was not rendered from state, so the
+      // stored UE subnets (if any) describe it and are left as they were.
+      next.ueSubnets = prev.ueSubnets;
+      saveState(next);
+    }
+  } else {
+    const state = l3MigrationState(loadState(), desired, mgmtInterface, new Date());
+    saveState(state);
+    if (fs.existsSync(HOST_DAEMONS)) {
+      let d = fs.readFileSync(HOST_DAEMONS, 'utf-8');
+      for (const [name, enabled] of Object.entries(L3_FRR_DAEMONS)) d = ensureDaemonLine(d, name, enabled);
+      fs.writeFileSync(HOST_DAEMONS, d, 'utf-8');
+    }
+    if (!await writeGeneratedFrrConf(state, decision.config ?? '', write)) {
+      return { ok: false, method: 'fresh', detail: 'the guarded frr.conf write refused (see backend log)' };
+    }
+    await nsenterSvc('systemctl', ['enable', 'frr']).catch(() => {});
+    // A restart, deliberately: ospfd is being enabled for the first time and
+    // a reload cannot start a daemon. There is no routing process yet, so
+    // there is no adjacency to disturb.
+    await applyFrrConf(write, { forceRestart: true, reason: 'first-time ospfd enable; nothing was routing' });
+  }
+
+  // Verify against the router, not the exit codes.
+  let missing: string[] = [];
+  for (let i = 0; i < 15; i++) {
+    const { stdout } = await nsenter('vtysh', ['-c', 'show running-config']).catch(() => ({ stdout: '' }));
+    const live = parseLiveOspf(stdout);
+    const have = new Set(live.networks.map(n => n.cidr));
+    missing = [...desired.advertised, desired.transitNetwork].filter(p => !have.has(p));
+    if (live.ospf && missing.length === 0) break;
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  if (missing.length > 0) {
+    return { ok: false, method: decision.method, detail: `FRR does not show ${missing.join(', ')} after applying` };
+  }
+  return {
+    ok: true,
+    method: decision.method,
+    detail: `${decision.method === 'fresh' ? 'ospfd enabled with' : 'added incrementally (vtysh + write memory):'} ` +
+      `${decision.changes.length} change(s) — ${decision.changes.join(', ')}`,
+  };
+}
+
+/**
+ * Withdraws prefixes an earlier L3 run advertised (a switch back to flat
+ * mode). Incremental and removal-only: `no network` for each one the live
+ * process really has, then `write memory`. Returns what it did.
+ */
+export async function withdrawAutoconfigOspf(prefixes: string[]): Promise<string> {
+  const { stdout } = await nsenter('vtysh', ['-c', 'show running-config']).catch(() => ({ stdout: '' }));
+  const live = parseLiveOspf(stdout);
+  if (!live.ospf) return 'no OSPF process; nothing to withdraw';
+  const want = new Set(prefixes);
+  const cmds = live.networks.filter(n => want.has(n.cidr)).map(n => `no network ${n.cidr} area ${n.area}`);
+  if (cmds.length === 0) return 'nothing to withdraw';
+  await nsenter('vtysh', vtyshArgs(['configure terminal', 'router ospf', ...cmds, 'exit', 'end']), 60000);
+  await nsenter('vtysh', ['-c', 'write memory'], 60000);
+  return `withdrew ${cmds.length} prefix(es)`;
 }
 
 // ─── Parsers ──────────────────────────────────────────────────────────────────
@@ -764,24 +967,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       const { stdout: which } = await nsenter('which', ['vtysh']).catch(() => ({ stdout: '' }));
 
       if (!which.trim()) {
-        write(`Building FRR (${DEFAULT_FRR_TAG}) from source — this can take several minutes...\n`);
-        const ts = new Date().toISOString().replace(/[:.]/g, '-');
-        const snapshotDir = `/etc/open5gs-nms/frr-migration-snapshots/${ts}`;
-        const script = buildFrrSourceScript({
-          targetTag: DEFAULT_FRR_TAG,
-          snapshotDir,
-          daemonOverrides,
-        });
-        const scriptHostDir = '/proc/1/root/opt/frr-build';
-        fs.mkdirSync(scriptHostDir, { recursive: true });
-        fs.writeFileSync(`${scriptHostDir}/run.sh`, script, { mode: 0o755 });
-
-        await new Promise<void>((resolve, reject) => {
-          const child = exec(`nsenter -t 1 -m -u -i -n -p -- bash /opt/frr-build/run.sh`, { maxBuffer: 1024 * 1024 * 64 });
-          child.stdout?.on('data', (d: Buffer) => write(d.toString()));
-          child.stderr?.on('data', (d: Buffer) => write(d.toString()));
-          child.on('close', code => code === 0 ? resolve() : reject(new Error(`build exited with code ${code} — see log above`)));
-        });
+        await installFrrFromSource(daemonOverrides, write);
       } else {
         write('FRR already installed — enabling daemons and (re)starting.\n');
         if (fs.existsSync(HOST_DAEMONS)) {

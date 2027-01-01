@@ -691,6 +691,12 @@ async function findInterfaceForIp(ip: string): Promise<string | null> {
 // strongSwan installs for the negotiated CHILD_SA intercepts it and encrypts/tunnels
 // it to the radio's real address instead of ever actually transmitting on that
 // interface's L2. Confirmed live 2026-08-12 with a real Baicells eNB.
+//
+// Auto-Configuration's routed (L3) mode is the one deliberate exception: it carries
+// the pool on its own dummy (`dummy-secgwpool`) and advertises it as one OSPF prefix,
+// so a tunnel whose `extraLocalCidrs` reach past this host still gets its return
+// traffic back here. It does not change anything below. This route still replaces the
+// connected one, and ospfd advertises the interface's prefix either way.
 async function ensurePoolRoute(poolCidr: string, gatewayIp: string): Promise<void> {
   const iface = await findInterfaceForIp(gatewayIp);
   if (!iface) return;
