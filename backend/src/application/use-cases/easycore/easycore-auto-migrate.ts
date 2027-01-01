@@ -246,8 +246,13 @@ export class EasycoreAutoMigrator {
       ...(prev && samePins ? prev : this.newJob(prev?.trigger ?? 'auto')),
       stagingAttempts: samePins && prev ? prev.stagingAttempts : 0,
     };
+    // A retry reuses the job for the same pins (its staging-attempt count),
+    // but not the last attempt's outcome: a stale cleanup/finishedAt made a
+    // running retry read as finished and cleaned up.
     delete base.failure;
     delete base.waitingReason;
+    delete base.cleanup;
+    delete base.finishedAt;
     if (pre.exitCode !== 0) {
       const reason = (pre.stdout + pre.stderr).trim().split('\n').slice(-4).join('; ');
       this.save({ ...base, phase: 'waiting', waitingReason: `pre-flight: ${reason}` });

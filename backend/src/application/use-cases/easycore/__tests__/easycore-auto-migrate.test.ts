@@ -215,7 +215,7 @@ describe('EasycoreAutoMigrator', () => {
   });
 
   it('does not migrate again a host rolled back by hand, until started from the API', async () => {
-    const done: MigrationJob = { phase: 'done', pinsKey: 'p1', trigger: 'auto', startedAt: 't', updatedAt: 't', stagingAttempts: 1, backupDir: '/var/backups/x' };
+    const done: MigrationJob = { phase: 'done', pinsKey: 'p1', trigger: 'auto', startedAt: 't', updatedAt: 't', stagingAttempts: 1, backupDir: '/var/backups/x', finishedAt: 't', cleanup: { ok: true, at: 't' } };
     const h = fakeHost({ job: done });
     h.files.set(MIGRATION_ROLLBACK_MARKER, 't\n');
     const m = new EasycoreAutoMigrator(h.deps, logger);
@@ -227,10 +227,18 @@ describe('EasycoreAutoMigrator', () => {
     await m.run(false);
     expect(h.launched).toEqual([]);
     expect((await m.status()).reason).toContain('rolled back to the stock core by hand');
-    // ...and an operator's explicit start migrates it.
+    // ...and an operator's explicit start migrates it, as a fresh attempt.
+    const starts: (MigrationJob | null)[] = [];
+    const { deps } = h;
+    const save = (p: string, c: string): void => { h.files.set(p, c); };
+    deps.writeHostFile = (p, c): void => { if (p === MIGRATION_JOB_FILE) starts.push(JSON.parse(c) as MigrationJob); save(p, c); };
     await m.run(true);
     expect(h.launched).toEqual(['stage', 'cutover', 'remove-stock']);
     expect(h.job()?.phase).toBe('done');
+    const staging = starts.find(j => j?.phase === 'staging');
+    expect(staging?.failure).toBeUndefined();
+    expect(staging?.finishedAt).toBeUndefined();
+    expect(staging?.cleanup).toBeUndefined();
   });
 
   it('treats a by-hand rollback with no job record (a hand migration) the same way', async () => {
