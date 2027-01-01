@@ -17,6 +17,7 @@ import { copySubscriberProfile, copiedValueConflict } from './copySubscriberProf
 import { useCopyToClipboard } from '../../hooks/useCopyToClipboard';
 import { activateOnKey, useEscapeKey } from '../../hooks/useKeyboardA11y';
 import { generateICCID, decodeICCID, randomHex, generateIMSI } from './sim-identity';
+import { IMS_SESSION_TEMPLATE } from './ims-session-template';
 
 const CUSTOM_DNN = '__custom__';
 
@@ -402,31 +403,6 @@ const DEFAULT_PCC_RULE: PccRule = {
     mbr: { downlink: { value: 128, unit: 1 }, uplink: { value: 128, unit: 1 } },
     gbr: { downlink: { value: 128, unit: 1 }, uplink: { value: 128, unit: 1 } },
   },
-};
-
-const IMS_SESSION_TEMPLATE: SubscriberSession = {
-  name: 'ims',
-  type: 1,
-  ambr: { uplink: { value: 1530, unit: 1 }, downlink: { value: 3850, unit: 1 } },
-  qos: { index: 5, arp: { priority_level: 1, pre_emption_capability: 1, pre_emption_vulnerability: 1 } },
-  pcc_rule: [
-    {
-      qos: {
-        index: 1,
-        arp: { priority_level: 2, pre_emption_capability: 2, pre_emption_vulnerability: 2 },
-        mbr: { downlink: { value: 128, unit: 1 }, uplink: { value: 128, unit: 1 } },
-        gbr: { downlink: { value: 128, unit: 1 }, uplink: { value: 128, unit: 1 } },
-      },
-    },
-    {
-      qos: {
-        index: 2,
-        arp: { priority_level: 4, pre_emption_capability: 2, pre_emption_vulnerability: 2 },
-        mbr: { downlink: { value: 128, unit: 1 }, uplink: { value: 128, unit: 1 } },
-        gbr: { downlink: { value: 128, unit: 1 }, uplink: { value: 128, unit: 1 } },
-      },
-    },
-  ],
 };
 
 const SUBSCRIBER_STATUS_OPTIONS = [
