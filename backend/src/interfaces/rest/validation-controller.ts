@@ -26,6 +26,7 @@ import { ipToNum, numToIp, cidrRange } from '../../domain/services/ip-utils';
 import { killStrayQciHwTestProcesses } from '../../application/use-cases/ran/qci-hw-test-runner';
 import { resetQciHwTestRunningFlag } from './qci-hw-test-controller';
 import { asyncRoute } from './middleware/async-route';
+import { linkValidationSubsToOcs, unlinkValidationSubFromOcs } from './validation-ocs';
 
 const moduleLogger = pino({ name: 'validation-controller' });
 
@@ -1147,6 +1148,7 @@ export async function safeDeleteTestImsi(
     return false;
   }
   await subscriberRepo.delete(imsi);
+  await unlinkValidationSubFromOcs(imsi);
   return true;
 }
 
@@ -1659,6 +1661,8 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
           }
         }
         step(session, `All ${totalUes} subscribers created successfully`, logger);
+        const ocsLink = await linkValidationSubsToOcs(session.imsis);
+        if (ocsLink) step(session, ocsLink, logger);
         broadcast('session', { id: sessionId, status: 'provisioning', ueStatuses: session.ueStatuses, logs: session.logs });
 
         // ── Step 6: Write radio node configs ──
