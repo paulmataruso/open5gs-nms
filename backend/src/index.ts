@@ -159,6 +159,7 @@ import { createPstnRouter, readPstnState } from './interfaces/rest/pstn-controll
 import { createAsterisk2gRouter } from './interfaces/rest/asterisk-2g-controller';
 import { createHnbgwRouter, loadHnbgwState } from './interfaces/rest/hnbgw-controller';
 import { createOcsRouter } from './interfaces/rest/ocs-controller';
+import { realignOcsAfterRealmChange } from './application/use-cases/ocs/ocs-realm-realign';
 import { createChargingPlansRouter } from './interfaces/rest/charging-plans-controller';
 import { createBindRouter } from './interfaces/rest/bind-controller';
 import { createValidationRouter } from './interfaces/rest/validation-controller';
@@ -596,6 +597,7 @@ async function main() {
     configRepo,
     auditLogger,
     logger,
+    realignOcsAfterRealmChange,
   );
   const plmnMigrationUseCase = new PlmnMigrationUseCase(
     hostExecutor,
