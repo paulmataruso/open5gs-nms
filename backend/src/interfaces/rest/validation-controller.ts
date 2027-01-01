@@ -1150,6 +1150,36 @@ export async function safeDeleteTestImsi(
   return true;
 }
 
+class SessionStoppedError extends Error {}
+
+export function isSessionStopped(session: { status: string }): boolean {
+  return session.status === 'stopping' || session.status === 'stopped';
+}
+
+/**
+ * Provisioning runs detached and Stop does not cancel it (an srsRAN image
+ * build alone can take 20+ minutes), so the task checks before each step that
+ * starts something: a stopped session must not go on to launch containers.
+ */
+function throwIfStopped(session: { id: string; status: string }): void {
+  if (isSessionStopped(session)) throw new SessionStoppedError(`session ${session.id} was stopped`);
+}
+
+/**
+ * Undo what a provisioning task created AFTER its session was stopped:
+ * containers and dummy interfaces (named per session). Never subscribers --
+ * stopSession() removed those, and their IMSIs may belong to a newer session.
+ */
+export async function cleanupAfterStoppedProvisioning(
+  session: { containers: string[]; dummyInterfaces: string[] },
+  deps: { kill: (name: string) => Promise<void>; deleteIface: (name: string) => Promise<void> },
+): Promise<void> {
+  for (const name of session.containers) { try { await deps.kill(name); } catch { /* ok */ } }
+  for (const name of session.dummyInterfaces) { try { await deps.deleteIface(name); } catch { /* ok */ } }
+  session.containers = [];
+  session.dummyInterfaces = [];
+}
+
 async function stopSession(
   session: Session,
   subscriberRepo: ISubscriberRepository,
@@ -1685,11 +1715,13 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
         const logs4gDir = path.join(sessionDir, 'logs4g');
         const capacity = detectHostCapacity();
         const budget   = computeResourceBudget(capacity, enable5G, enable4G);
+        throwIfStopped(session);
         step(session, `Host capacity: ${capacity.cores} cores / ${capacity.totalMemGB.toFixed(1)}GB RAM — ` +
           `budget 5G=${budget.cpus5G}cpu/${budget.mem5GGB}GB, 4G=${budget.cpus4G}cpu/${budget.mem4GGB}GB`, logger);
 
         if (enable5G) {
           const name = `ue-val-5g-${sessionId}`;
+          throwIfStopped(session);
           step(session, `Starting 5G container: ${name}`, logger);
           try {
             await dockerRun([
@@ -1714,6 +1746,7 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
 
         if (enable4G) {
           const name = `ue-val-4g-${sessionId}`;
+          throwIfStopped(session);
           step(session, `Starting 4G container: ${name}`, logger);
           try {
             await dockerRun([
@@ -1736,6 +1769,7 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
           }
         }
 
+        throwIfStopped(session);
         session.status = 'running';
         step(session, 'All containers running — monitoring UE attach...', logger);
         persistSession(session);
@@ -1744,6 +1778,17 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
         startPolling(session, logger);
 
       } catch (err) {
+        if (isSessionStopped(session)) {
+          // Stopped while provisioning: stopSession() already removed this
+          // session's subscribers, and those IMSIs may since have been handed
+          // to a NEWER session (allocation reuses the lowest free block).
+          // Deleting them again here is what removed a running session's
+          // subscribers mid-test. Only what this task itself created after
+          // the stop is ours to undo.
+          logger.info({ sessionId, err: String(err) }, 'Provisioning ended after the session was stopped');
+          await cleanupAfterStoppedProvisioning(session, { kill: dockerKill, deleteIface: deleteDummyInterface });
+          return;
+        }
         const msg = String(err);
         session.status = 'failed';
         session.error  = msg;
