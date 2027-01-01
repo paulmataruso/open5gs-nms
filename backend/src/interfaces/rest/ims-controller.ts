@@ -32,7 +32,7 @@ import { safeNsenter } from '../../infrastructure/system/safe-nsenter';
 import { asyncRoute } from './middleware/async-route';
 import { asRecord } from '../../domain/services/json-shape';
 import { upsertNamedZone, removeNamedZone, removeNamedZonesByPrefix } from '../../domain/services/named-conf-zones';
-import { upsertZoneRecordLine } from '../../domain/services/bind-zone-records';
+import { upsertZoneRecordLine, zoneForFqdn, upsertMarkedHostsLine } from '../../domain/services/bind-zone-records';
 import { readStack, type StackName } from '../../domain/services/easycore-stack';
 import {
   easycorePcscfIncludeCfg, easycoreIcscfIncludeCfg, easycoreScscfIncludeCfg,
@@ -533,14 +533,39 @@ function readMccMnc(): { mcc: string; mnc: string } {
 // other module sharing this same BIND instance. Best-effort/non-fatal if the
 // epc zone doesn't exist yet (BIND never installed, or the Migration Wizard
 // never run) — same graceful-degrade convention as secgw's own upsert.
-async function upsertOcsDnsRecord(mcc: string, mnc: string, ocsIp: string): Promise<void> {
-  const zonePath = `${HOST_BIND_ZONES_DIR}/${deriveEpcDomain(mcc, mnc)}.zone`;
-  if (!fs.existsSync(zonePath)) return;
-  const raw = fs.readFileSync(zonePath, 'utf-8');
-  const updated = upsertZoneRecordLine(raw, 'ocs', ocsIp);
-  if (updated === raw) return;
-  fs.writeFileSync(zonePath, updated, 'utf-8');
-  await nsenter('rndc', ['reload']).catch(() => {});
+//
+// The record must be for OCS's REAL Origin-Host, which is what the S-CSCF's
+// <Peer FQDN> names. It used to be written as `ocs` in the EPC zone
+// unconditionally, which only matches when the Origin-Host happens to be
+// `ocs.epc.<plmn>`: on a host that never ran the Migration Wizard SMF's realm
+// is `localdomain`, so OCS is `ocs.localdomain`, no zone covers it, cdp logs
+// "Peer not connected to ocs.localdomain" and every IMS call fails with 402
+// before it is routed. When no served zone covers the name, an /etc/hosts
+// line is the fallback (the same mechanism the HSS peer uses, step 9).
+const OCS_HOSTS_MARKER = 'open5gs-nms: OCS Diameter peer (S-CSCF Ro)';
+
+async function upsertOcsDnsRecord(originHost: string, ocsIp: string): Promise<void> {
+  const zoneFiles = fs.existsSync(HOST_BIND_ZONES_DIR)
+    ? fs.readdirSync(HOST_BIND_ZONES_DIR).filter(f => f.endsWith('.zone'))
+    : [];
+  const target = zoneForFqdn(originHost, zoneFiles.map(f => f.replace(/\.zone$/, '')));
+  const hostsPath = '/proc/1/root/etc/hosts';
+  const hostsRaw = fs.existsSync(hostsPath) ? fs.readFileSync(hostsPath, 'utf-8') : '';
+  if (target) {
+    const zonePath = `${HOST_BIND_ZONES_DIR}/${target.zone}.zone`;
+    const raw = fs.readFileSync(zonePath, 'utf-8');
+    const updated = upsertZoneRecordLine(raw, target.label, ocsIp);
+    if (updated !== raw) {
+      fs.writeFileSync(zonePath, updated, 'utf-8');
+      await nsenter('rndc', ['reload']).catch(() => {});
+    }
+    // A fallback line from an earlier run would shadow the zone; drop it.
+    const cleaned = hostsRaw.split('\n').filter(l => !l.trimEnd().endsWith(`# ${OCS_HOSTS_MARKER}`)).join('\n');
+    if (cleaned !== hostsRaw) fs.writeFileSync(hostsPath, cleaned, 'utf-8');
+    return;
+  }
+  const updated = upsertMarkedHostsLine(hostsRaw, ocsIp, originHost, OCS_HOSTS_MARKER);
+  if (updated !== hostsRaw) fs.writeFileSync(hostsPath, updated, 'utf-8');
 }
 
 // The IP to register as S-CSCF's trusted OCS Diameter client identity.
@@ -3321,6 +3346,29 @@ export type ImsConfigureFullInput = ImsConfigureInput & { mcc: string; mnc: stri
  * resolveDefaultPcscfIp() instead, and rtpEngineIp/dnsIp are derived from it
  * and from BIND's own listen-on list respectively.
  */
+/**
+ * How configureIms() brings each IMS unit up: `restart`, or `enable --now`.
+ *
+ * `enable --now` is a no-op on a unit that is already running, so any unit
+ * whose config file Configure REWRITES and which reads that file only at
+ * startup must be restarted, or a re-Configure leaves the old process serving
+ * the old config while the run reports success.
+ *
+ * The four CSCFs were already on this list (cdp never hot-reloads its peers).
+ * rtpengine-daemon was not, and it reads `interface`/`listen-ng` from
+ * rtpengine.conf once at startup: a re-Configure or an IP Plan apply that moved
+ * rtpEngineIp rewrote rtpengine.conf and P-CSCF's `rtpengine_sock`, then left
+ * rtpengine listening on the OLD address, so P-CSCF had no reachable media
+ * relay for any call (found on a stock host, 2027-01-01).
+ */
+const IMS_RESTART_ON_CONFIGURE: ReadonlySet<string> = new Set([
+  'kamailio-icscf', 'kamailio-scscf', 'kamailio-pcscf', 'kamailio-smsc', 'rtpengine-daemon',
+]);
+
+export function imsConfigureStartAction(unit: string): 'restart' | 'enable-now' {
+  return IMS_RESTART_ON_CONFIGURE.has(unit) ? 'restart' : 'enable-now';
+}
+
 export const IMS_CONFIGURE_DEFAULTS = {
   pcscfPort: 5060,
   icscfIp: '127.0.1.1',
@@ -3767,7 +3815,7 @@ export async function configureIms(
       scscfIp, imsDomain,
       ocsPeer: ocsPeerInfo ? { fqdn: ocsPeerInfo.originHost, port: ocsPeerInfo.port } : undefined,
     }), 'utf-8');
-  if (ocsPeerInfo) await upsertOcsDnsRecord(mcc, mnc, ocsPeerInfo.bindIp);
+  if (ocsPeerInfo) await upsertOcsDnsRecord(ocsPeerInfo.originHost, ocsPeerInfo.bindIp);
 
   // 3b. SMSC config — Kamailio SMS center on port 7090
   const smscIp = pcscfIp; // SMSC runs on same host as P-CSCF
@@ -4021,7 +4069,6 @@ export async function configureIms(
   // Confirmed live: this caused kamailio-icscf to keep running without a DefaultRoute
   // entry (cdp's "Empty routing table" error) after a Configure re-run that fixed
   // icscf.xml — enable+restart for these four instead of enable --now.
-  const kamailioCscfServices = new Set(['kamailio-icscf', 'kamailio-scscf', 'kamailio-pcscf', 'kamailio-smsc']);
   const svcs = ['bind9', 'mariadb', 'redis-server', 'pyhss-hss', 'pyhss-api', 'pyhss-diameter', 'pyhss-metrics',
                 'rtpengine-daemon', 'kamailio-icscf', 'kamailio-scscf', 'kamailio-pcscf', 'kamailio-smsc'];
   // Collected rather than thrown immediately — a restart failing partway through this
@@ -4031,7 +4078,7 @@ export async function configureIms(
   // of the previous behavior of silently returning success either way.
   const serviceFailures: string[] = [];
   for (const svc of svcs) {
-    if (kamailioCscfServices.has(svc)) {
+    if (imsConfigureStartAction(svc) === 'restart') {
       await nsenter('systemctl', ['enable', svc]).catch(() => {});
       await nsenter('systemctl', ['restart', svc]).catch(() => {});
     } else {
@@ -4142,6 +4189,14 @@ export async function setSmsDeliveryMode(mode: 'sgs' | 'ims' | 'vectorcore'): Pr
 // deliberate operator action point where silent degradation would hide a
 // real problem instead of surfacing it. Turning it OFF never depends on OCS
 // at all, so the feature can always be disabled even if OCS itself is down.
+/** Whether the saved IMS state has S-CSCF voice charging (Ro) switched on. */
+export function isVoiceChargingEnabled(): boolean {
+  try {
+    if (!fs.existsSync(HOST_IMS_STATE)) return false;
+    return (JSON.parse(fs.readFileSync(HOST_IMS_STATE, 'utf-8')) as ImsState).voiceChargingEnabled === true;
+  } catch { return false; }
+}
+
 export async function setVoiceChargingEnabled(enabled: boolean): Promise<void> {
   if (!fs.existsSync(HOST_IMS_STATE)) {
     throw new Error('IMS is not configured yet — configure IMS first');
@@ -4172,7 +4227,7 @@ export async function setVoiceChargingEnabled(enabled: boolean): Promise<void> {
       scscfIp, imsDomain,
       ocsPeer: ocsPeerInfo ? { fqdn: ocsPeerInfo.originHost, port: ocsPeerInfo.port } : undefined,
     }), 'utf-8');
-  if (ocsPeerInfo) await upsertOcsDnsRecord(state.config.mcc, state.config.mnc, ocsPeerInfo.bindIp);
+  if (ocsPeerInfo) await upsertOcsDnsRecord(ocsPeerInfo.originHost, ocsPeerInfo.bindIp);
   await nsenter('systemctl', ['restart', 'kamailio-scscf']);
 
   state.voiceChargingEnabled = enabled && !!ocsPeerInfo;

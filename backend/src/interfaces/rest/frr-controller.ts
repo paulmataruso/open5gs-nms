@@ -144,8 +144,19 @@ export function protocolConfigError(cfg: unknown): string | null {
   const c = cfg as Record<string, unknown>;
   if (c.protocol === 'ospf') {
     try { ospfPriority(c.priority); } catch (e) { return (e as Error).message; }
+    if (c.routerId !== undefined && !isRouterIdOrBlank(c.routerId)) {
+      return `OSPF router ID must be a dotted IPv4 address (got ${JSON.stringify(c.routerId)})`;
+    }
   }
   return null;
+}
+
+function isRouterIdOrBlank(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  const t = v.trim();
+  if (t === '') return true;
+  const parts = t.split('.');
+  return parts.length === 4 && parts.every(p => /^\d{1,3}$/.test(p) && Number(p) <= 255);
 }
 
 /** Store priority as a number; drop a blank one so the merge keeps the stored value. */
@@ -154,6 +165,9 @@ export function normaliseProtocolConfig(cfg: Record<string, unknown> | null): Re
   const out = { ...cfg };
   const p = ospfPriority(out.priority);
   if (p === undefined) delete out.priority; else out.priority = p;
+  // Same rule for the router ID: blank means "not set here", keep the stored one.
+  if (typeof out.routerId === 'string' && out.routerId.trim()) out.routerId = out.routerId.trim();
+  else delete out.routerId;
   return out;
 }
 
@@ -190,7 +204,7 @@ export async function waitForServiceAddresses(
   for (let i = 0; i < tries; i++) {
     const out = await readAddrs();
     // Whole-address match: 10.0.71.5 must not be satisfied by 10.0.71.50.
-    missing = mappings.filter(svc => !new RegExp(`inet ${svc.ip.replace(/\./g, '\\.')}/`).test(out));
+    missing = missingServiceAddresses(mappings, out);
     if (missing.length === 0) return [];
     await sleep(1000);
   }
@@ -520,6 +534,68 @@ function parseRoutes(raw: string): RouteEntry[] {
 }
 
 // ─── Router ───────────────────────────────────────────────────────────────────
+
+/** Service mappings whose address is not (yet) on any interface, per `ip -o -4 addr show`. */
+export function missingServiceAddresses(mappings: ServiceMapping[], ipOut: string): ServiceMapping[] {
+  const present = new Set(Array.from(ipOut.matchAll(/\binet (\d+\.\d+\.\d+\.\d+)\//g), m => m[1]));
+  return mappings.filter(m => !present.has(m.ip));
+}
+
+/**
+ * Management addresses that appear in a ROUTE the routing protocol carries,
+ * per `vtysh -c "show ip route"`.
+ *
+ * This used to be a plain substring test over the whole output, which every
+ * DHCP-addressed host fails: the kernel default route is rendered as
+ * `K>* 0.0.0.0/0 [0/100] via 172.16.0.1, eth0, src <mgmt-ip>`, so the wizard
+ * reported the management address as advertised and could not proceed.
+ * Kernel, connected and local routes are the host's own view, and a `via` or
+ * `src` address is a next hop or source, not a destination, so neither is
+ * advertisement; only a destination prefix on a protocol route counts.
+ */
+export function mgmtIpsInRoutes(mgmtIps: string[], showIpRoute: string): string[] {
+  const dests: string[] = [];
+  for (const line of showIpRoute.split('\n')) {
+    const m = /^([A-Za-z])[>*= ]*\s*(\d+\.\d+\.\d+\.\d+)\/(\d+)/.exec(line.trim());
+    if (!m || 'KCL'.includes(m[1])) continue;
+    dests.push(`${m[2]}/${m[3]}`);
+  }
+  const toInt = (ip: string): number => ip.split('.').reduce((a, o) => ((a << 8) | Number(o)) >>> 0, 0);
+  return mgmtIps.filter((ip) => dests.some((d) => {
+    const [net, len] = d.split('/');
+    const bits = Number(len);
+    if (bits === 0) return false; // a default route covers everything and says nothing
+    const mask = bits >= 32 ? 0xffffffff : (~((1 << (32 - bits)) - 1)) >>> 0;
+    return ((toInt(ip) & mask) >>> 0) === ((toInt(net) & mask) >>> 0);
+  }));
+}
+
+/**
+ * Prefixes this router originates into OSPF, from
+ * `show ip ospf database router self-originate` (stub links: `Net:` + dotted
+ * `Network Mask:`) and `... external self-originate` (`Link State ID: X
+ * (External Network Number)` + `Network Mask: /N`). Returned as CIDRs.
+ *
+ * This is where a leaked management subnet actually shows up: the host's own
+ * route table lists it as connected whether or not it is advertised.
+ */
+export function ospfSelfOriginatedPrefixes(lsdb: string): string[] {
+  const out: string[] = [];
+  let pending: string | null = null;
+  const dottedToLen = (m: string): number => m.split('.').reduce((n, o) => n + (Number(o) >>> 0).toString(2).split('').filter(b => b === '1').length, 0);
+  for (const raw of lsdb.split('\n')) {
+    const line = raw.trim();
+    const net = /^\(Link ID\) Net:\s*(\d+\.\d+\.\d+\.\d+)/.exec(line)
+      ?? /^Link State ID:\s*(\d+\.\d+\.\d+\.\d+)\s*\(External Network Number\)/.exec(line);
+    if (net) { pending = net[1]; continue; }
+    const mask = /Network Mask:\s*(?:\/(\d+)|(\d+\.\d+\.\d+\.\d+))/.exec(line);
+    if (mask && pending) {
+      out.push(`${pending}/${mask[1] ?? dottedToLen(mask[2])}`);
+      pending = null;
+    }
+  }
+  return out;
+}
 
 export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger): Router {
   const router = Router();
@@ -938,6 +1014,13 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       // Also check vtysh routing table
       const { stdout: frrRoutes } = await nsenter('vtysh', ['-c', 'show ip route']).catch(() => ({ stdout: '' }));
       const combined = kernelRoutes + '\n' + frrRoutes;
+      // What OSPF really originates, for the management-leak check below.
+      const ospfLsdb = state.protocol === 'ospf'
+        ? await Promise.all([
+          nsenter('vtysh', ['-c', 'show ip ospf database router self-originate']).catch(() => ({ stdout: '' })),
+          nsenter('vtysh', ['-c', 'show ip ospf database external self-originate']).catch(() => ({ stdout: '' })),
+        ]).then(([r, x]) => ({ router: r.stdout, external: x.stdout }))
+        : null;
 
       const missing = state.serviceMappings.filter(s => !combined.includes(s.ip));
 
@@ -950,10 +1033,13 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
             .filter((a) => a.family === 'inet')
             .map((a) => a.local)
             .filter((ip): ip is string => ip !== undefined);
-          const ospfSelf = state.protocol === 'ospf'
-            ? (await nsenter('vtysh', ['-c', 'show ip ospf database router self-originate']).catch(() => ({ stdout: '' }))).stdout
-            : null;
-          const leaked = mgmtIps.filter((ip) => managementAddressAdvertised(ip, frrRoutes, ospfSelf));
+          // OSPF: only what this router itself originates (router + external
+          // LSAs) -- learned routes from the upstream are not our advertisement.
+          // Other protocols: protocol routes in the RIB, never K/C/L lines.
+          const leaked = ospfLsdb !== null
+            ? mgmtIps.filter((ip) => managementAddressAdvertised(ip, '', ospfLsdb.router)
+                || mgmtIpsInRoutes([ip], ospfSelfOriginatedPrefixes(ospfLsdb.router + '\n' + ospfLsdb.external).map(p => `O>* ${p}`).join('\n')).length > 0)
+            : mgmtIpsInRoutes(mgmtIps, frrRoutes);
           if (leaked.length > 0) {
             return res.status(400).json({ success: false, error: `Management IP ${leaked[0]} is being advertised via FRR — check passive-interface config.` });
           }

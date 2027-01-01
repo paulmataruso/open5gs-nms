@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { startStoppedDependents } from '../../domain/services/systemd-dependents';
 import { exec, execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
@@ -50,6 +51,24 @@ const MSC_VTY_PORT = 4254;
 // interpolated into a shell string — so command/VTY injection isn't possible
 // even from attacker-controlled `text`. Runs inside the host netns via nsenter
 // since the VTY only binds a host-local IP unreachable from inside this container.
+/**
+ * Whether osmo-msc accepted a VTY `subscriber msisdn ... sms ... send` command.
+ *
+ * The osmo VTY answers every refusal on a line starting with `%` -- including
+ * `% No subscriber found for msisdn N`, the usual answer for a subscriber that
+ * is not attached (not in the VLR). The old check matched only three specific
+ * `%` messages, so that one was reported as a successful send while nothing was
+ * queued.
+ */
+export function vtySendSmsResult(output: string): { ok: boolean; error?: string } {
+  const refusal = output.split(/\r?\n/).map(l => l.trim()).find(l => l.startsWith('%'));
+  if (refusal) return { ok: false, error: refusal.replace(/^%\s*/, '') };
+  if (/Connection refused|Traceback/i.test(output)) {
+    return { ok: false, error: 'could not reach the osmo-msc VTY' };
+  }
+  return { ok: true };
+}
+
 const VTY_SEND_SMS_SCRIPT = `
 import socket, sys, time
 host, port, to, frm, text = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
@@ -1110,7 +1129,7 @@ export function createSmsRouter(
         10000,
       );
       const output = (stdout + stderr).trim();
-      const ok = !/% ?Unknown command|%Command incomplete|Connection refused|Traceback/i.test(output);
+      const { ok, error } = vtySendSmsResult(output);
 
       await auditLogger.log({
         action:  'sms_send_test',
@@ -1118,7 +1137,7 @@ export function createSmsRouter(
         details: `to=${to} from=${from} len=${text.length} ok=${ok}`,
         success: ok,
       });
-      res.json({ success: ok, output });
+      res.json(ok ? { success: true, output } : { success: false, error, output });
     } catch (err) {
       await auditLogger.log({ action: 'sms_send_test', user, details: String(err), success: false });
       logger.error({ err: String(err) }, 'sms send-test error');
@@ -1139,8 +1158,10 @@ export function createSmsRouter(
       for (const svc of ['osmo-stp', 'osmo-hlr', 'osmo-msc']) {
         await nsenter('systemctl', ['enable', '--now', svc]);
       }
-      await auditLogger.log({ action: 'sms_start', user, details: 'osmocom services started + enabled at boot', success: true });
-      res.json({ success: true, message: 'Osmocom services started.' });
+      // Stop took osmo-hnbgw / osmo-sip-connector down with them (Requires=).
+      const dependents = await startStoppedDependents(['osmo-stp', 'osmo-hlr', 'osmo-msc'], (a) => nsenter('systemctl', a));
+      await auditLogger.log({ action: 'sms_start', user, details: `osmocom services started + enabled at boot${dependents.length ? `; restarted ${dependents.join(', ')}` : ''}`, success: true });
+      res.json({ success: true, message: 'Osmocom services started.', dependentsStarted: dependents });
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }

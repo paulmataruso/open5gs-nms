@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { startStoppedDependents } from '../../domain/services/systemd-dependents';
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
@@ -551,8 +552,10 @@ export function createHnbgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
     const user = req.user?.username ?? 'unknown';
     try {
       for (const unit of [HNBGW_MGW_UNIT, 'osmo-hnbgw']) await nsenter('systemctl', ['start', unit]);
-      await auditLogger.log({ action: 'hnbgw_start', user, details: 'hnbgw services started', success: true });
-      res.json({ success: true });
+      // Stop took the test HNB (osmo-hnodeb, Requires=osmo-hnbgw) down too.
+      const dependents = await startStoppedDependents([HNBGW_MGW_UNIT, 'osmo-hnbgw'], (a) => nsenter('systemctl', a));
+      await auditLogger.log({ action: 'hnbgw_start', user, details: `hnbgw services started${dependents.length ? `; restarted ${dependents.join(', ')}` : ''}`, success: true });
+      res.json({ success: true, dependentsStarted: dependents });
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }

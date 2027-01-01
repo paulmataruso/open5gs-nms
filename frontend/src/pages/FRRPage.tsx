@@ -343,6 +343,7 @@ function PhaseCard({ title, description, phase, current, acting, canRun, onRun,
 
 function ProtocolForm({ protocol, eigrpAs, setEigrpAs, eigrpPeer, setEigrpPeer,
   ospfArea, setOspfArea, ospfNetType, setOspfNetType, ospfMethod, setOspfMethod, ospfPriority, setOspfPriority,
+  ospfRouterId, setOspfRouterId,
   bgpLocal, setBgpLocal, bgpPeer, setBgpPeer, bgpPeerIp, setBgpPeerIp, bgpHop, setBgpHop, bgpNHS, setBgpNHS }: any) {
   return (
     <div className="bg-nms-bg border border-nms-border rounded-lg p-4 space-y-3">
@@ -374,6 +375,15 @@ function ProtocolForm({ protocol, eigrpAs, setEigrpAs, eigrpPeer, setEigrpPeer,
             DR/BDR election priority on the transit interface (0–255). 0 keeps this host out of the
             DR and BDR roles, which is right for a core that only advertises its own service addresses.
             Applying a change re-runs the election on the segment; adjacencies are not reset.
+          </p>
+          <div><label className="nms-label" htmlFor="ospf-router-id">Router ID</label>
+            <input id="ospf-router-id" value={ospfRouterId} placeholder="e.g. transit address"
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setOspfRouterId(e.target.value)} className="nms-input font-mono text-sm"
+              aria-describedby="ospf-router-id-help" />
+          </div>
+          <p id="ospf-router-id-help" className="col-span-full text-xs text-nms-text-dim">
+            A dotted IPv4 identifier, usually this host&apos;s transit address. Left blank, FRR picks the
+            highest interface address, which changes as service addresses are added.
           </p>
         </div>
       )}
@@ -1183,6 +1193,7 @@ export function FRRPage() {
   // 0 = never DR/BDR. The live value read back from running-config replaces
   // this default once FRR is detected, so an existing deployment shows what it runs.
   const [ospfPriority, setOspfPriority] = useState('0');
+  const [ospfRouterId, setOspfRouterId] = useState('');
   const [bgpLocal,    setBgpLocal]    = useState('65001');
   const [bgpPeer,     setBgpPeer]     = useState('65000');
   const [bgpPeerIp,   setBgpPeerIp]   = useState('');
@@ -1198,6 +1209,7 @@ export function FRRPage() {
     if (parsed.redistributeMethod) setOspfMethod(parsed.redistributeMethod);
     // `!== undefined`, not truthiness: 0 is the value that matters most here.
     if (parsed.priority !== undefined) setOspfPriority(String(parsed.priority));
+    if (parsed.routerId !== undefined) setOspfRouterId(String(parsed.routerId));
     if (parsed.localAs) setBgpLocal(String(parsed.localAs));
     if (parsed.peerAs) setBgpPeer(String(parsed.peerAs));
     if (parsed.peerIp) { setBgpPeerIp(parsed.peerIp); setEigrpPeer(parsed.peerIp); }
@@ -1247,7 +1259,7 @@ export function FRRPage() {
 
   const buildProtocolConfig = () => {
     if (protocol === 'eigrp') return { protocol: 'eigrp', as: parseInt(eigrpAs), peerIp: eigrpPeer, mgmtInterface: mgmtIface };
-    if (protocol === 'ospf')  return { protocol: 'ospf', area: ospfArea, networkType: ospfNetType, priority: ospfPriority.trim(), passiveInterfaces: [mgmtIface].filter(Boolean), redistributeMethod: ospfMethod };
+    if (protocol === 'ospf')  return { protocol: 'ospf', area: ospfArea, networkType: ospfNetType, priority: ospfPriority.trim(), routerId: ospfRouterId.trim(), passiveInterfaces: [mgmtIface].filter(Boolean), redistributeMethod: ospfMethod };
     return { protocol: 'bgp', localAs: parseInt(bgpLocal), peerAs: parseInt(bgpPeer), peerIp: bgpPeerIp, ebgpMultihop: parseInt(bgpHop), nextHopSelf: bgpNHS };
   };
 
@@ -1318,6 +1330,7 @@ export function FRRPage() {
   const protoFormProps = {
     protocol, eigrpAs, setEigrpAs, eigrpPeer, setEigrpPeer,
     ospfArea, setOspfArea, ospfNetType, setOspfNetType, ospfMethod, setOspfMethod, ospfPriority, setOspfPriority,
+    ospfRouterId, setOspfRouterId,
     bgpLocal, setBgpLocal, bgpPeer, setBgpPeer, bgpPeerIp, setBgpPeerIp, bgpHop, setBgpHop, bgpNHS, setBgpNHS,
   };
 

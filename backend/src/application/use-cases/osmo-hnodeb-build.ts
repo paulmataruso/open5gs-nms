@@ -74,12 +74,15 @@ mkdir -p ${BUILD_WORKDIR}
 echo "==STEP:installing_apt_deps=="
 start_heartbeat
 apt-get update -qq
-# Same dependency set as osmo-hnbgw (shared upstream libs) — confirmed live
-# 2026-09-13 by a real successful build at tag ${HNODEB_TAG}.
+# The osmo-hnbgw set plus what configure.ac at ${HNODEB_TAG} also checks for:
+# libosmoabis + libosmotrau (libosmo-abis-dev), libosmo-netif and libasn1c.
+# libosmo-abis-dev was missing here and the build only ever passed on hosts
+# where something else had already installed it; the last two came from the
+# osmo-hnbgw build and are listed so this script does not depend on it.
 apt-get install -y \\
   build-essential autotools-dev dh-autoreconf pkg-config libsctp-dev \\
   libosmocore-dev libosmo-sigtran-dev libosmo-ranap-dev libosmo-hnbap-dev \\
-  libosmo-rua-dev libosmo-sabp-dev
+  libosmo-rua-dev libosmo-sabp-dev libosmo-abis-dev libosmo-netif-dev osmo-libasn1c-dev
 stop_heartbeat
 
 echo "==STEP:cloning=="

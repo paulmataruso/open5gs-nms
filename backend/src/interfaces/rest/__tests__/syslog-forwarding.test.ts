@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+  resolveGenieacsLogHostDir,
   generateRsyslogConf,
   parseTarget,
   isValidSyslogHost,
@@ -8,6 +9,10 @@ import {
 } from '../syslog-controller';
 import type { SyslogTarget } from '../syslog-controller';
 import { OPEN5GS_DAEMON_SERVICES } from '../../../domain/interfaces/config-repository';
+
+// Deterministic on any host: without this the directory would be derived from
+// a running open5gs-nms-backend container, which CI does not have.
+process.env.GENIEACS_LOG_HOST_DIR = '/srv/open5gs-nms/genieacs/logs';
 
 /**
  * generateRsyslogConf() builds /etc/rsyslog.d/71-open5gs-nms-forward.conf on
@@ -272,5 +277,25 @@ describe('configureSyslog refuses a bad host before touching the host', () => {
     const probe = src.indexOf("nsenter('which', ['rsyslogd'])");
     expect(guard).toBeGreaterThan(-1);
     expect(probe).toBeGreaterThan(guard);
+  });
+});
+
+describe('resolveGenieacsLogHostDir', () => {
+  // The GenieACS logs live under the compose project's own directory, which is
+  // wherever the operator cloned the repo. A hardcoded /DOCKER/open5gs-nms path
+  // (one development host) silently forwarded nothing on every other host.
+  it('derives the directory from the compose project dir when nothing is set', () => {
+    expect(resolveGenieacsLogHostDir(undefined, '/opt/open5gs-nms')).toBe('/opt/open5gs-nms/genieacs/logs');
+    expect(resolveGenieacsLogHostDir('', '/srv/nms/')).toBe('/srv/nms/genieacs/logs');
+  });
+  it('an explicit GENIEACS_LOG_HOST_DIR wins', () => {
+    expect(resolveGenieacsLogHostDir('/data/acs-logs/', '/opt/open5gs-nms')).toBe('/data/acs-logs');
+  });
+  it('returns null rather than guessing when the project dir is unknown', () => {
+    expect(resolveGenieacsLogHostDir(undefined, null)).toBeNull();
+  });
+  it('docker-compose.yml no longer pins a host-specific path', () => {
+    const compose = fs.readFileSync(path.resolve(__dirname, '../../../../../docker-compose.yml'), 'utf-8');
+    expect(compose).not.toMatch(/GENIEACS_LOG_HOST_DIR=\//);
   });
 });

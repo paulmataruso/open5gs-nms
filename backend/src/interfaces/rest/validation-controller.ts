@@ -354,11 +354,22 @@ export async function dockerImageExists(image: string): Promise<boolean> {
 // needs real headroom above that, not just "a few minutes". Matches this
 // project's other genuinely-slow-first-run timeouts (see nginx.conf's
 // dedicated 1800s install/uninstall regex, FRR source-build).
-export async function dockerBuild(tag: string, contextDir: string): Promise<void> {
-  await execFileAsync('docker', ['build', '-t', tag, contextDir], {
+//
+// Single-flight per tag. Stopping a session does not cancel a build already
+// under way, so a session started while a previous one was still building ran
+// a SECOND from-source build of the same image alongside the first: two
+// multi-core compiles on the host carrying the live core, for one image.
+const inflightBuilds = new Map<string, Promise<void>>();
+
+export function dockerBuild(tag: string, contextDir: string): Promise<void> {
+  const running = inflightBuilds.get(tag);
+  if (running) return running;
+  const build = execFileAsync('docker', ['build', '-t', tag, contextDir], {
     timeout: 1_800_000,
     maxBuffer: 50 * 1024 * 1024,
-  });
+  }).then(() => undefined).finally(() => { inflightBuilds.delete(tag); });
+  inflightBuilds.set(tag, build);
+  return build;
 }
 
 // ─── Config inference ──────────────────────────────────────────────────────
@@ -432,6 +443,24 @@ function readYaml<TDoc extends YamlDocumentCommon>(file: string): TDoc | null {
   }
 }
 
+/**
+ * The DNNs an smf.yaml `session` list serves, in the order a test UE should
+ * prefer them.
+ *
+ * A session entry with no `dnn` is Open5GS's catch-all pool -- stock
+ * smf.yaml's 10.45.0.0/16 has none -- and it is reported as `internet`, the
+ * same name `subnets` already gives it. Dropping it instead (the old
+ * behaviour) made the first EXPLICITLY named DNN the default, and on any host
+ * with the IMS module that is `ims`: every validation UE then attached to the
+ * IMS pool, the one DNN that carries no internet traffic. `ims` is therefore
+ * never preferred over a data DNN.
+ */
+export function sessionDnns(sessions: Array<{ dnn?: string }>): string[] {
+  if (sessions.length === 0) return ['internet'];
+  const all = [...new Set(sessions.map(entry => entry.dnn || 'internet'))];
+  return [...all.filter(d => d !== 'ims'), ...all.filter(d => d === 'ims')];
+}
+
 export function inferConfig(): InferredConfig {
   const at = (name: string): string => path.join(OPEN5GS_DIR, name);
   const amf  = readYaml<AmfYamlDocument>(at('amf.yaml'))?.amf ?? {};
@@ -497,9 +526,7 @@ export function inferConfig(): InferredConfig {
   }));
 
   const smfSessions: YamlSession[] = smf.session ?? [];
-  const dnns: string[] = smfSessions.length > 0
-    ? [...new Set(smfSessions.map(entry => entry.dnn).filter((d): d is string => Boolean(d)))]
-    : ['internet'];
+  const dnns: string[] = sessionDnns(smfSessions);
 
   const subnets: DnnSubnet[] = smfSessions
     .filter((entry): entry is YamlSession & { subnet: string } => Boolean(entry.subnet))
@@ -519,9 +546,7 @@ export function inferConfig(): InferredConfig {
   const mmeCode = Number(gummei.mme_code ?? 1);
 
   const pgwSessions: YamlSession[] = pgwc.session ?? pgwc.subnet ?? smfSessions;
-  const apns: string[] = pgwSessions.length > 0
-    ? [...new Set(pgwSessions.map(entry => entry.dnn).filter((d): d is string => Boolean(d)))]
-    : dnns;
+  const apns: string[] = pgwSessions.length > 0 ? sessionDnns(pgwSessions) : dnns;
 
   return { plmn, amfIp, upfIp, tac5g, slices, dnns, subnets, mmeIp, tac4g, mmeGroupId, mmeCode, apns };
 }
@@ -1125,6 +1150,36 @@ export async function safeDeleteTestImsi(
   return true;
 }
 
+class SessionStoppedError extends Error {}
+
+export function isSessionStopped(session: { status: string }): boolean {
+  return session.status === 'stopping' || session.status === 'stopped';
+}
+
+/**
+ * Provisioning runs detached and Stop does not cancel it (an srsRAN image
+ * build alone can take 20+ minutes), so the task checks before each step that
+ * starts something: a stopped session must not go on to launch containers.
+ */
+function throwIfStopped(session: { id: string; status: string }): void {
+  if (isSessionStopped(session)) throw new SessionStoppedError(`session ${session.id} was stopped`);
+}
+
+/**
+ * Undo what a provisioning task created AFTER its session was stopped:
+ * containers and dummy interfaces (named per session). Never subscribers --
+ * stopSession() removed those, and their IMSIs may belong to a newer session.
+ */
+export async function cleanupAfterStoppedProvisioning(
+  session: { containers: string[]; dummyInterfaces: string[] },
+  deps: { kill: (name: string) => Promise<void>; deleteIface: (name: string) => Promise<void> },
+): Promise<void> {
+  for (const name of session.containers) { try { await deps.kill(name); } catch { /* ok */ } }
+  for (const name of session.dummyInterfaces) { try { await deps.deleteIface(name); } catch { /* ok */ } }
+  session.containers = [];
+  session.dummyInterfaces = [];
+}
+
 async function stopSession(
   session: Session,
   subscriberRepo: ISubscriberRepository,
@@ -1660,11 +1715,13 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
         const logs4gDir = path.join(sessionDir, 'logs4g');
         const capacity = detectHostCapacity();
         const budget   = computeResourceBudget(capacity, enable5G, enable4G);
+        throwIfStopped(session);
         step(session, `Host capacity: ${capacity.cores} cores / ${capacity.totalMemGB.toFixed(1)}GB RAM — ` +
           `budget 5G=${budget.cpus5G}cpu/${budget.mem5GGB}GB, 4G=${budget.cpus4G}cpu/${budget.mem4GGB}GB`, logger);
 
         if (enable5G) {
           const name = `ue-val-5g-${sessionId}`;
+          throwIfStopped(session);
           step(session, `Starting 5G container: ${name}`, logger);
           try {
             await dockerRun([
@@ -1689,6 +1746,7 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
 
         if (enable4G) {
           const name = `ue-val-4g-${sessionId}`;
+          throwIfStopped(session);
           step(session, `Starting 4G container: ${name}`, logger);
           try {
             await dockerRun([
@@ -1711,6 +1769,7 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
           }
         }
 
+        throwIfStopped(session);
         session.status = 'running';
         step(session, 'All containers running — monitoring UE attach...', logger);
         persistSession(session);
@@ -1719,6 +1778,17 @@ export function createValidationRouter(subscriberRepo: ISubscriberRepository, lo
         startPolling(session, logger);
 
       } catch (err) {
+        if (isSessionStopped(session)) {
+          // Stopped while provisioning: stopSession() already removed this
+          // session's subscribers, and those IMSIs may since have been handed
+          // to a NEWER session (allocation reuses the lowest free block).
+          // Deleting them again here is what removed a running session's
+          // subscribers mid-test. Only what this task itself created after
+          // the stop is ours to undo.
+          logger.info({ sessionId, err: String(err) }, 'Provisioning ended after the session was stopped');
+          await cleanupAfterStoppedProvisioning(session, { kill: dockerKill, deleteIface: deleteDummyInterface });
+          return;
+        }
         const msg = String(err);
         session.status = 'failed';
         session.error  = msg;

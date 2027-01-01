@@ -146,3 +146,33 @@ export function preservableZoneLines(existing: string, ownedNames: Iterable<stri
   }
   return kept;
 }
+
+/**
+ * Where an A record for `fqdn` belongs among the zones BIND serves: the
+ * longest zone name that `fqdn` sits under, and the owner name relative to
+ * it. Null when no served zone covers it (e.g. `ocs.localdomain`).
+ */
+export function zoneForFqdn(fqdn: string, zoneNames: string[]): { zone: string; label: string } | null {
+  const name = fqdn.toLowerCase().replace(/\.$/, '');
+  let best: { zone: string; label: string } | null = null;
+  for (const z of zoneNames) {
+    const zone = z.toLowerCase().replace(/\.$/, '');
+    if (!zone || !name.endsWith(`.${zone}`)) continue;
+    const label = name.slice(0, -(zone.length + 1));
+    if (!best || zone.length > best.zone.length) best = { zone, label };
+  }
+  return best;
+}
+
+/**
+ * Put exactly one `/etc/hosts` line carrying `marker` (as a trailing comment),
+ * mapping `fqdn` to `ip`. A previous line with the same marker is replaced, so
+ * a renamed FQDN does not leave the old name behind; other lines are untouched.
+ */
+export function upsertMarkedHostsLine(raw: string, ip: string, fqdn: string, marker: string): string {
+  const tag = `# ${marker}`;
+  const line = `${ip}  ${fqdn}  ${tag}`;
+  const kept = raw.split('\n').filter(l => !l.trimEnd().endsWith(tag));
+  while (kept.length && kept[kept.length - 1] === '') kept.pop();
+  return `${kept.join('\n')}\n${line}\n`;
+}

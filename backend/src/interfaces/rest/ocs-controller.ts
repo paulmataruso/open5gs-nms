@@ -251,6 +251,44 @@ function defaultRealm(): string {
   return `epc.mnc${mnc.padStart(3, '0')}.mcc${mcc}.3gppnetwork.org`;
 }
 
+/**
+ * OCS's Diameter Origin-Realm and Origin-Host for a Configure run.
+ *
+ * SMF's own realm wins over a saved one. SMF addresses every Gy CCR to its own
+ * realm (see readSmfDiameterRealmFromText()), so an OCS left in any other realm
+ * gets 3002 on every CCR-Initial, and SMF tears down every 4G PDN session. The
+ * saved realm used to win, which is how that happened after the DNS/FQDN
+ * Migration Wizard: it moves smf.conf from `localdomain` to the PLMN realm and
+ * every later Configure re-applied the old one. An explicit input still wins.
+ *
+ * The host follows the realm when it was the derived `ocs.<realm>`, and is kept
+ * as is when an operator chose a different name.
+ */
+export function resolveOcsIdentity(
+  input: { originHost?: string; originRealm?: string },
+  existing: { originHost?: string; originRealm?: string } | null,
+  smfRealm: string | null,
+  fallbackRealm: string,
+): { originHost: string; originRealm: string } {
+  const originRealm = input.originRealm || smfRealm || existing?.originRealm || fallbackRealm;
+  if (input.originHost) return { originHost: input.originHost, originRealm };
+  const savedHost = existing?.originHost;
+  const savedWasDerived = !savedHost || savedHost === `ocs.${existing?.originRealm ?? ''}`;
+  return { originHost: savedWasDerived ? `ocs.${originRealm}` : savedHost, originRealm };
+}
+
+/**
+ * Whether a Configure run would now give OCS a different Diameter identity than
+ * the one it is running with (SMF's realm moved). Null when OCS is not set up.
+ */
+export function ocsIdentityDrift(): { from: string; to: string } | null {
+  const existing = readState();
+  if (!existing || !resolveActiveRelease()) return null;
+  const next = resolveOcsIdentity({}, existing, readSmfDiameterRealm(), stateDefaults().originRealm);
+  if (next.originHost === existing.originHost && next.originRealm === existing.originRealm) return null;
+  return { from: `${existing.originHost} (${existing.originRealm})`, to: `${next.originHost} (${next.originRealm})` };
+}
+
 function stateDefaults(): OcsState {
   const realm = defaultRealm();
   return {
@@ -919,8 +957,7 @@ export async function configureOcs(
     const state: OcsState = {
       bindIp: input.bindIp || existing?.bindIp || DEFAULT_BIND_IP,
       httpPort: input.httpPort || existing?.httpPort || DEFAULT_HTTP_PORT,
-      originHost: input.originHost || existing?.originHost || stateDefaults().originHost,
-      originRealm: input.originRealm || existing?.originRealm || stateDefaults().originRealm,
+      ...resolveOcsIdentity(input, existing, readSmfDiameterRealm(), stateDefaults().originRealm),
       defaultOfferId: input.defaultOfferId !== undefined ? (input.defaultOfferId || undefined) : existing?.defaultOfferId,
       installedWithVersion: existing?.installedWithVersion,
     };
