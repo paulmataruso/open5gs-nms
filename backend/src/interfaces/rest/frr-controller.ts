@@ -157,6 +157,23 @@ export function normaliseProtocolConfig(cfg: Record<string, unknown> | null): Re
   return out;
 }
 
+/** Poll `ip addr` for up to `tries` seconds; returns the mappings still missing. */
+export async function waitForServiceAddresses(
+  mappings: ServiceMapping[], tries = 15,
+  readAddrs: () => Promise<string> = () => nsenter('ip', ['addr', 'show']).then(r => r.stdout).catch(() => ''),
+  sleep: (ms: number) => Promise<void> = ms => new Promise(r => setTimeout(r, ms)),
+): Promise<ServiceMapping[]> {
+  let missing = mappings;
+  for (let i = 0; i < tries; i++) {
+    const out = await readAddrs();
+    // Whole-address match: 10.0.71.5 must not be satisfied by 10.0.71.50.
+    missing = mappings.filter(svc => !new RegExp(`inet ${svc.ip.replace(/\./g, '\\.')}/`).test(out));
+    if (missing.length === 0) return [];
+    await sleep(1000);
+  }
+  return missing;
+}
+
 /**
  * True once the migration wizard has itself written a routing config (its
  * neighbour step). Before that, a route filter or an advertised dummy is only
@@ -852,8 +869,11 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
     try {
       fs.writeFileSync('/proc/1/root/etc/netplan/61-open5gs-dummies.yaml', generateDummyNetplan(state.serviceMappings), { encoding: 'utf-8', mode: 0o600 });
       await nsenter('netplan', ['apply']);
-      const { stdout: ipOut } = await nsenter('ip', ['addr', 'show']);
-      const missing = state.serviceMappings.filter(svc => !ipOut.includes(svc.ip));
+      // netplan apply returns before networkd has created the dummy devices
+      // and assigned their addresses -- the transit step waits for the same
+      // reason. Checking once, immediately, failed every fresh run with all
+      // five dummies reported missing while `ip addr` showed them a moment later.
+      const missing = await waitForServiceAddresses(state.serviceMappings);
       if (missing.length > 0) throw new Error(`Missing: ${missing.map(m => m.dummyName).join(', ')}`);
 
       // Now that VSIs exist, write the full FRR config with network statements for each /32
