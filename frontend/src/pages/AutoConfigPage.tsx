@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Settings, Zap, AlertCircle, FileText, List, Globe, Network } from 'lucide-react';
+import { Settings, Zap, AlertCircle, FileText, List, Globe, Network, Route } from 'lucide-react';
+import { FRR_INITIAL_TAB_KEY } from '../components/frr/routed-deployment-form';
 import { autoConfigApi, AutoConfigInput, AutoConfigResult, PlmnConfig, configApi } from '../api';
 import { DiffViewer } from '../components/DiffViewer';
 import { PlmnInput } from '../components/config/PlmnInput';
@@ -14,7 +15,7 @@ import { firstAddress, firstOf } from '../components/config/editors/address-fiel
 
 type Tab = 'open5gs' | 'ip-plan' | 'plmn-migration';
 
-export const AutoConfigPage: React.FC = () => {
+export const AutoConfigPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNavigate }) => {
   const [activeTab, setActiveTab] = useState<Tab>('open5gs');
   const [loading, setLoading] = useState(false);
   const [initializing, setInitializing] = useState(true);
@@ -286,6 +287,16 @@ export const AutoConfigPage: React.FC = () => {
           <h1 className="text-2xl font-semibold font-display text-nms-text">Auto Configuration</h1>
           <p className="text-sm text-nms-text-dim mt-1">Network auto-configuration and device provisioning</p>
         </div>
+        {onNavigate && (
+          <button
+            type="button"
+            onClick={() => { try { sessionStorage.setItem(FRR_INITIAL_TAB_KEY, 'routed'); } catch { /* storage unavailable */ } onNavigate('frr'); }}
+            className="nms-btn-ghost text-sm flex items-center gap-2 border border-nms-border shrink-0"
+            title="Build a routed (L3) host from one management interface and one service subnet — no flat stage"
+          >
+            <Route className="w-4 h-4" aria-hidden="true" /> New routed deployment
+          </button>
+        )}
       </div>
 
       {/* Tabs */}

@@ -47,7 +47,7 @@ import {
 } from '../../../infrastructure/network/secondary-address';
 import { detectMainInterface } from '../../../infrastructure/network/main-interface';
 import { nsenter, deleteDummyInterface } from '../../../infrastructure/network/dummy-interface';
-import { readAutoconfigMode, readAutoconfigL3Env, parseCidr, networkOf } from '../../../domain/services/autoconfig-l3';
+import { readAutoconfigMode, readAutoconfigL3Env, parseCidr, networkOf, effectiveTransitInterface } from '../../../domain/services/autoconfig-l3';
 import { prepareL3Network } from './autoconfig-l3-network';
 import { hostL3WritePort } from './autoconfig-l3-host-port';
 import { withdrawAutoconfigOspf } from '../../../interfaces/rest/frr-controller';
@@ -133,11 +133,15 @@ export function l3RequestFromEnv(
   const env = readAutoconfigL3Env(envRaw);
   const was = manifest.request.l3;
   const sub = env.serviceSubnet ? parseCidr(env.serviceSubnet) : null;
+  // Single-NIC: an empty transit interface means the management interface,
+  // which is what the manifest recorded as interfaceName.
+  const transitInterface = effectiveTransitInterface(env, envRaw.AUTOCONFIG_INTERFACE?.trim() || manifest.interfaceName) ?? '';
   return {
     startIp: '', gateway: '', prefix: 32, secgwPoolSize: env.secgwPoolSize, mode: 'l3',
     l3: {
+      ...(env.singleNic ? { singleNic: true as const } : {}),
       serviceSubnet: sub ? networkOf(sub.ip, sub.prefix) : (env.serviceSubnet ?? ''),
-      transitInterface: env.transitInterface ?? '',
+      transitInterface,
       transitAddress: env.transitAddress ?? was?.transitAddress ?? '',
       ospfArea: env.ospfArea,
       ospfPriority: Number(env.ospfPriority),
@@ -158,9 +162,24 @@ export class AutoconfigOrchestrator {
     private readonly mongoUri: string,
     private readonly logger: pino.Logger,
     private readonly auditLogger: IAuditLogger,
-    private readonly env: Record<string, string | undefined> = process.env,
+    private readonly baseEnv: Record<string, string | undefined> = process.env,
     private readonly plmnMigration?: PlmnMigrationUseCase,
   ) {}
+
+  /**
+   * The env of the run in progress: `.env` (baseEnv) unless the run was
+   * started from the NMS with settings of its own, in which case those are
+   * merged over it for that run only. process.env is never written, so a
+   * later boot-time run still reads `.env` alone.
+   */
+  private runEnv: Record<string, string | undefined> | null = null;
+  private runOverrides: Record<string, string> | null = null;
+  private get env(): Record<string, string | undefined> { return this.runEnv ?? this.baseEnv; }
+
+  /** Marks a request as started from the NMS, so the manifest records where its settings came from. */
+  private withOrigin(request: AutoconfigManifest['request']): AutoconfigManifest['request'] {
+    return this.runOverrides ? { ...request, origin: 'ui', overrides: { ...this.runOverrides } } : request;
+  }
 
   getRunState(): AutoconfigRunState { return this.state; }
 
@@ -192,15 +211,29 @@ export class AutoconfigOrchestrator {
    * operator wondering why an enabled feature reports `idle`.
    */
   bootRunSkippable(): { skip: boolean; reason?: string } {
-    const mode = readAutoconfigMode(this.env);
+    // Always `.env`: this is the BOOT question, never the current UI run's.
+    const baseEnv = this.baseEnv;
+    const recorded = readManifest();
+    if (recorded?.request.origin === 'ui') {
+      // A deployment configured from the NMS page carries settings `.env`
+      // does not have. Re-planning it from `.env` on a reboot would
+      // re-address a working deployment, so a boot run leaves it alone.
+      return {
+        skip: true,
+        reason: `the deployment was configured from the NMS at ${recorded.appliedAt} with its own settings, so a boot run ` +
+          'does not re-plan it from .env. Start a run from the Auto-Configuration page to change it, or POST ' +
+          '/api/autoconfig/start with no body to go back to the .env settings.',
+      };
+    }
+    const mode = readAutoconfigMode(baseEnv);
     if (mode.error) return { skip: false };
     if (mode.mode === 'l3') {
-      const manifest = readManifest();
+      const manifest = recorded;
       if (!manifest) return { skip: false };
-      const r = canSkipBootRun(manifest, l3RequestFromEnv(this.env, manifest), manifest.interfaceName);
+      const r = canSkipBootRun(manifest, l3RequestFromEnv(baseEnv, manifest), manifest.interfaceName);
       return r.skip ? { skip: true, reason: r.reason } : { skip: false };
     }
-    const env = readAutoconfigEnv(this.env);
+    const env = readAutoconfigEnv(baseEnv);
     if (!env.startIp || !env.gateway || !env.subnet) return { skip: false };
     const prefix = netmaskToPrefix(env.subnet);
     if (prefix === null) return { skip: false };
@@ -212,8 +245,14 @@ export class AutoconfigOrchestrator {
     return r.skip ? { skip: true, reason: r.reason } : { skip: false };
   }
 
-  start(user = 'autoconfig', opts: { force?: boolean } = {}): { started: boolean; reason?: string } {
-    const env = readAutoconfigEnv(this.env);
+  start(
+    user = 'autoconfig',
+    opts: { force?: boolean; overrides?: Record<string, string> } = {},
+  ): { started: boolean; reason?: string } {
+    // Validated against the env THIS run would use — without touching the
+    // env of a run that may already be in progress.
+    const envRaw: Record<string, string | undefined> = opts.overrides ? { ...this.baseEnv, ...opts.overrides } : this.baseEnv;
+    const env = readAutoconfigEnv(envRaw);
     // `AUTOCONFIG_ENABLED` governs the BOOT-time run only. A manual trigger
     // passes force, so an operator who previewed with /plan can run it
     // without editing .env and restarting the backend just to flip a flag --
@@ -222,14 +261,14 @@ export class AutoconfigOrchestrator {
       this.state = { status: 'disabled', phases: [], errors: [] };
       return { started: false, reason: 'AUTOCONFIG_ENABLED is not true' };
     }
-    const mode = readAutoconfigMode(this.env);
+    const mode = readAutoconfigMode(envRaw);
     if (mode.error) return { started: false, reason: mode.error };
     if (mode.mode === 'l3') {
-      const l3 = readAutoconfigL3Env(this.env);
-      if (!l3.serviceSubnet || !l3.transitInterface) {
+      const l3 = readAutoconfigL3Env(envRaw);
+      if (!l3.serviceSubnet || (!l3.transitInterface && !l3.singleNic)) {
         return {
           started: false,
-          reason: 'AUTOCONFIG_MODE=l3 needs AUTOCONFIG_SERVICE_SUBNET and AUTOCONFIG_TRANSIT_INTERFACE',
+          reason: 'AUTOCONFIG_MODE=l3 needs AUTOCONFIG_SERVICE_SUBNET and AUTOCONFIG_TRANSIT_INTERFACE (or AUTOCONFIG_L3_SINGLE_NIC=true)',
         };
       }
     } else if (!env.startIp || !env.gateway || !env.subnet) {
@@ -250,6 +289,8 @@ export class AutoconfigOrchestrator {
     if (this.state.status === 'running') {
       return { started: false, reason: 'An Auto-Configuration run is already in progress' };
     }
+    this.runEnv = opts.overrides ? envRaw : null;
+    this.runOverrides = opts.overrides ? { ...opts.overrides } : null;
     this.state = { status: 'running', startedAt: new Date().toISOString(), phases: [], errors: [] };
     this.run(user).catch(err => {
       this.logger.error({ err: String(err) }, 'autoconfig: unexpected top-level failure');
@@ -541,7 +582,7 @@ export class AutoconfigOrchestrator {
     }
     this.phase('l3-network');
     const port = hostL3WritePort(readManifest, writeManifest, s => this.logger.info({ frr: s.trim() }, 'autoconfig: frr'));
-    const out = await prepareL3Network(this.env, port, (plan, request) => buildManifest(plan, request, [{
+    const out = await prepareL3Network(this.env, port, (plan, request) => buildManifest(plan, this.withOrigin(request), [{
       name: 'in-progress', ok: false,
       detail: 'interfaces were created but the run had not finished when this was written',
     }], new Date()));
@@ -549,7 +590,7 @@ export class AutoconfigOrchestrator {
     if (out.report) this.state.report = out.report;
     if (!out.plan || !out.request) return this.finish(false);
     this.state.plan = out.plan;
-    await this.runTail(out.plan, out.plan.interfaceName ?? '', out.request, user);
+    await this.runTail(out.plan, out.plan.interfaceName ?? '', this.withOrigin(out.request), user);
   }
 
   /** Phases 4-11, shared by both modes. */

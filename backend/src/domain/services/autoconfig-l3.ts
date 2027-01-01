@@ -88,6 +88,13 @@ export interface AutoconfigL3Env {
   ospfRouterId: string | null;
   secgwPoolSize: number;
   skipIpCheck: boolean;
+  /**
+   * `AUTOCONFIG_L3_SINGLE_NIC=true`: OSPF runs on the management interface
+   * itself, peering from its existing address. For a host with one NIC. The
+   * service addresses still live on dummies; the management NIC still carries
+   * only its management address — nothing is added to it or taken off it.
+   */
+  singleNic: boolean;
 }
 
 /** `AUTOCONFIG_MODE`, defaulting to the flat design. Anything unrecognised is an error, not l2. */
@@ -111,10 +118,21 @@ export function readAutoconfigL3Env(env: Record<string, string | undefined>): Au
     ospfRouterId: env.AUTOCONFIG_OSPF_ROUTER_ID?.trim() || null,
     secgwPoolSize: Number.isInteger(size) && size > 0 ? size : DEFAULT_SECGW_POOL_SIZE,
     skipIpCheck: env.AUTOCONFIG_SKIP_IP_CHECK?.trim().toLowerCase() === 'true',
+    singleNic: env.AUTOCONFIG_L3_SINGLE_NIC?.trim().toLowerCase() === 'true',
   };
 }
 
-const IFACE_RE = /^[a-zA-Z][a-zA-Z0-9_.-]{0,14}$/;
+/**
+ * The interface OSPF peers over. In single-NIC mode an empty
+ * AUTOCONFIG_TRANSIT_INTERFACE means "the management interface"; in the
+ * default two-NIC mode it stays empty, and empty is an error there.
+ */
+export function effectiveTransitInterface(env: AutoconfigL3Env, managementInterface: string): string | null {
+  if (env.singleNic) return env.transitInterface ?? managementInterface;
+  return env.transitInterface;
+}
+
+export const IFACE_RE = /^[a-zA-Z][a-zA-Z0-9_.-]{0,14}$/;
 
 /** Parses `a.b.c.d/nn`. */
 export function parseCidr(s: string): { ip: string; prefix: number } | null {
@@ -177,6 +195,36 @@ export function resolveTransit(
   if (wanted && (wanted.prefix < 8 || wanted.prefix > 30)) {
     return { ok: false, errors: [{ field, message: `/${wanted.prefix} is not a usable transit mask; use /8 to /30` }] };
   }
+  if (env.singleNic) {
+    // The management interface. Its address is the operator's way in, so it
+    // is only ever READ here: never bound, never replaced, never persisted.
+    if (existing.length === 0) {
+      return {
+        ok: false,
+        errors: [{ field, message: `${iface} has no IPv4 address to peer from; single-NIC mode never configures the management interface` }],
+      };
+    }
+    if (wanted) {
+      const hit = existing.find(a => a.ip === wanted.ip);
+      if (!hit) {
+        return {
+          ok: false,
+          errors: [{ field, message: `${wanted.ip} is not on ${iface} (it has ${existing.map(a => `${a.ip}/${a.prefix}`).join(', ')}); single-NIC mode peers from an address the management interface already has` }],
+        };
+      }
+      if (hit.prefix !== wanted.prefix) {
+        return { ok: false, errors: [{ field, message: `${iface} has ${hit.ip}/${hit.prefix}, not /${wanted.prefix}` }] };
+      }
+      return { ok: true, transit: { interfaceName: iface, address: hit.ip, prefix: hit.prefix, bindAddress: false } };
+    }
+    if (existing.length > 1) {
+      return {
+        ok: false,
+        errors: [{ field, message: `${iface} has ${existing.length} IPv4 addresses (${existing.map(a => `${a.ip}/${a.prefix}`).join(', ')}); set AUTOCONFIG_TRANSIT_ADDRESS to the one OSPF should peer from` }],
+      };
+    }
+    return { ok: true, transit: { interfaceName: iface, address: existing[0].ip, prefix: existing[0].prefix, bindAddress: false } };
+  }
   if (existing.length === 0) {
     if (!wanted) {
       return {
@@ -233,6 +281,8 @@ export interface L3PlanDetails {
   serviceSubnet: string;
   interfaces: L3Interface[];
   transit: TransitFacts & { network: string };
+  /** Present (true) only in single-NIC mode: the transit IS the management interface. */
+  singleNic?: true;
   ospf: { routerId: string; area: string; priority: number };
   /** Every prefix this host advertises for its services: each /32 plus the pool. Never the transit. */
   advertised: string[];
@@ -289,13 +339,25 @@ export function planL3(
   if (!isValidIpv4(routerId)) {
     errors.push({ field: 'AUTOCONFIG_OSPF_ROUTER_ID', message: `not a dotted-quad router id: ${routerId}` });
   }
-  if (!env.transitInterface || !IFACE_RE.test(env.transitInterface)) {
-    errors.push({ field: 'AUTOCONFIG_TRANSIT_INTERFACE', message: env.transitInterface ? `invalid interface name: ${env.transitInterface}` : 'required when AUTOCONFIG_MODE=l3' });
-  } else if (env.transitInterface === managementInterface) {
+  const transitIface = effectiveTransitInterface(env, managementInterface);
+  if (!transitIface || !IFACE_RE.test(transitIface)) {
+    errors.push({ field: 'AUTOCONFIG_TRANSIT_INTERFACE', message: transitIface ? `invalid interface name: ${transitIface}` : 'required when AUTOCONFIG_MODE=l3 (or set AUTOCONFIG_L3_SINGLE_NIC=true to run OSPF on the management interface)' });
+  } else if (env.singleNic && transitIface !== managementInterface) {
     errors.push({
       field: 'AUTOCONFIG_TRANSIT_INTERFACE',
-      message: `${env.transitInterface} is the management interface. The routed design keeps OSPF off the management LAN; give the transit link its own interface.`,
+      message: `single-NIC mode runs OSPF on the management interface (${managementInterface}); leave AUTOCONFIG_TRANSIT_INTERFACE empty or set it to ${managementInterface}, not ${transitIface}`,
     });
+  } else if (!env.singleNic && transitIface === managementInterface) {
+    errors.push({
+      field: 'AUTOCONFIG_TRANSIT_INTERFACE',
+      message: `${transitIface} is the management interface. The routed design keeps OSPF off the management LAN; give the transit link its own interface, ` +
+        'or set AUTOCONFIG_L3_SINGLE_NIC=true on a host with only one NIC.',
+    });
+  }
+  if (env.singleNic && transit.bindAddress) {
+    // resolveTransit never produces this; refusing here too means no caller
+    // can hand planL3 a plan that would address the management NIC.
+    errors.push({ field: 'AUTOCONFIG_TRANSIT_ADDRESS', message: 'single-NIC mode never configures an address on the management interface' });
   }
   if (errors.length > 0 || !subnet) return { ok: false, errors };
 
@@ -364,6 +426,7 @@ export function planL3(
         serviceSubnet: serviceCidr,
         interfaces,
         transit: { ...transit, network: transitNet },
+        ...(env.singleNic ? { singleNic: true as const } : {}),
         ospf: { routerId, area: env.ospfArea, priority },
         advertised: [...services.map(s => `${s.ip}/32`), secgwPoolCidr],
       },
@@ -486,8 +549,11 @@ export function describeL3Plan(plan: L3Plan): string {
   const { l3 } = plan;
   const lines = [
     `Auto-Configuration plan (L3) — ${l3.interfaces.length} dummy interfaces from ${l3.serviceSubnet}`,
-    `  management ${plan.interfaceName ?? '(auto-detected)'} (unchanged)   transit ${l3.transit.interfaceName} ` +
-      `${l3.transit.address}/${l3.transit.prefix}${l3.transit.bindAddress ? ' (will be configured)' : ''}`,
+    l3.singleNic
+      ? `  single NIC: OSPF on the management interface ${l3.transit.interfaceName} ` +
+        `${l3.transit.address}/${l3.transit.prefix} (address unchanged)`
+      : `  management ${plan.interfaceName ?? '(auto-detected)'} (unchanged)   transit ${l3.transit.interfaceName} ` +
+        `${l3.transit.address}/${l3.transit.prefix}${l3.transit.bindAddress ? ' (will be configured)' : ''}`,
     `  OSPF router-id ${l3.ospf.routerId}, area ${l3.ospf.area}, transit priority ${l3.ospf.priority}`,
   ];
   for (const s of plan.services) {
@@ -506,10 +572,17 @@ export interface L3Request {
   ospfArea: string;
   ospfPriority: number;
   ospfRouterId: string;
+  /**
+   * Only ever written as `true`. Absent means two-NIC, so every manifest
+   * written before single-NIC mode existed still compares equal and a boot
+   * on an unchanged deployment still skips.
+   */
+  singleNic?: true;
 }
 
 export function l3RequestOf(plan: L3Plan): L3Request {
   return {
+    ...(plan.l3.singleNic ? { singleNic: true as const } : {}),
     serviceSubnet: plan.l3.serviceSubnet,
     transitInterface: plan.l3.transit.interfaceName,
     transitAddress: `${plan.l3.transit.address}/${plan.l3.transit.prefix}`,

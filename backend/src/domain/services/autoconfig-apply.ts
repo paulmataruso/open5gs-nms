@@ -143,6 +143,13 @@ export interface AutoconfigManifest {
     /** Absent in every manifest written before L3 mode existed, which means 'l2'. */
     mode?: 'l2' | 'l3';
     l3?: L3Request;
+    /**
+     * Set when the run was started from the NMS with its own settings rather
+     * than from `.env`; `overrides` is exactly what it was given, so the page
+     * can offer the same settings again. Never compared for reuse.
+     */
+    origin?: 'ui';
+    overrides?: Record<string, string>;
   };
   services: Array<{ key: string; label: string; fqdnLabel: string; ip: string }>;
   secgwPool: string[];
@@ -216,7 +223,9 @@ export function canReuseManifest(
     const a = r.l3;
     const b = request.l3;
     if (!a || !b || !manifest.l3) return { reuse: false, reason: 'recorded L3 manifest has no routed layout' };
-    for (const k of Object.keys(b) as Array<keyof L3Request>) {
+    // The union of both key sets: an optional key present on only one side
+    // (singleNic) is a change too.
+    for (const k of [...new Set([...Object.keys(a), ...Object.keys(b)])] as Array<keyof L3Request>) {
       if (a[k] !== b[k]) return { reuse: false, reason: `L3 setting ${k} changed: ${String(a[k])} -> ${String(b[k])}` };
     }
   }
