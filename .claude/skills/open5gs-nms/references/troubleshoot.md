@@ -50,4 +50,24 @@ acting; state the evidence before restarting anything on a live core.
 - Disk: NF logs rotate via logrotate with `copytruncate` — truncate, never `rm`
   a log a daemon holds open.
 
+## End-to-end test with simulated RAN
+
+When a testbed VM with UERANSIM / srsRAN / a SWu emulator exists, prove a host
+with real signalling rather than status pages:
+
+- 5G: UE registers and gets both PDU sessions (internet + ims); `ping` and a
+  sizeable HTTPS download through the UE's tun interface (`curl -k` if the
+  container has no CA bundle; resolve names outside the container — curl in a
+  container resolves through Docker, not the UE session).
+- 4G: attach, data, then the subscriber's OCS bucket shows usage
+  (`GET /api/charging-plans/<id>/usage`) — that proves Gy.
+- IMS: IMS-AKA REGISTER (401 → 200) over IPsec, then a call to the PSTN echo
+  test (500) with RTP; Call History records it. The SIP trace store
+  (`nms_sip_trace`, or the SIP Tracing tab) shows every hop when a call fails.
+- VoWiFi: IKEv2/EAP-AKA to the ePDG returns an IMS address, DNS and P-CSCF.
+- Registration rejected with cause 62 right after Security Mode = slice
+  (S-NSSAI) mismatch between UE/subscriber and AMF/NSSF.
+- Point simulators at the host under test without changing the testbed's
+  network; restore the testbed's default target and stop every simulator after.
+
 More playbooks: `docs/troubleshooting.md`.

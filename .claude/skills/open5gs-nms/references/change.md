@@ -13,7 +13,8 @@ scripts/nms-api.py POST /api/plmn-migration/backup '{"mcc":"001","mnc":"01"}'
 for p in a b c d e; do scripts/nms-api.py POST /api/plmn-migration/apply/$p '{"mcc":"001","mnc":"01"}'; done
 ```
 
-- a: PLMN IDs in mme/amf/nrf(/smf) + new BIND zones; b: Diameter identities
+- a: PLMN IDs in mme/amf/nrf(/smf), SEPP serving, new BIND zones (the old
+  zones keep serving until nothing uses them); b: Diameter identities
   and realms (mme/hss/pcrf/smf.conf) + OCS realign; c: SBI FQDNs;
   d: modules (IMS, SMS, VoWiFi, VectorCore SMSC, 2G, SecGW, OCS — each skipped
   with a note if absent); e: verify only.

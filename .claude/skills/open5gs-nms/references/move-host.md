@@ -23,6 +23,12 @@ charging plans, subscriber groups, TWAMP targets/history, SAS data and users.
    as the subscribers (`AUTOCONFIG_MCC/MNC`). A subscriber base restored onto a
    host on another PLMN cannot attach. If the host is already up on the wrong
    PLMN, migrate it first (`references/change.md`).
+   **Slices too**: a fresh AMF advertises only SST 1 with no SD. If the
+   subscribers carry an SD (check `db.subscribers.distinct("slice.sd")`), add
+   the same S-NSSAI to AMF `plmn_support[].s_nssai` and an NSSF `nsi` entry
+   through `/api/config/apply` (clone the current documents). Otherwise every
+   5G registration is rejected with cause 62 right after Security Mode.
+   Do not use `/api/config/sync-sd` for this: it also rewrites subscribers.
 2. **Back up the source** through the NMS (never a hand-rolled mongodump):
    ```bash
    NMS_URL=http://127.0.0.1:3001 scripts/nms-api.py GET /api/backup/full/download --out /root/backups/
@@ -57,7 +63,10 @@ charging plans, subscriber groups, TWAMP targets/history, SAS data and users.
      (without it 4G data fails Gy with 5030).
    - IMS / SMS sync counts equal the subscribers that have an MSISDN.
    - `health-check.sh` passes.
-6. **Leave the old host alone** until the operator decides the cutover.
+6. **Prove it end to end** with real attaches (see "End-to-end test" in
+   `troubleshoot.md`): 5G registration + data, 4G attach + data (and the OCS
+   bucket moving), a VoNR/VoLTE call, VoWiFi.
+7. **Leave the old host alone** until the operator decides the cutover.
 
 ## Cutover later (if the new host must take over radios)
 
