@@ -1242,7 +1242,7 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
   router.post('/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
-      const body = req.body ?? {};
+      const body = (req.body ?? {}) as { epdgIp?: unknown; aaaListenIp?: unknown; interfaceMode?: unknown };
       const saved = loadState().epdgIp;
       const epdgIp = typeof body.epdgIp === 'string' && body.epdgIp ? body.epdgIp : saved;
       if (!epdgIp) {

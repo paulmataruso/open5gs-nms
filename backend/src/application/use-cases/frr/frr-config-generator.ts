@@ -222,7 +222,7 @@ export function generateOspfConfig(cfg: Record<string, any>, services: ServiceMa
   // interfaces keep their order first, so a config that already lists every
   // dummy renders byte-identically.
   const allPassive = [...new Set([
-    ...(cfg.passiveInterfaces ?? []), ...services.map(s => s.dummyName).filter(Boolean), ...ueDev,
+    ...((cfg.passiveInterfaces ?? []) as string[]), ...services.map(s => s.dummyName).filter(Boolean), ...ueDev,
   ])];
   const lines = [
     ...frrHeader(version, hostname, logLevel),

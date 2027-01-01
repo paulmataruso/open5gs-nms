@@ -67,13 +67,13 @@ describe('ensureUpfTunDevices', () => {
   function host(addr: string, link: string): { exec: IHostExecutor; calls: string[] } {
     const calls: string[] = [];
     const exec = {
-      executeCommand: jest.fn(async (cmd: string, args: string[]) => {
+      executeCommand: jest.fn((cmd: string, args: string[]) => Promise.resolve((() => {
         calls.push([cmd, ...args].join(' '));
         if (cmd === 'cat') return { stdout: 'upf:\n  session:\n    - subnet: 10.45.0.0/16\n      gateway: 10.45.0.1\n', stderr: '', exitCode: 0 };
         if (cmd === 'ip' && args[1] === 'addr' && args[2] === 'show') return { stdout: addr, stderr: '', exitCode: 0 };
         if (cmd === 'ip' && args[1] === 'link') return { stdout: link, stderr: '', exitCode: 0 };
         return { stdout: '', stderr: '', exitCode: 0 };
-      }),
+      })())),
     } as unknown as IHostExecutor;
     return { exec, calls };
   }

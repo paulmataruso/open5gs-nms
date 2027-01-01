@@ -350,7 +350,7 @@ function ProtocolForm({ protocol, eigrpAs, setEigrpAs, eigrpPeer, setEigrpPeer,
       {protocol === 'eigrp' && (
         <div className="grid grid-cols-2 gap-3">
           <div><label className="nms-label">AS number</label><input aria-label="AS number" value={eigrpAs} onChange={(e: any) => setEigrpAs(e.target.value)} className="nms-input font-mono text-sm" /></div>
-          <div><label className="nms-label">Peer IP (upstream)</label><input aria-label="Peer IP (upstream)" value={eigrpPeer} onChange={(e: any) => setEigrpPeer(e.target.value)} className="nms-input font-mono text-sm" placeholder="Upstream router address" /></div>
+          <div><label className="nms-label">Peer IP (upstream)</label><input aria-label="Peer IP (upstream)" value={eigrpPeer} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEigrpPeer(e.target.value)} className="nms-input font-mono text-sm" placeholder="Upstream router address" /></div>
         </div>
       )}
       {protocol === 'ospf' && (
