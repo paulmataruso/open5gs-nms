@@ -30,7 +30,10 @@ function fixtures(): { smf: string; upf: string } {
   return { smf, upf };
 }
 const load = (f: string) => yaml.load(fs.readFileSync(f, 'utf-8')) as any;
-const dnns = (f: string, nf: string): string[] => (load(f)[nf].session ?? []).map((s: any) => s.dnn).sort();
+const dnns = (f: string, nf: string): string[] => {
+  const doc = load(f) as Record<string, { session?: Array<{ dnn?: string }> }>;
+  return (doc[nf].session ?? []).map((s) => s.dnn ?? '').sort();
+};
 
 const disable = (smf: string, upf: string): void => {
   writeYamlGuarded(smf, removeSmfImsSession, 'disable', OWNED_SMF_TOP);
