@@ -683,6 +683,12 @@ async function findInterfaceForIp(ip: string): Promise<string | null> {
 // strongSwan installs for the negotiated CHILD_SA intercepts it and encrypts/tunnels
 // it to the radio's real address instead of ever actually transmitting on that
 // interface's L2. Confirmed live 2026-08-12 with a real Baicells eNB.
+//
+// Auto-Configuration's routed (L3) mode is the one deliberate exception: it carries
+// the pool on its own dummy (`dummy-secgwpool`) and advertises it as one OSPF prefix,
+// so a tunnel whose `extraLocalCidrs` reach past this host still gets its return
+// traffic back here. It does not change anything below. This route still replaces the
+// connected one, and ospfd advertises the interface's prefix either way.
 async function ensurePoolRoute(poolCidr: string, gatewayIp: string): Promise<void> {
   const iface = await findInterfaceForIp(gatewayIp);
   if (!iface) return;
@@ -1244,8 +1250,14 @@ export async function configureSecgw(input: {
       // behind the existing EIGRP-carried topology; the frontend Setup tab shows a
       // manual frr.conf hint before Configure runs (this backend never touches
       // frr.conf itself — CLAUDE.md gotcha #7).
+      // /32, like every other service dummy (VoWiFi's and PSTN's say why at
+      // length): a /24 here claims the whole surrounding block as connected
+      // via dummy-secgw, and on a routed deployment OSPF then advertises that
+      // whole /24 from this interface instead of the gateway's one address.
+      // The per-radio pool does not need the wider mask — ensurePoolRoute()
+      // below routes it explicitly.
       if (interfaceMode === 'dummy') {
-        await createDummyInterface(DUMMY_IF_NAME, gatewayIp, 24, true);
+        await createDummyInterface(DUMMY_IF_NAME, gatewayIp, 32, true);
       } else {
         const ipPresent = await nsenter('bash', ['-c', `ip -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qx '${gatewayIp}' && echo yes || echo no`])
           .then(r => r.stdout.trim() === 'yes').catch(() => false);
