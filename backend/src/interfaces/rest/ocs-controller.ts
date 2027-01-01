@@ -10,6 +10,7 @@ import { asyncHandler } from './middleware/async-handler';
 import { getAppVersion } from '../../infrastructure/system/app-version';
 import { safeNsenter } from '../../infrastructure/system/safe-nsenter';
 import { asyncRoute } from './middleware/async-route';
+import { waitForStableActive } from '../../domain/services/wait-stable-active';
 
 // ── SigScale OCS (Online Charging System, 4G/EPC Gy real-time charging) ────
 //
@@ -456,7 +457,7 @@ async function addSmfAsOcsClient(smfIp: string): Promise<{ ok: boolean; error?: 
     `init:stop().`,
   ].join('\n');
   // Retry on 'nodedown' specifically — confirmed live 2026-09-23:
-  // configureOcs()'s own restart->3s-sleep->isCodecOrServiceActive() check
+  // configureOcs()'s own restart->waitForStableActive() check
   // above only proves systemd sees the run_erl daemon process as started,
   // NOT that the Erlang node has finished OTP boot / registered its short
   // name with epmd / finished loading Mnesia — a real, reproduced race
@@ -819,6 +820,11 @@ export function removeSmfGyPeer(raw: string, ocsIdentity: string): string {
   return raw.replace(re, '');
 }
 
+// How long a just-restarted unit gets to settle, and how long it must then
+// read active without a break. Generous on purpose: Open5GS units auto-restart
+// after a failed start, and the caller is about to report a core NF as down.
+const SERVICE_SETTLE = { timeoutMs: 45_000, stableMs: 5_000, intervalMs: 1_000 };
+
 async function isCodecOrServiceActive(unit: string): Promise<boolean> {
   try {
     const { stdout } = await nsenter('systemctl', ['is-active', unit]);
@@ -974,10 +980,21 @@ export async function configureOcs(
     // project. Must chown immediately after every write.
     await nsenter('chown', ['otp:otp', cfgPath.replace(HOST_ROOT, '')]);
 
+    // Persist the identity NOW, not only at the end. sys.config on disk is
+    // what OCS runs with from here on, and the Gy ConnectPeer written below
+    // names the same identity — so any later step failing (a slow SMF
+    // restart, a refused RPC) must not leave the state file describing the
+    // OLD identity. It did: a PLMN migration's re-align rewrote sys.config to
+    // the new realm, then returned early on the SMF check, and
+    // .ocs-config.json kept the previous originHost/originRealm — so the
+    // page, the S-CSCF Ro peer and the next drift check all read the wrong
+    // one. configuredWithVersion is carried over unchanged until the run
+    // actually completes.
+    writeState({ ...state, configuredWithVersion: existing?.configuredWithVersion });
+
     await nsenter('systemctl', ['enable', '--now', SYSTEMD_UNIT]).catch(() => {});
     await nsenter('systemctl', ['restart', SYSTEMD_UNIT]);
-    await new Promise(r => setTimeout(r, 3000));
-    const serviceUp = await isCodecOrServiceActive(SYSTEMD_UNIT);
+    const serviceUp = await waitForStableActive(() => isCodecOrServiceActive(SYSTEMD_UNIT), SERVICE_SETTLE);
     if (!serviceUp) {
       return { success: false, error: 'ocs.service failed to become active after Configure — check `journalctl -u ocs` / /home/otp/log/erlang.log.1 on the host.' };
     }
@@ -1001,10 +1018,14 @@ export async function configureOcs(
       const smfRaw = fs.readFileSync(HOST_SMF_CONF, 'utf-8');
       fs.writeFileSync(HOST_SMF_CONF, upsertSmfGyPeer(smfRaw, state.originHost, state.bindIp, DIAMETER_ACCT_PORT), 'utf-8');
       await nsenter('systemctl', ['restart', 'open5gs-smfd']);
-      await new Promise(r => setTimeout(r, 3000));
-      const smfUp = await isCodecOrServiceActive('open5gs-smfd');
+      // Polled for a settle window, not read once after a fixed 3s: a single
+      // read reported a false "failed to stay active" during a PLMN
+      // migration (smfd had been restarted moments earlier by Phase B and
+      // was still settling) while SMF was, seconds later, CONNECTED to the
+      // new OCS identity. See waitForStableActive().
+      const smfUp = await waitForStableActive(() => isCodecOrServiceActive('open5gs-smfd'), SERVICE_SETTLE);
       if (!smfUp) {
-        return { success: false, error: 'open5gs-smfd failed to stay active after adding the Gy peer — this is a core NF, check `journalctl -u open5gs-smfd` immediately.' };
+        return { success: false, error: `open5gs-smfd did not stay active for ${SERVICE_SETTLE.stableMs / 1000}s within ${SERVICE_SETTLE.timeoutMs / 1000}s of adding the Gy peer — this is a core NF, check \`journalctl -u open5gs-smfd\` immediately.` };
       }
     } else {
       return { success: false, error: 'smf.conf not found — configure the core SMF NF (Apply Config page) first.' };

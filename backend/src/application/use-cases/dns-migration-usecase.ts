@@ -110,6 +110,19 @@ interface MigrationState {
   peerIps: Partial<Record<EpcConfService, string>>;
 }
 
+/**
+ * What the modules that follow SMF's Diameter realm (SigScale OCS) report
+ * after Phase B or a rollback moved it. `failures` is separate from `notes`
+ * so a failed follower turns the phase into a failure instead of hiding as
+ * one more line in an otherwise-successful log — which is how a PLMN
+ * migration reported Phase B as a success with "SigScale OCS re-align
+ * FAILED" in its details.
+ */
+export interface RealmFollowerOutcome {
+  notes: string[];
+  failures: string[];
+}
+
 export class DnsMigrationUseCase {
   constructor(
     private readonly hostExecutor: IHostExecutor,
@@ -119,7 +132,8 @@ export class DnsMigrationUseCase {
     // Run after smf.conf's realm changes (Phase B, rollback): modules that
     // must present SMF's realm -- SigScale OCS -- follow it. Injected so
     // this use-case does not import interface-layer controllers.
-    private readonly afterDiameterRealmChange: () => Promise<string[]> = () => Promise.resolve([]),
+    private readonly afterDiameterRealmChange: () => Promise<RealmFollowerOutcome> =
+      () => Promise.resolve({ notes: [], failures: [] }),
   ) {}
 
   // ── Shared helpers ────────────────────────────────────────────────────────
@@ -425,7 +439,13 @@ export class DnsMigrationUseCase {
         await this.hostExecutor.restartService(SERVICE_UNIT_MAP[service]).catch(() => {});
       }
       details.push('Restarted all core services');
-      details.push(...await this.afterDiameterRealmChange());
+      const followers = await this.afterDiameterRealmChange();
+      details.push(...followers.notes);
+      if (followers.failures.length > 0) {
+        const error = `Core config rolled back and restarted, but ${followers.failures.join('; ')}`;
+        await this.auditLogger.log({ action: 'dns_migration_rollback', user: 'admin', details: `${details.join('; ')}; ${error}`, success: false });
+        return { phase: 'A', success: false, details, error };
+      }
 
       await this.auditLogger.log({ action: 'dns_migration_rollback', user: 'admin', details: details.join('; '), success: true });
       return { phase: 'A', success: true, details };
@@ -677,7 +697,14 @@ export class DnsMigrationUseCase {
         details.push(`Diameter link ${p.svc} <-> ${p.peer}: ${connected ? 'connected' : 'not connected — check logs'}`);
       }
 
-      details.push(...await this.afterDiameterRealmChange());
+      const followers = await this.afterDiameterRealmChange();
+      details.push(...followers.notes);
+      if (followers.failures.length > 0) {
+        const error = `EPC/Diameter mesh migrated and restarted, but ${followers.failures.join('; ')}`;
+        this.logger.error({ err: error }, 'dns-migration: Phase B follower failed');
+        await this.auditLogger.log({ action: 'dns_migration_phase_b', user: 'admin', details: `${details.join('; ')}; ${error}`, success: false });
+        return { phase: 'B', success: false, details, error };
+      }
 
       await this.auditLogger.log({ action: 'dns_migration_phase_b', user: 'admin', details: details.join('; '), success: true });
       return { phase: 'B', success: true, details };
