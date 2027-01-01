@@ -1260,7 +1260,13 @@ export async function configureSecgw(input: {
       // manual frr.conf hint before Configure runs (this backend never touches
       // frr.conf itself — CLAUDE.md gotcha #7).
       if (interfaceMode === 'dummy') {
-        await createDummyInterface(DUMMY_IF_NAME, gatewayIp, 24, true);
+        // /32, like every other module's dummy. It was /24, which puts a
+        // connected route for the WHOLE /24 on dummy-secgw: every other address
+        // in that /24 (the other services' /32 dummies on a routed L3 layout, or
+        // real hosts) then routes into a dummy that drops it, and an OSPF
+        // `network <ip>/32` statement never matches a /24 interface, so the
+        // gateway was not advertised either.
+        await createDummyInterface(DUMMY_IF_NAME, gatewayIp, 32, true);
       } else {
         const ipPresent = await nsenter('bash', ['-c', `ip -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qx '${gatewayIp}' && echo yes || echo no`])
           .then(r => r.stdout.trim() === 'yes').catch(() => false);

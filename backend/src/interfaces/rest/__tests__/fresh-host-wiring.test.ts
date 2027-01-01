@@ -64,4 +64,9 @@ describe('no site-specific address defaults in Configure routes', () => {
     expect(secgw).not.toMatch(/DEFAULT_GATEWAY_IP\s*=|DEFAULT_POOL_CIDR\s*=/);
     expect(secgw).not.toMatch(/'10\.0\.1\.\d+(\/\d+)?'/);
   });
+  it('SecGW\'s dummy is a /32 like every other module\'s, never a /24', () => {
+    const secgw = read('../secgw-controller.ts');
+    expect(secgw).toContain('await createDummyInterface(DUMMY_IF_NAME, gatewayIp, 32, true);');
+    expect(secgw).not.toMatch(/createDummyInterface\([^)]*,\s*24\s*,/);
+  });
 });
