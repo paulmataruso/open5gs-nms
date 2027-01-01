@@ -165,7 +165,7 @@ core-install)
 	# <path>.distrib instead of overwriting the fork. Recorded for rollback.
 	: >"$dir/diversions"
 	if dpkg -S /usr/bin/open5gs-amfd >/dev/null 2>&1; then
-		pkgs=$(dpkg -l 'open5gs*' 2>/dev/null | awk '/^ii/ {print $2}')
+		pkgs=$(dpkg -l 'open5gs*' 2>/dev/null | awk '/^ii/ {print $2}') || true
 		# shellcheck disable=SC2086
 		[ -n "$pkgs" ] && apt-mark hold $pkgs >/dev/null && echo "$pkgs" >"$dir/held-packages"
 		while IFS= read -r rel; do
@@ -271,7 +271,8 @@ kamailio-install)
 	"$here/install-stage.sh" install "$stage" "$dir/kamailio"
 	# Hold the distro packages so apt never puts 5.8.8 modules back over the
 	# source build (recorded for rollback alongside the core's holds).
-	kpk=$(dpkg -l 'kamailio*' 2>/dev/null | awk '/^ii/ {print $2}') # only those not already held
+	# dpkg -l exits 1 when nothing matches (a source-built Kamailio): not an error.
+	kpk=$(dpkg -l 'kamailio*' 2>/dev/null | awk '/^ii/ {print $2}') || true # only those not already held
 	# shellcheck disable=SC2086
 	[ -n "$kpk" ] && apt-mark hold $kpk >/dev/null && echo "$kpk" >>"$dir/held-packages"
 	# The master ims_usrloc_pcscf uses pcscf_location table version 10, the
@@ -299,7 +300,7 @@ pyhss-install)
 	stage=${1:?stage}
 	step pyhss_install
 	[ -x "$stage/.venv/bin/python" ] || die "$stage is not a pyHSS stage"
-	units=$(cd /etc/systemd/system && ls pyhss-*.service 2>/dev/null | sed 's/\.service$//')
+	units=$(cd /etc/systemd/system && ls pyhss-*.service 2>/dev/null | sed 's/\.service$//') || true
 	for u in $units; do systemctl stop "$u" || true; done
 	# The live DB is already at database_schema_version 1, which is what 2.0.2
 	# expects: code-only swap, no migration. The NMS-owned config and IFC

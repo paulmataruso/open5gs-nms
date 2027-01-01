@@ -215,3 +215,36 @@ describe('auto-migrate.sh exit-status contract', () => {
     expect(run('purge').status).toBe(2);
   });
 });
+
+describe('smoke-stage.sh FQDN resolution (the host side, before the sandbox)', () => {
+  let tmp: string;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ec-smoke-')); });
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  it('skips a name that resolves nowhere instead of ending the smoke test', () => {
+    // The stock sepp1.yaml names peer PLMNs that resolve nowhere; this used to
+    // end the whole staging with exit 2 on every stock host.
+    const etc = path.join(tmp, 'etc');
+    const bin = path.join(tmp, 'bin');
+    fs.mkdirSync(etc); fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(etc, 'sepp1.yaml'), 'n32:\n  - uri: https://sepp.5gc.mnc002.mcc002.3gppnetwork.org\n');
+    fs.writeFileSync(path.join(etc, 'amf.yaml'), 'sbi:\n  - fqdn: amf.5gc.mnc001.mcc001.3gppnetwork.org\n');
+    fs.writeFileSync(path.join(bin, 'getent'),
+      '#!/bin/sh\ncase "$2" in amf.5gc.mnc001.*) echo "127.0.9.5 STREAM $2";; *) exit 2;; esac\n', { mode: 0o755 });
+    const r = spawnSync('bash', [path.join(EC, 'smoke-stage.sh'), path.join(tmp, 'stage')], {
+      encoding: 'utf-8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, EC_OPEN5GS_ETC: etc, EC_SMOKE_RESOLVE_ONLY: '1' },
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/^127\.0\.9\.5 amf\.5gc\.mnc001\.mcc001\.3gppnetwork\.org$/m);
+    expect(r.stdout).not.toContain('mnc002');
+  });
+
+  it('keeps migrate-host.sh\'s dpkg/ls lookups from aborting when nothing matches', () => {
+    const mh = read('backup-restore/easycore/migrate-host.sh');
+    for (const lookup of ["pkgs=$(dpkg -l 'open5gs*'", "kpk=$(dpkg -l 'kamailio*'", 'units=$(cd /etc/systemd/system && ls pyhss-*.service']) {
+      const line = mh.split('\n').find(l => l.includes(lookup)) ?? '';
+      expect(line).toMatch(/\) \|\| true/);
+    }
+  });
+});
