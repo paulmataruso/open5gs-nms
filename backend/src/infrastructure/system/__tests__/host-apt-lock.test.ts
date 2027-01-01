@@ -4,13 +4,13 @@ import * as path from 'path';
 const calls: Array<{ cmd: string; args: string[] }> = [];
 let onDisk: string | null = null;
 jest.mock('../../network/dummy-interface', () => ({
-  nsenter: jest.fn(async (cmd: string, args: string[]) => {
+  nsenter: jest.fn((cmd: string, args: string[]): Promise<{ stdout: string; stderr: string }> => {
     calls.push({ cmd, args });
     if (cmd === 'cat') {
-      if (onDisk === null) throw Object.assign(new Error('no file'), { code: 1 });
-      return { stdout: onDisk, stderr: '' };
+      if (onDisk === null) return Promise.reject(Object.assign(new Error('no file'), { code: 1 }));
+      return Promise.resolve({ stdout: onDisk, stderr: '' });
     }
-    return { stdout: '', stderr: '' };
+    return Promise.resolve({ stdout: '', stderr: '' });
   }),
 }));
 
