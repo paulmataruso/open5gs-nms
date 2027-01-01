@@ -951,13 +951,13 @@ export class AutoconfigOrchestrator {
     this.phase('plmn');
     const target = readAutoconfigPlmn(this.env);
     if (target.kind === 'unset') {
-      this.done('plmn', true, 'AUTOCONFIG_MCC/AUTOCONFIG_MNC not set; the deployment keeps its current PLMN', true);
+      await this.finishPlmn('AUTOCONFIG_MCC/AUTOCONFIG_MNC not set; the deployment keeps its current PLMN', true);
       return;
     }
     if (target.kind === 'invalid') { this.done('plmn', false, target.error); return; }
     const live = await this.readPlmn();
     if (plmnAlreadyApplied(live, target)) {
-      this.done('plmn', true, `Already on ${target.mcc}/${target.mnc}`, true);
+      await this.finishPlmn(`Already on ${target.mcc}/${target.mnc}`, true);
       return;
     }
     if (!this.plmnMigration) { this.done('plmn', false, 'PLMN migration is not available in this build'); return; }
@@ -982,9 +982,25 @@ export class AutoconfigOrchestrator {
         const r = await run();
         if (!r.success) throw new Error(`Phase ${label}: ${r.error ?? r.details.join('; ')}`);
       }
-      this.done('plmn', true, `Moved from ${live.mcc}/${live.mnc} to ${target.mcc}/${target.mnc}`);
+      await this.finishPlmn(`Moved from ${live.mcc}/${live.mnc} to ${target.mcc}/${target.mnc}`, false);
     } catch (err) {
       this.done('plmn', false, `${String(err)} -- the wizard's backup of the previous state can be rolled back from the PLMN Migration page`);
+    }
+  }
+
+  /**
+   * Ends a successful plmn phase, first making sure SEPP serves the home PLMN:
+   * the stock sepp1.yaml has a sample roaming peer and no serving list, so a
+   * fresh SEPP drops every request its peer sends. Needed whether or not the
+   * PLMN changed, so it runs on every successful path.
+   */
+  private async finishPlmn(detail: string, skipped: boolean): Promise<void> {
+    if (!this.plmnMigration) { this.done('plmn', true, detail, skipped); return; }
+    try {
+      const sepp = await this.plmnMigration.ensureSeppServesLivePlmn();
+      this.done('plmn', true, sepp ? `${detail}. ${sepp}` : detail, skipped && !sepp);
+    } catch (err) {
+      this.done('plmn', false, `${detail}, but: ${String(err)}`);
     }
   }
 

@@ -35,6 +35,7 @@ const VOWIFI_STATE_FILE = '/proc/1/root/etc/open5gs-nms/.vowifi-state.json';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
+import { ensureSeppServesHomePlmn } from '../../domain/services/sepp-serving';
 export interface PlmnMigrationPlan {
   oldMcc: string; oldMnc: string;
   newMcc: string; newMnc: string;
@@ -165,6 +166,22 @@ export class PlmnMigrationUseCase {
   }
 
   // ── Phase "plan" — dry-run diff, writes nothing ──────────────────────────
+
+  /**
+   * Auto-Configuration's fix for a fresh SEPP that would drop every request
+   * from its peer (see ensureSeppServesHomePlmn). Uses the live PLMN, writes
+   * only when something changed, and restarts SEPP so it takes effect.
+   * Returns a line for the run's details, or null when nothing was needed.
+   */
+  async ensureSeppServesLivePlmn(): Promise<string | null> {
+    const { mcc, mnc } = await this.readCurrentMccMnc();
+    const seppConfig = await this.configRepo.loadSepp1().catch(() => null);
+    if (!seppConfig || !ensureSeppServesHomePlmn(seppConfig.rawYaml?.sepp, mcc, mnc)) return null;
+    await this.configRepo.saveSepp1(seppConfig);
+    const r = await this.hostExecutor.restartService('open5gs-seppd');
+    if (r.exitCode !== 0) throw new Error(`sepp1.yaml now serves ${mcc}/${mnc}, but open5gs-seppd did not restart: ${r.stderr || r.exitCode}`);
+    return `SEPP had a roaming peer but no serving PLMN: added ${mcc}/${mnc}`;
+  }
 
   async computeMigrationPlan(newMcc: string, newMnc: string): Promise<PlmnMigrationPlan> {
     if (!PLMN_RE.test(newMcc)) throw new Error(`Invalid MCC "${newMcc}" — must be exactly 3 digits`);
@@ -326,9 +343,11 @@ export class PlmnMigrationUseCase {
           seppMoved++;
         }
       }
-      if (seppConfig && seppMoved > 0 && (fromMcc !== plan.newMcc || fromMnc !== plan.newMnc)) {
+      const seppAdded = ensureSeppServesHomePlmn(seppConfig?.rawYaml?.sepp, plan.newMcc, plan.newMnc);
+      if (seppConfig && (seppAdded || (seppMoved > 0 && (fromMcc !== plan.newMcc || fromMnc !== plan.newMnc)))) {
         await this.configRepo.saveSepp1(seppConfig);
-        details.push(`Rewrote sepp1.yaml: ${seppMoved} serving plmn_id entr${seppMoved === 1 ? 'y' : 'ies'} ${fromMcc}/${fromMnc} -> ${plan.newMcc}/${plan.newMnc}`);
+        if (seppMoved > 0) details.push(`Rewrote sepp1.yaml: ${seppMoved} serving plmn_id entr${seppMoved === 1 ? 'y' : 'ies'} ${fromMcc}/${fromMnc} -> ${plan.newMcc}/${plan.newMnc}`);
+        if (seppAdded) details.push(`sepp1.yaml had a roaming peer but no serving PLMN: added ${plan.newMcc}/${plan.newMnc}`);
       }
 
       const dnsPlan = await this.dnsMigrationUseCase.computeMigrationPlan();

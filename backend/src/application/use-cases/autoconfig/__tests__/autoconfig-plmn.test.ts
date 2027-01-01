@@ -45,6 +45,7 @@ function migration() {
     createMigrationBackup: jest.fn(async () => ({})),
     applyPhaseA: jest.fn(ok('A')), applyPhaseB: jest.fn(ok('B')), applyPhaseC: jest.fn(ok('C')),
     applyPhaseD: jest.fn(ok('D')), applyPhaseE: jest.fn(ok('E')),
+    ensureSeppServesLivePlmn: jest.fn(async (): Promise<string | null> => null),
   };
 }
 
@@ -95,6 +96,24 @@ describe('the plmn phase', () => {
     const t = build({ AUTOCONFIG_MCC: '1', AUTOCONFIG_MNC: '01' }, FRESH, m);
     await t.run(true);
     expect(m.computeMigrationPlan).not.toHaveBeenCalled();
+    expect(t.phase()).toMatchObject({ ok: false });
+  });
+
+  it('gives a fresh SEPP its home PLMN even when the PLMN does not change, and says so', async () => {
+    const m = migration();
+    m.ensureSeppServesLivePlmn.mockResolvedValueOnce('SEPP had a roaming peer but no serving PLMN: added 999/70');
+    const t = build({}, FRESH, m);
+    await t.run(true);
+    expect(m.ensureSeppServesLivePlmn).toHaveBeenCalledTimes(1);
+    expect(t.phase()).toMatchObject({ ok: true, skipped: false });
+    expect(t.phase()!.detail).toContain('added 999/70');
+  });
+
+  it('fails the phase when the SEPP fix cannot be applied', async () => {
+    const m = migration();
+    m.ensureSeppServesLivePlmn.mockRejectedValueOnce(new Error('open5gs-seppd did not restart'));
+    const t = build(TARGET, FRESH, m);
+    await t.run(true);
     expect(t.phase()).toMatchObject({ ok: false });
   });
 });
