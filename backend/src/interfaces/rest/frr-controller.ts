@@ -157,6 +157,19 @@ export function normaliseProtocolConfig(cfg: Record<string, unknown> | null): Re
   return out;
 }
 
+/**
+ * True once the migration wizard has itself written a routing config (its
+ * neighbour step). Before that, a route filter or an advertised dummy is only
+ * SAVED: writing the full config then would start the routing process and
+ * advertise service addresses ahead of the wizard's own transit and neighbour
+ * steps. Seen on a fresh host whose stock `frr` package was already running:
+ * saving a route filter at phase INIT wrote and applied the whole OSPF config.
+ */
+export function routingConfigIsLive(phase: MigrationState['phase']): boolean {
+  return ['NEIGHBOR_UP', 'DUMMY_INTERFACES_CREATED', 'SERVICE_DUAL_STACK_ACTIVE',
+    'LEGACY_INTERFACES_REMOVED', 'CUTOVER_COMPLETE'].includes(phase);
+}
+
 // ─── State helpers ────────────────────────────────────────────────────────────
 
 function loadState(): MigrationState {
@@ -1156,7 +1169,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
         let out = ''; c.stdout?.on('data', (d: Buffer) => { out += d.toString(); });
         c.on('close', () => resolve(out.trim()));
       });
-      if (activeOut === 'active') {
+      if (activeOut === 'active' && routingConfigIsLive(state.phase)) {
         const config = await generateFrrConfig(state);
         await writeGeneratedFrrConf(state, config);
         await applyFrrConf(() => { /* JSON route — no progress stream */ });
@@ -1720,7 +1733,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       let addedToFrr = false;
       if (advertise) {
         const state = loadState();
-        if (state.protocol && state.transitInterface && state.protocolConfig) {
+        if (state.protocol && state.transitInterface && state.protocolConfig && routingConfigIsLive(state.phase)) {
           // Update service mappings (drives network statements + passive-interface entries)
           const existing = state.serviceMappings.find(s => s.dummyName === name);
           if (existing) {
