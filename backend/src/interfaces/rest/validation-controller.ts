@@ -432,6 +432,24 @@ function readYaml<TDoc extends YamlDocumentCommon>(file: string): TDoc | null {
   }
 }
 
+/**
+ * The DNNs an smf.yaml `session` list serves, in the order a test UE should
+ * prefer them.
+ *
+ * A session entry with no `dnn` is Open5GS's catch-all pool -- stock
+ * smf.yaml's 10.45.0.0/16 has none -- and it is reported as `internet`, the
+ * same name `subnets` already gives it. Dropping it instead (the old
+ * behaviour) made the first EXPLICITLY named DNN the default, and on any host
+ * with the IMS module that is `ims`: every validation UE then attached to the
+ * IMS pool, the one DNN that carries no internet traffic. `ims` is therefore
+ * never preferred over a data DNN.
+ */
+export function sessionDnns(sessions: Array<{ dnn?: string }>): string[] {
+  if (sessions.length === 0) return ['internet'];
+  const all = [...new Set(sessions.map(entry => entry.dnn || 'internet'))];
+  return [...all.filter(d => d !== 'ims'), ...all.filter(d => d === 'ims')];
+}
+
 export function inferConfig(): InferredConfig {
   const at = (name: string): string => path.join(OPEN5GS_DIR, name);
   const amf  = readYaml<AmfYamlDocument>(at('amf.yaml'))?.amf ?? {};
@@ -497,9 +515,7 @@ export function inferConfig(): InferredConfig {
   }));
 
   const smfSessions: YamlSession[] = smf.session ?? [];
-  const dnns: string[] = smfSessions.length > 0
-    ? [...new Set(smfSessions.map(entry => entry.dnn).filter((d): d is string => Boolean(d)))]
-    : ['internet'];
+  const dnns: string[] = sessionDnns(smfSessions);
 
   const subnets: DnnSubnet[] = smfSessions
     .filter((entry): entry is YamlSession & { subnet: string } => Boolean(entry.subnet))
@@ -519,9 +535,7 @@ export function inferConfig(): InferredConfig {
   const mmeCode = Number(gummei.mme_code ?? 1);
 
   const pgwSessions: YamlSession[] = pgwc.session ?? pgwc.subnet ?? smfSessions;
-  const apns: string[] = pgwSessions.length > 0
-    ? [...new Set(pgwSessions.map(entry => entry.dnn).filter((d): d is string => Boolean(d)))]
-    : dnns;
+  const apns: string[] = pgwSessions.length > 0 ? sessionDnns(pgwSessions) : dnns;
 
   return { plmn, amfIp, upfIp, tac5g, slices, dnns, subnets, mmeIp, tac4g, mmeGroupId, mmeCode, apns };
 }

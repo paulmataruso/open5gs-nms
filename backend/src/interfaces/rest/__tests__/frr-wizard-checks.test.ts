@@ -48,7 +48,7 @@ describe('FRR wizard: management-address advertisement check', () => {
   });
 
   it('flags the mgmt IP when OSPF originates a prefix covering it', () => {
-    const view = (lsdb: string) => SHOW_IP_ROUTE + '\n' + ospfSelfOriginatedPrefixes(lsdb).map(p => `O>* ${p}`).join('\n');
+    const view = (lsdb: string): string => SHOW_IP_ROUTE + '\n' + ospfSelfOriginatedPrefixes(lsdb).map(p => `O>* ${p}`).join('\n');
     expect(mgmtIpsInRoutes(['172.16.0.254'], view(LSDB_CLEAN))).toEqual([]);
     expect(mgmtIpsInRoutes(['172.16.0.254'], view(LSDB_LEAKED))).toEqual(['172.16.0.254']);
   });

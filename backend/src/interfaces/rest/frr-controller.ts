@@ -509,7 +509,7 @@ export function mgmtIpsInRoutes(mgmtIps: string[], showIpRoute: string): string[
     if (!m || 'KCL'.includes(m[1])) continue;
     dests.push(`${m[2]}/${m[3]}`);
   }
-  const toInt = (ip: string) => ip.split('.').reduce((a, o) => ((a << 8) | Number(o)) >>> 0, 0);
+  const toInt = (ip: string): number => ip.split('.').reduce((a, o) => ((a << 8) | Number(o)) >>> 0, 0);
   return mgmtIps.filter((ip) => dests.some((d) => {
     const [net, len] = d.split('/');
     const bits = Number(len);
@@ -531,7 +531,7 @@ export function mgmtIpsInRoutes(mgmtIps: string[], showIpRoute: string): string[
 export function ospfSelfOriginatedPrefixes(lsdb: string): string[] {
   const out: string[] = [];
   let pending: string | null = null;
-  const dottedToLen = (m: string) => m.split('.').reduce((n, o) => n + (Number(o) >>> 0).toString(2).split('').filter(b => b === '1').length, 0);
+  const dottedToLen = (m: string): number => m.split('.').reduce((n, o) => n + (Number(o) >>> 0).toString(2).split('').filter(b => b === '1').length, 0);
   for (const raw of lsdb.split('\n')) {
     const line = raw.trim();
     const net = /^\(Link ID\) Net:\s*(\d+\.\d+\.\d+\.\d+)/.exec(line)
