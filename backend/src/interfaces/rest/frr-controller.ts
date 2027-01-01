@@ -31,12 +31,16 @@ import { parseLiveRoutingProcess, ueNetworkStatementCommands } from '../../appli
 import {
   buildFrrConfig, liveProtocolOf, generateTransitNetplan, generateDummyNetplan,
   generateEigrpTransitConfig, DEFAULT_FRR_LOG_LEVEL, FRR_LOG_LEVELS,
-  mergeProtocolConfig, ospfPriority,
+  mergeProtocolConfig, ospfPriority, mappingCidr,
 } from '../../application/use-cases/frr/frr-config-generator';
 import type {
   UeSubnet, MigrationPhase, FrrLogLevel, Protocol, ServiceMapping, RouteFilter, MigrationState,
 } from '../../application/use-cases/frr/frr-config-generator';
 import { planUeNatRules, ueNatRuleArgs } from '../../application/use-cases/host-tuning';
+import {
+  parseLiveOspf, planIncrementalOspf, l3MigrationState, forbiddenL3ConfigLines, vtyshArgs,
+  type DesiredOspf,
+} from '../../application/use-cases/frr/autoconfig-ospf';
 import { asRecord } from '../../domain/services/json-shape';
 import { asyncRoute } from './middleware/async-route';
 
@@ -144,8 +148,19 @@ export function protocolConfigError(cfg: unknown): string | null {
   const c = cfg as Record<string, unknown>;
   if (c.protocol === 'ospf') {
     try { ospfPriority(c.priority); } catch (e) { return (e as Error).message; }
+    if (c.routerId !== undefined && !isRouterIdOrBlank(c.routerId)) {
+      return `OSPF router ID must be a dotted IPv4 address (got ${JSON.stringify(c.routerId)})`;
+    }
   }
   return null;
+}
+
+function isRouterIdOrBlank(v: unknown): boolean {
+  if (typeof v !== 'string') return false;
+  const t = v.trim();
+  if (t === '') return true;
+  const parts = t.split('.');
+  return parts.length === 4 && parts.every(p => /^\d{1,3}$/.test(p) && Number(p) <= 255);
 }
 
 /** Store priority as a number; drop a blank one so the merge keeps the stored value. */
@@ -154,7 +169,63 @@ export function normaliseProtocolConfig(cfg: Record<string, unknown> | null): Re
   const out = { ...cfg };
   const p = ospfPriority(out.priority);
   if (p === undefined) delete out.priority; else out.priority = p;
+  // Same rule for the router ID: blank means "not set here", keep the stored one.
+  if (typeof out.routerId === 'string' && out.routerId.trim()) out.routerId = out.routerId.trim();
+  else delete out.routerId;
   return out;
+}
+
+/**
+ * Whether the management address is actually being advertised.
+ *
+ * This used to be a substring search of `show ip route`, which is the local
+ * RIB, not what we advertise: FRR prints the kernel default as
+ * `K>* 0.0.0.0/0 ... via <gw>, eth0, src <mgmt-ip>`, so every host with a
+ * DHCP default route failed the advertise step with "Management IP ... is
+ * being advertised" while its router LSA carried only the transit and the
+ * service /32s. For OSPF the self-originated router LSA is the ground truth;
+ * otherwise the RIB is still used, minus kernel routes, which FRR never
+ * advertises unless redistributed (and then they appear as their own lines).
+ */
+export function managementAddressAdvertised(ip: string, rib: string, ospfSelfOriginated: string | null): boolean {
+  if (ospfSelfOriginated !== null) {
+    const nets = [...ospfSelfOriginated.matchAll(/Net:\s*(\d+\.\d+\.\d+\.\d+)\s*\n\s*\(Link Data\) Network Mask:\s*(\d+\.\d+\.\d+\.\d+)/g)];
+    const toInt = (a: string): number => a.split('.').reduce((n, o) => ((n << 8) | Number(o)) >>> 0, 0);
+    // A multi-access link appears as a Transit Network carrying our interface address.
+    if (new RegExp(`Router Interface address:\\s*${ip.replace(/\./g, '\\.')}\\b`).test(ospfSelfOriginated)) return true;
+    return nets.some(([, net, mask]) => ((toInt(ip) & toInt(mask)) >>> 0) === ((toInt(net) & toInt(mask)) >>> 0));
+  }
+  return rib.split('\n').filter(l => !/^\s*K/.test(l)).some(l => new RegExp(`\\b${ip.replace(/\./g, '\\.')}\\b`).test(l));
+}
+
+/** Poll `ip addr` for up to `tries` seconds; returns the mappings still missing. */
+export async function waitForServiceAddresses(
+  mappings: ServiceMapping[], tries = 15,
+  readAddrs: () => Promise<string> = () => nsenter('ip', ['addr', 'show']).then(r => r.stdout).catch(() => ''),
+  sleep: (ms: number) => Promise<void> = ms => new Promise(r => setTimeout(r, ms)),
+): Promise<ServiceMapping[]> {
+  let missing = mappings;
+  for (let i = 0; i < tries; i++) {
+    const out = await readAddrs();
+    // Whole-address match: 10.0.71.5 must not be satisfied by 10.0.71.50.
+    missing = missingServiceAddresses(mappings, out);
+    if (missing.length === 0) return [];
+    await sleep(1000);
+  }
+  return missing;
+}
+
+/**
+ * True once the migration wizard has itself written a routing config (its
+ * neighbour step). Before that, a route filter or an advertised dummy is only
+ * SAVED: writing the full config then would start the routing process and
+ * advertise service addresses ahead of the wizard's own transit and neighbour
+ * steps. Seen on a fresh host whose stock `frr` package was already running:
+ * saving a route filter at phase INIT wrote and applied the whole OSPF config.
+ */
+export function routingConfigIsLive(phase: MigrationState['phase']): boolean {
+  return ['NEIGHBOR_UP', 'DUMMY_INTERFACES_CREATED', 'SERVICE_DUAL_STACK_ACTIVE',
+    'LEGACY_INTERFACES_REMOVED', 'CUTOVER_COMPLETE'].includes(phase);
 }
 
 // ─── State helpers ────────────────────────────────────────────────────────────
@@ -192,7 +263,7 @@ function syncOutFilterFromMappings(state: MigrationState): void {
   if (!state.routeFilters) return;
   const outFilter = state.routeFilters.find(f => f.direction === 'out' && f.action === 'permit');
   if (outFilter) {
-    outFilter.prefixes = state.serviceMappings.map(s => `${s.ip}/32`);
+    outFilter.prefixes = state.serviceMappings.map(mappingCidr);
   }
 }
 
@@ -320,6 +391,205 @@ async function writeGeneratedFrrConf(
   }
   fs.writeFileSync(HOST_FRR_CONF, config, 'utf-8');
   return true;
+}
+
+/**
+ * Builds and installs FRR from source with the given daemons enabled — the
+ * same shared script the FRR page's "Reinstall (Source)" tool uses. Exported
+ * for Auto-Configuration's L3 mode, so a fresh host gets FRR the same way the
+ * migration wizard gives it one rather than through a second install path.
+ */
+export async function installFrrFromSource(
+  daemonOverrides: Record<string, boolean>,
+  write: (s: string) => void,
+): Promise<void> {
+  write(`Building FRR (${DEFAULT_FRR_TAG}) from source — this can take several minutes...\n`);
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  const snapshotDir = `/etc/open5gs-nms/frr-migration-snapshots/${ts}`;
+  const script = buildFrrSourceScript({
+    targetTag: DEFAULT_FRR_TAG,
+    snapshotDir,
+    daemonOverrides,
+  });
+  const scriptHostDir = '/proc/1/root/opt/frr-build';
+  fs.mkdirSync(scriptHostDir, { recursive: true });
+  fs.writeFileSync(`${scriptHostDir}/run.sh`, script, { mode: 0o755 });
+
+  await new Promise<void>((resolve, reject) => {
+    const child = exec(`nsenter -t 1 -m -u -i -n -p -- bash /opt/frr-build/run.sh`, { maxBuffer: 1024 * 1024 * 64 });
+    child.stdout?.on('data', (d: Buffer) => write(d.toString()));
+    child.stderr?.on('data', (d: Buffer) => write(d.toString()));
+    child.on('close', code => code === 0 ? resolve() : reject(new Error(`build exited with code ${code} — see log above`)));
+  });
+}
+
+// ─── Auto-Configuration L3 mode ───────────────────────────────────────────────
+//
+// Lives here, not in the orchestrator, so it goes through this file's own
+// guarded write path (writeGeneratedFrrConf), state file and apply logic
+// rather than growing a second copy of any of them. The decisions are pure
+// and tested in application/use-cases/frr/autoconfig-ospf.ts.
+
+export interface AutoconfigOspfDecision {
+  /** fresh: nothing routing yet. incremental: ospfd running, add what is missing. */
+  method: 'fresh' | 'incremental' | 'unchanged' | 'refused' | 'not-installed';
+  refusals: string[];
+  /** incremental: the exact vtysh commands. */
+  commands: string[];
+  changes: string[];
+  /** fresh: the exact frr.conf that would be written. */
+  config?: string;
+}
+
+const L3_FRR_DAEMONS: Record<string, boolean> = { zebra: true, mgmtd: true, ospfd: true };
+
+/**
+ * What applying the plan to FRR would do, reading only.
+ *
+ * Shared by the dry-run endpoint and the real apply, so the preview is the
+ * decision the run will make rather than a second guess at it.
+ */
+export async function planAutoconfigOspf(
+  desired: DesiredOspf,
+  mgmtInterface: string | null,
+  uePools: string[],
+  withdraw: string[] = [],
+): Promise<AutoconfigOspfDecision> {
+  const { stdout: which } = await nsenter('which', ['vtysh']).catch(() => ({ stdout: '' }));
+  const fresh = (): Promise<AutoconfigOspfDecision> => freshDecision(desired, mgmtInterface, uePools);
+  if (!which.trim()) {
+    const d = await fresh();
+    return { ...d, method: d.method === 'refused' ? 'refused' : 'not-installed' };
+  }
+  const { stdout: running } = await nsenter('vtysh', ['-c', 'show running-config']).catch(() => ({ stdout: '' }));
+  const live = parseLiveOspf(running);
+  if (live.protocols.length === 0) return fresh();
+
+  let effectiveRid: string | null = null;
+  if (live.ospf) {
+    const { stdout } = await nsenter('vtysh', ['-c', 'show ip ospf json']).catch(() => ({ stdout: '' }));
+    try {
+      const rid = (JSON.parse(stdout || '{}') as Record<string, unknown>).routerId;
+      if (typeof rid === 'string' && rid !== '0.0.0.0') effectiveRid = rid;
+    } catch { /* no OSPF process answering */ }
+  }
+  const inc = planIncrementalOspf(desired, live, effectiveRid, withdraw);
+  if (inc.refusals.length > 0) return { method: 'refused', ...inc };
+  return { method: inc.commands.length > 0 ? 'incremental' : 'unchanged', ...inc };
+}
+
+async function freshDecision(
+  desired: DesiredOspf,
+  mgmtInterface: string | null,
+  uePools: string[],
+): Promise<AutoconfigOspfDecision> {
+  const state = l3MigrationState(loadState(), desired, mgmtInterface, new Date());
+  const config = await generateFrrConfig(state);
+  const bad = forbiddenL3ConfigLines(config, uePools);
+  if (!config.trim() || bad.length > 0) {
+    return {
+      method: 'refused', commands: [], changes: [], config,
+      refusals: bad.length > 0
+        ? [`the generated frr.conf contains lines L3 mode never writes: ${bad.join('; ')}`]
+        : ['the generated frr.conf was empty'],
+    };
+  }
+  return { method: 'fresh', refusals: [], commands: [], changes: desired.advertised.map(p => `+ ${p}`), config };
+}
+
+/**
+ * Applies the plan to FRR. Never restarts a router that is already routing:
+ * an existing ospfd is only ever changed incrementally over vtysh, and a
+ * restart happens only on the fresh path, where no routing process exists yet.
+ */
+export async function applyAutoconfigOspf(
+  desired: DesiredOspf,
+  mgmtInterface: string | null,
+  uePools: string[],
+  withdraw: string[],
+  write: (s: string) => void = () => {},
+): Promise<{ ok: boolean; method: AutoconfigOspfDecision['method']; detail: string }> {
+  let decision = await planAutoconfigOspf(desired, mgmtInterface, uePools, withdraw);
+
+  if (decision.method === 'not-installed') {
+    await installFrrFromSource(L3_FRR_DAEMONS, write);
+    decision = await planAutoconfigOspf(desired, mgmtInterface, uePools, withdraw);
+  }
+  if (decision.method === 'refused') {
+    return { ok: false, method: 'refused', detail: `left FRR unchanged: ${decision.refusals.join('; ')}` };
+  }
+  if (decision.method === 'unchanged') {
+    return { ok: true, method: 'unchanged', detail: 'FRR already advertises every planned prefix' };
+  }
+
+  if (decision.method === 'incremental') {
+    await nsenter('vtysh', vtyshArgs(decision.commands), 60000);
+    await nsenter('vtysh', ['-c', 'write memory'], 60000);
+    // Record it for the FRR page, but only when the stored state is not
+    // describing some other protocol — that stale-state case is exactly what
+    // frrRegenerationBlocker() exists for, and it is not ours to overwrite.
+    const prev = loadState();
+    if (!prev.protocol || prev.protocol === 'ospf') {
+      const next = l3MigrationState(prev, desired, mgmtInterface, new Date());
+      // Incremental path: the live router was not rendered from state, so the
+      // stored UE subnets (if any) describe it and are left as they were.
+      next.ueSubnets = prev.ueSubnets;
+      saveState(next);
+    }
+  } else {
+    const state = l3MigrationState(loadState(), desired, mgmtInterface, new Date());
+    saveState(state);
+    if (fs.existsSync(HOST_DAEMONS)) {
+      let d = fs.readFileSync(HOST_DAEMONS, 'utf-8');
+      for (const [name, enabled] of Object.entries(L3_FRR_DAEMONS)) d = ensureDaemonLine(d, name, enabled);
+      fs.writeFileSync(HOST_DAEMONS, d, 'utf-8');
+    }
+    if (!await writeGeneratedFrrConf(state, decision.config ?? '', write)) {
+      return { ok: false, method: 'fresh', detail: 'the guarded frr.conf write refused (see backend log)' };
+    }
+    await nsenterSvc('systemctl', ['enable', 'frr']).catch(() => {});
+    // A restart, deliberately: ospfd is being enabled for the first time and
+    // a reload cannot start a daemon. There is no routing process yet, so
+    // there is no adjacency to disturb.
+    await applyFrrConf(write, { forceRestart: true, reason: 'first-time ospfd enable; nothing was routing' });
+  }
+
+  // Verify against the router, not the exit codes.
+  let missing: string[] = [];
+  for (let i = 0; i < 15; i++) {
+    const { stdout } = await nsenter('vtysh', ['-c', 'show running-config']).catch(() => ({ stdout: '' }));
+    const live = parseLiveOspf(stdout);
+    const have = new Set(live.networks.map(n => n.cidr));
+    missing = [...desired.advertised, desired.transitNetwork].filter(p => !have.has(p));
+    if (live.ospf && missing.length === 0) break;
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  if (missing.length > 0) {
+    return { ok: false, method: decision.method, detail: `FRR does not show ${missing.join(', ')} after applying` };
+  }
+  return {
+    ok: true,
+    method: decision.method,
+    detail: `${decision.method === 'fresh' ? 'ospfd enabled with' : 'added incrementally (vtysh + write memory):'} ` +
+      `${decision.changes.length} change(s) — ${decision.changes.join(', ')}`,
+  };
+}
+
+/**
+ * Withdraws prefixes an earlier L3 run advertised (a switch back to flat
+ * mode). Incremental and removal-only: `no network` for each one the live
+ * process really has, then `write memory`. Returns what it did.
+ */
+export async function withdrawAutoconfigOspf(prefixes: string[]): Promise<string> {
+  const { stdout } = await nsenter('vtysh', ['-c', 'show running-config']).catch(() => ({ stdout: '' }));
+  const live = parseLiveOspf(stdout);
+  if (!live.ospf) return 'no OSPF process; nothing to withdraw';
+  const want = new Set(prefixes);
+  const cmds = live.networks.filter(n => want.has(n.cidr)).map(n => `no network ${n.cidr} area ${n.area}`);
+  if (cmds.length === 0) return 'nothing to withdraw';
+  await nsenter('vtysh', vtyshArgs(['configure terminal', 'router ospf', ...cmds, 'exit', 'end']), 60000);
+  await nsenter('vtysh', ['-c', 'write memory'], 60000);
+  return `withdrew ${cmds.length} prefix(es)`;
 }
 
 // ─── Parsers ──────────────────────────────────────────────────────────────────
@@ -467,6 +737,68 @@ function parseRoutes(raw: string): RouteEntry[] {
 }
 
 // ─── Router ───────────────────────────────────────────────────────────────────
+
+/** Service mappings whose address is not (yet) on any interface, per `ip -o -4 addr show`. */
+export function missingServiceAddresses(mappings: ServiceMapping[], ipOut: string): ServiceMapping[] {
+  const present = new Set(Array.from(ipOut.matchAll(/\binet (\d+\.\d+\.\d+\.\d+)\//g), m => m[1]));
+  return mappings.filter(m => !present.has(m.ip));
+}
+
+/**
+ * Management addresses that appear in a ROUTE the routing protocol carries,
+ * per `vtysh -c "show ip route"`.
+ *
+ * This used to be a plain substring test over the whole output, which every
+ * DHCP-addressed host fails: the kernel default route is rendered as
+ * `K>* 0.0.0.0/0 [0/100] via 172.16.0.1, eth0, src <mgmt-ip>`, so the wizard
+ * reported the management address as advertised and could not proceed.
+ * Kernel, connected and local routes are the host's own view, and a `via` or
+ * `src` address is a next hop or source, not a destination, so neither is
+ * advertisement; only a destination prefix on a protocol route counts.
+ */
+export function mgmtIpsInRoutes(mgmtIps: string[], showIpRoute: string): string[] {
+  const dests: string[] = [];
+  for (const line of showIpRoute.split('\n')) {
+    const m = /^([A-Za-z])[>*= ]*\s*(\d+\.\d+\.\d+\.\d+)\/(\d+)/.exec(line.trim());
+    if (!m || 'KCL'.includes(m[1])) continue;
+    dests.push(`${m[2]}/${m[3]}`);
+  }
+  const toInt = (ip: string): number => ip.split('.').reduce((a, o) => ((a << 8) | Number(o)) >>> 0, 0);
+  return mgmtIps.filter((ip) => dests.some((d) => {
+    const [net, len] = d.split('/');
+    const bits = Number(len);
+    if (bits === 0) return false; // a default route covers everything and says nothing
+    const mask = bits >= 32 ? 0xffffffff : (~((1 << (32 - bits)) - 1)) >>> 0;
+    return ((toInt(ip) & mask) >>> 0) === ((toInt(net) & mask) >>> 0);
+  }));
+}
+
+/**
+ * Prefixes this router originates into OSPF, from
+ * `show ip ospf database router self-originate` (stub links: `Net:` + dotted
+ * `Network Mask:`) and `... external self-originate` (`Link State ID: X
+ * (External Network Number)` + `Network Mask: /N`). Returned as CIDRs.
+ *
+ * This is where a leaked management subnet actually shows up: the host's own
+ * route table lists it as connected whether or not it is advertised.
+ */
+export function ospfSelfOriginatedPrefixes(lsdb: string): string[] {
+  const out: string[] = [];
+  let pending: string | null = null;
+  const dottedToLen = (m: string): number => m.split('.').reduce((n, o) => n + (Number(o) >>> 0).toString(2).split('').filter(b => b === '1').length, 0);
+  for (const raw of lsdb.split('\n')) {
+    const line = raw.trim();
+    const net = /^\(Link ID\) Net:\s*(\d+\.\d+\.\d+\.\d+)/.exec(line)
+      ?? /^Link State ID:\s*(\d+\.\d+\.\d+\.\d+)\s*\(External Network Number\)/.exec(line);
+    if (net) { pending = net[1]; continue; }
+    const mask = /Network Mask:\s*(?:\/(\d+)|(\d+\.\d+\.\d+\.\d+))/.exec(line);
+    if (mask && pending) {
+      out.push(`${pending}/${mask[1] ?? dottedToLen(mask[2])}`);
+      pending = null;
+    }
+  }
+  return out;
+}
 
 export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger): Router {
   const router = Router();
@@ -635,24 +967,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       const { stdout: which } = await nsenter('which', ['vtysh']).catch(() => ({ stdout: '' }));
 
       if (!which.trim()) {
-        write(`Building FRR (${DEFAULT_FRR_TAG}) from source — this can take several minutes...\n`);
-        const ts = new Date().toISOString().replace(/[:.]/g, '-');
-        const snapshotDir = `/etc/open5gs-nms/frr-migration-snapshots/${ts}`;
-        const script = buildFrrSourceScript({
-          targetTag: DEFAULT_FRR_TAG,
-          snapshotDir,
-          daemonOverrides,
-        });
-        const scriptHostDir = '/proc/1/root/opt/frr-build';
-        fs.mkdirSync(scriptHostDir, { recursive: true });
-        fs.writeFileSync(`${scriptHostDir}/run.sh`, script, { mode: 0o755 });
-
-        await new Promise<void>((resolve, reject) => {
-          const child = exec(`nsenter -t 1 -m -u -i -n -p -- bash /opt/frr-build/run.sh`, { maxBuffer: 1024 * 1024 * 64 });
-          child.stdout?.on('data', (d: Buffer) => write(d.toString()));
-          child.stderr?.on('data', (d: Buffer) => write(d.toString()));
-          child.on('close', code => code === 0 ? resolve() : reject(new Error(`build exited with code ${code} — see log above`)));
-        });
+        await installFrrFromSource(daemonOverrides, write);
       } else {
         write('FRR already installed — enabling daemons and (re)starting.\n');
         if (fs.existsSync(HOST_DAEMONS)) {
@@ -739,8 +1054,12 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       write('Generating FRR config (transit-only — VSIs not yet created)...\n');
       const version  = await detectFrrVersion();
       const hostname = await detectHostname();
+      if (!state.transitCidr) {
+        // No guessed fallback (it used to be one deployment's 192.168.253.0/30).
+        throw new Error('No transit CIDR is configured. Set the transit interface address on the FRR page first.');
+      }
       const transitNetCidr = (() => {
-        const cidr = state.transitCidr ?? '192.168.253.0/30';
+        const cidr = state.transitCidr;
         const [ip, prefix] = cidr.split('/');
         const prefixLen = parseInt(prefix);
         const ipParts = ip.split('.').map(Number);
@@ -835,8 +1154,11 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
     try {
       fs.writeFileSync('/proc/1/root/etc/netplan/61-open5gs-dummies.yaml', generateDummyNetplan(state.serviceMappings), { encoding: 'utf-8', mode: 0o600 });
       await nsenter('netplan', ['apply']);
-      const { stdout: ipOut } = await nsenter('ip', ['addr', 'show']);
-      const missing = state.serviceMappings.filter(svc => !ipOut.includes(svc.ip));
+      // netplan apply returns before networkd has created the dummy devices
+      // and assigned their addresses -- the transit step waits for the same
+      // reason. Checking once, immediately, failed every fresh run with all
+      // five dummies reported missing while `ip addr` showed them a moment later.
+      const missing = await waitForServiceAddresses(state.serviceMappings);
       if (missing.length > 0) throw new Error(`Missing: ${missing.map(m => m.dummyName).join(', ')}`);
 
       // Now that VSIs exist, write the full FRR config with network statements for each /32
@@ -878,6 +1200,13 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       // Also check vtysh routing table
       const { stdout: frrRoutes } = await nsenter('vtysh', ['-c', 'show ip route']).catch(() => ({ stdout: '' }));
       const combined = kernelRoutes + '\n' + frrRoutes;
+      // What OSPF really originates, for the management-leak check below.
+      const ospfLsdb = state.protocol === 'ospf'
+        ? await Promise.all([
+          nsenter('vtysh', ['-c', 'show ip ospf database router self-originate']).catch(() => ({ stdout: '' })),
+          nsenter('vtysh', ['-c', 'show ip ospf database external self-originate']).catch(() => ({ stdout: '' })),
+        ]).then(([r, x]) => ({ router: r.stdout, external: x.stdout }))
+        : null;
 
       const missing = state.serviceMappings.filter(s => !combined.includes(s.ip));
 
@@ -890,7 +1219,13 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
             .filter((a) => a.family === 'inet')
             .map((a) => a.local)
             .filter((ip): ip is string => ip !== undefined);
-          const leaked = mgmtIps.filter((ip) => frrRoutes.includes(ip));
+          // OSPF: only what this router itself originates (router + external
+          // LSAs) -- learned routes from the upstream are not our advertisement.
+          // Other protocols: protocol routes in the RIB, never K/C/L lines.
+          const leaked = ospfLsdb !== null
+            ? mgmtIps.filter((ip) => managementAddressAdvertised(ip, '', ospfLsdb.router)
+                || mgmtIpsInRoutes([ip], ospfSelfOriginatedPrefixes(ospfLsdb.router + '\n' + ospfLsdb.external).map(p => `O>* ${p}`).join('\n')).length > 0)
+            : mgmtIpsInRoutes(mgmtIps, frrRoutes);
           if (leaked.length > 0) {
             return res.status(400).json({ success: false, error: `Management IP ${leaked[0]} is being advertised via FRR — check passive-interface config.` });
           }
@@ -1152,7 +1487,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
         let out = ''; c.stdout?.on('data', (d: Buffer) => { out += d.toString(); });
         c.on('close', () => resolve(out.trim()));
       });
-      if (activeOut === 'active') {
+      if (activeOut === 'active' && routingConfigIsLive(state.phase)) {
         const config = await generateFrrConfig(state);
         await writeGeneratedFrrConf(state, config);
         await applyFrrConf(() => { /* JSON route — no progress stream */ });
@@ -1716,7 +2051,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       let addedToFrr = false;
       if (advertise) {
         const state = loadState();
-        if (state.protocol && state.transitInterface && state.protocolConfig) {
+        if (state.protocol && state.transitInterface && state.protocolConfig && routingConfigIsLive(state.phase)) {
           // Update service mappings (drives network statements + passive-interface entries)
           const existing = state.serviceMappings.find(s => s.dummyName === name);
           if (existing) {

@@ -42,9 +42,9 @@ export function SeppEditor({ configs, onChange }: Props): JSX.Element {
 
   // Visited-PLMN config generator — separate, ephemeral form state
   const [vpFqdn, setVpFqdn] = useState('sepp2.localdomain');
-  const [vpAddress, setVpAddress] = useState('10.10.2.251');
+  const [vpAddress, setVpAddress] = useState('');
   const [vpPort, setVpPort] = useState(7777);
-  const [vpN32fAddress, setVpN32fAddress] = useState('10.10.2.252');
+  const [vpN32fAddress, setVpN32fAddress] = useState('');
   const [vpN32fPort, setVpN32fPort] = useState(7777);
   const [generatedYaml, setGeneratedYaml] = useState<string | null>(null);
   const [copiedYaml, setCopiedYaml] = useState(false);

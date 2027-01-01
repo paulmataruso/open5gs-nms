@@ -21,9 +21,12 @@ import {
   modulesToInstall, unknownModuleNames, ipPlanEntriesFor, allocateWithLazyProbe,
   excludeKnownAddresses,
 } from '../../domain/services/autoconfig-apply';
-import { HostLivenessRunner, listBoundAddresses } from '../../infrastructure/network/secondary-address';
+import { HostLivenessRunner, ensureHostArping, listBoundAddresses } from '../../infrastructure/network/secondary-address';
 import { detectMainInterface } from '../../infrastructure/network/main-interface';
 import { asyncRoute } from './middleware/async-route';
+import { readAutoconfigMode, readAutoconfigL3Env } from '../../domain/services/autoconfig-l3';
+import { previewL3 } from '../../application/use-cases/autoconfig/autoconfig-l3-network';
+import { hostL3ReadPort } from '../../application/use-cases/autoconfig/autoconfig-l3-host-port';
 
 export function createAutoconfigRouter(
   orchestrator: AutoconfigOrchestrator,
@@ -33,8 +36,26 @@ export function createAutoconfigRouter(
 
   router.get('/status', (_req: Request, res: Response) => {
     const env = readAutoconfigEnv(process.env);
+    const mode = readAutoconfigMode(process.env);
+    const l3 = readAutoconfigL3Env(process.env);
     res.json({
       enabled: env.enabled,
+      mode: mode.mode,
+      ...(mode.error ? { modeError: mode.error } : {}),
+      // The routed settings, reported only in L3 mode so an L2 status is not
+      // cluttered with fields that do nothing there.
+      ...(mode.mode === 'l3' ? {
+        l3Request: {
+          serviceSubnet: l3.serviceSubnet,
+          transitInterface: l3.transitInterface,
+          transitAddress: l3.transitAddress,
+          ospfArea: l3.ospfArea,
+          ospfPriority: l3.ospfPriority,
+          ospfRouterId: l3.ospfRouterId ?? '(the transit address)',
+          secgwPoolSize: l3.secgwPoolSize,
+          collisionCheck: 'routes+ospf+local-interfaces',
+        },
+      } : {}),
       request: {
         interfaceName: env.interfaceName,
         startIp: env.startIp,
@@ -65,6 +86,17 @@ export function createAutoconfigRouter(
    */
   router.get('/plan', asyncRoute(async (_req: Request, res: Response) => {
     try {
+      const mode = readAutoconfigMode(process.env);
+      if (mode.error) return res.status(400).json({ error: mode.error });
+      if (mode.mode === 'l3') {
+        // Read-only by construction: previewL3 is handed only the read port.
+        const preview = await previewL3(process.env, hostL3ReadPort(readManifest));
+        return res.status(preview.ok ? 200 : 400).json({
+          ...preview,
+          ipPlanEntries: preview.plan ? ipPlanEntriesFor(preview.plan) : undefined,
+          modules: modulesToInstall(process.env),
+        });
+      }
       const env = readAutoconfigEnv(process.env);
       let iface = env.interfaceName;
       if (!iface) {
@@ -92,6 +124,7 @@ export function createAutoconfigRouter(
         await listBoundAddresses(iface).catch(() => [] as string[]),
       );
 
+      if (!env.skipIpCheck) await ensureHostArping();
       const runner = new HostLivenessRunner(iface);
       const merged = new Map<string, LivenessProbeResult>();
       let probed = 0;
@@ -128,6 +161,7 @@ export function createAutoconfigRouter(
       }
 
       res.json({
+        mode: 'l2',
         interfaceName: iface,
         plan: alloc.plan,
         ipPlanEntries: ipPlanEntriesFor(alloc.plan),

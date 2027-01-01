@@ -28,6 +28,9 @@ describe('Auto-Configuration env wiring', () => {
     'AUTOCONFIG_ENABLED', 'AUTOCONFIG_START_IP', 'AUTOCONFIG_GW',
     'AUTOCONFIG_SUBNET', 'AUTOCONFIG_INTERFACE', 'AUTOCONFIG_SECGW_POOL_SIZE',
     'AUTOCONFIG_MODULES', 'AUTOCONFIG_SKIP_IP_CHECK',
+    'AUTOCONFIG_MODE', 'AUTOCONFIG_SERVICE_SUBNET', 'AUTOCONFIG_TRANSIT_INTERFACE',
+    'AUTOCONFIG_TRANSIT_ADDRESS', 'AUTOCONFIG_OSPF_AREA', 'AUTOCONFIG_OSPF_PRIORITY',
+    'AUTOCONFIG_OSPF_ROUTER_ID',
   ];
 
   it.each(AUTOCONFIG_VARS)('passes %s through to the backend container', (name) => {
@@ -57,6 +60,16 @@ describe('Auto-Configuration env wiring', () => {
     for (const m of MODULE_ENABLE_FLAGS) {
       expect(block).toContain(`- ${m.flag}=\${${m.flag}:-${m.defaultOn}}`);
     }
+  });
+
+  it('defaults to the flat (l2) design, so no existing deployment changes shape on upgrade', () => {
+    expect(backendEnvBlock()).toContain('- AUTOCONFIG_MODE=${AUTOCONFIG_MODE:-l2}');
+    expect(envExample).toMatch(/^AUTOCONFIG_MODE=l2$/m);
+  });
+
+  it('defaults the OSPF priority to 0, so a new host never becomes DR/BDR on an existing segment', () => {
+    expect(backendEnvBlock()).toContain('- AUTOCONFIG_OSPF_PRIORITY=${AUTOCONFIG_OSPF_PRIORITY:-0}');
+    expect(envExample).toMatch(/^AUTOCONFIG_OSPF_PRIORITY=0$/m);
   });
 
   it('defaults AUTOCONFIG_MODULES to honouring the flags, not to installing everything', () => {

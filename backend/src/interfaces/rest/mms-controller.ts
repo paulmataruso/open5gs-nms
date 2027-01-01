@@ -1,3 +1,4 @@
+import { syncServiceAddressOspf } from '../../application/use-cases/frr/service-ospf-apply';
 import { Router, Request, Response } from 'express';
 import { revisionStaleness } from '../../domain/services/module-revision';
 import { exec, execFile, spawn } from 'child_process';
@@ -951,6 +952,9 @@ export async function configureMms(
       // a plain object literal here would silently wipe it every time.
       writeMmsState({ ...(readMmsState() ?? {} as MmsState), deliveryPath: 'sgs', mm1PublicIp, esmeName: ESME_NAME, esmePassword, configuredWithVersion: getAppVersion(), configuredWithRev: MMS_CONFIG_REV });
 
+      // Routed (OSPF) host: an MM1 address on a dummy is advertised by
+      // itself; a no-op on an L2 host. See service-ospf.ts.
+      await syncServiceAddressOspf('mmsc', mm1PublicIp);
       return { success: true, message: 'VectorCore MMSC configured and wired to osmo-msc via SMPP.' };
   } catch (err) {
     return { success: false, error: String(err) };

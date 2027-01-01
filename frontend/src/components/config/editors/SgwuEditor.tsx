@@ -27,7 +27,7 @@ export function SgwuEditor({ configs, onChange, onApply, editSgwuData, onEditSgw
   const sgwuFullYaml = configs.sgwu;
   const sgwu = sgwuFullYaml?.sgwu || {};
   const pfcpServer = sgwu.pfcp?.server?.[0] || { address: '127.0.0.6' };
-  const gtpuServer = sgwu.gtpu?.server?.[0] || { address: '10.0.1.175' };
+  const gtpuServer = sgwu.gtpu?.server?.[0] || { address: '127.0.0.6' };
 
   // ── SGW-C (sgwc.yaml) — PFCP SGW-U client list ──
   const sgwcFullYaml = configs.sgwc;

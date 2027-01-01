@@ -63,7 +63,7 @@ export function UpfEditor({ configs, onChange, onApply, editUpfData, onEditUpfDa
   const upfFullYaml = configs.upf;
   const upf = upfFullYaml?.upf || {};
   const pfcpServer = upf.pfcp?.server?.[0] || { address: '127.0.0.7' };
-  const gtpuServer = upf.gtpu?.server?.[0] || { address: '10.0.1.155' };
+  const gtpuServer = upf.gtpu?.server?.[0] || { address: '127.0.0.7' };
 
   // ── SMF (smf.yaml) — PFCP UPF client list ──
   const smfFullYaml = configs.smf;

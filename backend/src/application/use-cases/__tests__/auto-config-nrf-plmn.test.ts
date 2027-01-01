@@ -20,7 +20,7 @@ import { IAuditLogger } from '../../../domain/interfaces/audit-logger';
 // `Registration complete` and an established PDU session.
 
 const ok = (stdout = ''): CommandResult => ({ stdout, stderr: '', exitCode: 0 });
-const IP_ADDR = '2: eth0    inet 172.16.0.171/24 scope global eth0';
+const IP_ADDR = '2: eth0    inet 172.16.0.171/24 scope global eth0\n2: eth0    inet 172.16.0.172/24 scope global secondary eth0';
 
 function harness() {
   const hostExecutor: IHostExecutor = {
@@ -80,8 +80,9 @@ function harness() {
 const INPUT: AutoConfigInput = {
   plmn4g: [{ mcc: '001', mnc: '01', mme_gid: 2, mme_code: 1, tac: 1 }],
   plmn5g: [{ mcc: '001', mnc: '01', tac: 1 }],
+  // SGW-U and UPF on different addresses: they would collide on UDP 2152 otherwise.
   s1mmeIP: '172.16.0.171', sgwuGtpIP: '172.16.0.171',
-  amfNgapIP: '172.16.0.171', upfGtpIP: '172.16.0.171',
+  amfNgapIP: '172.16.0.171', upfGtpIP: '172.16.0.172',
   localUpfOnly: true, localSgwuOnly: true,
   sessionPools: [{ subnet: '10.45.0.0/16', gateway: '10.45.0.1', dnn: 'internet', dev: 'ogstun' }],
   sessionPoolIPv4Subnet: '10.45.0.0/16', sessionPoolIPv4Gateway: '10.45.0.1',

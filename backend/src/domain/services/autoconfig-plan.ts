@@ -13,14 +13,17 @@
  * The orchestrator does the probing (ping + ARP) and feeds the results in, so
  * allocation itself needs no host, container or network to test.
  *
- * Scope, per the operator's design: a SINGLE L2 interface. Every address is a
- * secondary address on one NIC inside the gateway's subnet — no dummy
- * interfaces, no routed /32s. That is a different model from this deployment's
- * own reference host (dummies plus OSPF) and the simpler one to build from
- * nothing.
+ * This file is the flat (`AUTOCONFIG_MODE=l2`, the default) planner: a SINGLE
+ * L2 interface, where every address is a secondary address on one NIC inside
+ * the gateway's subnet. The routed design — a /32 per service on its own dummy
+ * interface, advertised into OSPF — is `autoconfig-l3.ts`, which reuses the
+ * service list below and produces the same `AutoconfigPlan` shape, so every
+ * later phase (core addresses, module configure, DNS, FQDN migration) runs
+ * unchanged for both.
  */
 
 import { ipToNum, numToIp } from './ip-utils';
+import type { L3PlanDetails } from './autoconfig-l3';
 
 /**
  * Every service that needs its OWN routable address, in FROZEN order.
@@ -265,6 +268,10 @@ export interface AutoconfigPlan {
   allAddresses: string[];
   /** Addresses found occupied and stepped over, for the record. */
   skipped: string[];
+  /** Absent means 'l2' — every plan and manifest written before L3 mode existed. */
+  mode?: 'l2' | 'l3';
+  /** The routed layout; present exactly when mode is 'l3'. */
+  l3?: L3PlanDetails;
 }
 
 /** True when `ip` is already in use on the network. */

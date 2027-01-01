@@ -1,4 +1,5 @@
-import { CONFIGURABLE_MODULE_IDS, describeModuleConfig, ModuleConfigResult } from '../module-initial-config';
+import { CONFIGURABLE_MODULE_IDS, describeModuleConfig, ModuleConfigResult, moduleInterfaceMode } from '../module-initial-config';
+import type { AutoconfigPlan } from '../../../../domain/services/autoconfig-plan';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -67,13 +68,22 @@ describe('addresses come from the plan, never a module default', () => {
 });
 
 describe('interface mode', () => {
-  it('uses the existing interface, never a dummy', () => {
-    // This feature binds service addresses on one real NIC. 'dummy' creates a
-    // /32 netdev expecting a routing protocol to carry it -- the layer-3
-    // design this explicitly is not.
-    const modes = [...src.matchAll(/interfaceMode: '(\w+)'/g)].map(m => m[1]);
-    expect(modes.length).toBeGreaterThanOrEqual(2);
-    for (const m of modes) expect(m).toBe('existing');
+  it('follows the plan: existing NIC in flat mode, a /32 dummy in L3 mode', () => {
+    expect(moduleInterfaceMode({ mode: 'l2' } as AutoconfigPlan)).toBe('existing');
+    expect(moduleInterfaceMode({} as AutoconfigPlan)).toBe('existing');
+    expect(moduleInterfaceMode({ mode: 'l3' } as AutoconfigPlan)).toBe('dummy');
+  });
+
+  it('never hardcodes a mode for a module that binds an address', () => {
+    // A literal here would bind VoWiFi or SecGW on the management NIC in L3
+    // mode, where the management subnet is meant to carry nothing but the
+    // management address.
+    expect([...src.matchAll(/interfaceMode: '(\w+)'/g)]).toEqual([]);
+    expect(src.match(/moduleInterfaceMode\(plan\)/g)?.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('checks SecGW\'s Configure result, which reports failure instead of throwing', () => {
+    expect(src).toMatch(/if \(!r\.success\) throw new Error/);
   });
 });
 

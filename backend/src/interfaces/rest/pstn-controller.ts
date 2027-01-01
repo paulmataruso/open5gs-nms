@@ -11,6 +11,7 @@ import { IHostExecutor } from '../../domain/interfaces/host-executor';
 import { requireAdmin } from './middleware/auth-middleware';
 import { applyExternalTrunkFirewall, removeExternalTrunkFirewall } from '../../application/use-cases/pstn/pstn-external-trunk-firewall';
 import { createDummyInterface, deleteDummyInterface } from '../../infrastructure/network/dummy-interface';
+import { syncServiceOspf, syncServiceAddressOspf } from '../../application/use-cases/frr/service-ospf-apply';
 import { getAppVersion } from '../../infrastructure/system/app-version';
 import { asyncRoute } from './middleware/async-route';
 import {
@@ -2063,10 +2064,8 @@ export function createPstnRouter(
     try {
       // Same dummy-interface convention as SecGW's own gatewayIp — see
       // DUMMY_IF_NAME_EXT's comment. This bindIp also needs to be reachable
-      // from off-host (the real provider), same EIGRP caveat as SecGW's —
-      // the frontend Setup tab shows the same manual frr.conf hint before
-      // Configure runs (this backend never touches frr.conf itself —
-      // CLAUDE.md gotcha #7).
+      // from off-host (the real provider). On an NMS-routed OSPF host it is
+      // advertised automatically below; EIGRP is never edited (CLAUDE.md #7).
       if (interfaceMode === 'dummy') {
         await createDummyInterface(DUMMY_IF_NAME_EXT, bindIp, 32, true);
       } else {
@@ -2087,6 +2086,15 @@ export function createPstnRouter(
         providerHost, providerPort, providerCidr,
       };
       writePstnState({ ...state, externalTrunk });
+      // Routed (OSPF) host: the trunk's /32 is advertised by itself, and the
+      // previous one withdrawn. A no-op anywhere else; see service-ospf.ts.
+      const prevBind = state.externalTrunk?.bindIp;
+      const previous = prevBind && prevBind !== bindIp ? [`${prevBind}/32`] : [];
+      if (interfaceMode === 'dummy') {
+        await syncServiceOspf({ service: 'pstn-ext', dummyName: DUMMY_IF_NAME_EXT, cidr: `${bindIp}/32`, previous });
+      } else {
+        await syncServiceAddressOspf('pstn-ext', bindIp);
+      }
       await auditLogger.log({ action: 'pstn_external_trunk_configure', user, details: `bindIp=${bindIp}:${bindPort} provider=${providerHost}:${providerPort} cidr=${providerCidr}`, success: true });
       res.json({ success: true });
     } catch (err) {
@@ -2312,6 +2320,7 @@ export function createPstnRouter(
         write('\n=== Removing dummy-pstn-ext interface ===');
         await deleteDummyInterface(DUMMY_IF_NAME_EXT).catch(() => {});
         write('dummy-pstn-ext removed.');
+        await syncServiceOspf({ service: 'pstn-ext', dummyName: DUMMY_IF_NAME_EXT, cidr: null, write });
       }
 
       write('\n=== Removing generated config files ===');

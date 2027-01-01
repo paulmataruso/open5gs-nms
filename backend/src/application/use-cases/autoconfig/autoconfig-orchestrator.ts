@@ -40,11 +40,15 @@ import {
   AUTOCONFIG_MANIFEST_PATH, AutoconfigManifest,
 } from '../../../domain/services/autoconfig-apply';
 import {
-  HostLivenessRunner, listBoundAddresses, bindSecondaryAddress, unbindAddress, persistNetplan,
+  HostLivenessRunner, ensureHostArping, listBoundAddresses, bindSecondaryAddress, unbindAddress, persistNetplan,
   readNetplanDropInAddresses,
 } from '../../../infrastructure/network/secondary-address';
 import { detectMainInterface } from '../../../infrastructure/network/main-interface';
-import { nsenter } from '../../../infrastructure/network/dummy-interface';
+import { nsenter, deleteDummyInterface } from '../../../infrastructure/network/dummy-interface';
+import { readAutoconfigMode, readAutoconfigL3Env, parseCidr, networkOf } from '../../../domain/services/autoconfig-l3';
+import { prepareL3Network } from './autoconfig-l3-network';
+import { hostL3WritePort } from './autoconfig-l3-host-port';
+import { withdrawAutoconfigOspf } from '../../../interfaces/rest/frr-controller';
 import {
   writeListenOn, readListenOn, readForwarders, writeForwarders,
 } from '../../../interfaces/rest/bind-controller';
@@ -107,10 +111,37 @@ export function readManifest(): AutoconfigManifest | null {
   }
 }
 
-function writeManifest(manifest: AutoconfigManifest): void {
+export function writeManifest(manifest: AutoconfigManifest): void {
   const dir = path.dirname(HOST_MANIFEST_PATH);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(HOST_MANIFEST_PATH, JSON.stringify(manifest, null, 2), { encoding: 'utf-8', mode: 0o600 });
+}
+
+/**
+ * The L3 request a boot would make, for the boot-skip check — WITHOUT reading
+ * the host. The two fields that come from the host rather than the env (the
+ * transit address and, by default, the router-id) are taken from the manifest
+ * unless the env sets them, so an unchanged deployment compares equal while an
+ * operator's edit to any setting still forces a run.
+ */
+export function l3RequestFromEnv(
+  envRaw: Record<string, string | undefined>,
+  manifest: AutoconfigManifest,
+): AutoconfigManifest['request'] {
+  const env = readAutoconfigL3Env(envRaw);
+  const was = manifest.request.l3;
+  const sub = env.serviceSubnet ? parseCidr(env.serviceSubnet) : null;
+  return {
+    startIp: '', gateway: '', prefix: 32, secgwPoolSize: env.secgwPoolSize, mode: 'l3',
+    l3: {
+      serviceSubnet: sub ? networkOf(sub.ip, sub.prefix) : (env.serviceSubnet ?? ''),
+      transitInterface: env.transitInterface ?? '',
+      transitAddress: env.transitAddress ?? was?.transitAddress ?? '',
+      ospfArea: env.ospfArea,
+      ospfPriority: Number(env.ospfPriority),
+      ospfRouterId: env.ospfRouterId ?? was?.ospfRouterId ?? '',
+    },
+  };
 }
 
 export class AutoconfigOrchestrator {
@@ -158,6 +189,14 @@ export class AutoconfigOrchestrator {
    * operator wondering why an enabled feature reports `idle`.
    */
   bootRunSkippable(): { skip: boolean; reason?: string } {
+    const mode = readAutoconfigMode(this.env);
+    if (mode.error) return { skip: false };
+    if (mode.mode === 'l3') {
+      const manifest = readManifest();
+      if (!manifest) return { skip: false };
+      const r = canSkipBootRun(manifest, l3RequestFromEnv(this.env, manifest), manifest.interfaceName);
+      return r.skip ? { skip: true, reason: r.reason } : { skip: false };
+    }
     const env = readAutoconfigEnv(this.env);
     if (!env.startIp || !env.gateway || !env.subnet) return { skip: false };
     const prefix = netmaskToPrefix(env.subnet);
@@ -180,7 +219,17 @@ export class AutoconfigOrchestrator {
       this.state = { status: 'disabled', phases: [], errors: [] };
       return { started: false, reason: 'AUTOCONFIG_ENABLED is not true' };
     }
-    if (!env.startIp || !env.gateway || !env.subnet) {
+    const mode = readAutoconfigMode(this.env);
+    if (mode.error) return { started: false, reason: mode.error };
+    if (mode.mode === 'l3') {
+      const l3 = readAutoconfigL3Env(this.env);
+      if (!l3.serviceSubnet || !l3.transitInterface) {
+        return {
+          started: false,
+          reason: 'AUTOCONFIG_MODE=l3 needs AUTOCONFIG_SERVICE_SUBNET and AUTOCONFIG_TRANSIT_INTERFACE',
+        };
+      }
+    } else if (!env.startIp || !env.gateway || !env.subnet) {
       return {
         started: false,
         reason: 'AUTOCONFIG_START_IP, AUTOCONFIG_GW and AUTOCONFIG_SUBNET must all be set',
@@ -224,6 +273,7 @@ export class AutoconfigOrchestrator {
   }
 
   private async run(user: string): Promise<void> {
+    if (readAutoconfigMode(this.env).mode === 'l3') return this.runL3(user);
     const env = readAutoconfigEnv(this.env);
 
     // ── Phase 1: the interface ────────────────────────────────────────────
@@ -343,6 +393,8 @@ export class AutoconfigOrchestrator {
         `${plan.services.length} services + ${articleForNumber(plan.secgwPool.length)} ${plan.secgwPool.length}-address SecGW pool, ` +
         `allocated consecutively WITHOUT collision checking (AUTOCONFIG_SKIP_IP_CHECK=true)`);
     } else {
+      // The ARP half of duplicate detection needs arping ON THE HOST.
+      await ensureHostArping();
       const runner = new HostLivenessRunner(iface);
       const outcome = await allocateWithLazyProbe(
         ctx.candidates,
@@ -458,6 +510,52 @@ export class AutoconfigOrchestrator {
       return this.finish(false);
     }
 
+    // L3 -> L2: a previous routed allocation is being replaced by a flat one.
+    // Its dummies and OSPF statements are ours and recorded, so take them back
+    // rather than leave a second copy of every service address routed.
+    if (previous?.mode === 'l3' && previous.l3) {
+      for (const i of previous.l3.interfaces) await deleteDummyInterface(i.name).catch(() => {});
+      const w = await withdrawAutoconfigOspf(previous.l3.advertised).catch(err => `not withdrawn: ${String(err)}`);
+      this.logger.info({ withdrawn: w }, 'autoconfig: released the previous L3 allocation');
+    }
+
+    await this.runTail(plan, iface, request, user);
+  }
+
+  /**
+   * L3 mode: the routed network half, then the same tail as L2.
+   *
+   * Transit, allocation, the dummy interfaces and OSPF are in
+   * `autoconfig-l3-network.ts`; everything from the core addresses on is
+   * identical in both modes, because every later phase only ever asks the plan
+   * for an address and never how it got onto the host.
+   */
+  private async runL3(user: string): Promise<void> {
+    const badModules = unknownModuleNames(this.env);
+    if (badModules.length > 0) {
+      this.done('module-selection', false, `AUTOCONFIG_MODULES names unknown module(s): ${badModules.join(', ')}`);
+      return this.finish(false);
+    }
+    this.phase('l3-network');
+    const port = hostL3WritePort(readManifest, writeManifest, s => this.logger.info({ frr: s.trim() }, 'autoconfig: frr'));
+    const out = await prepareL3Network(this.env, port, (plan, request) => buildManifest(plan, request, [{
+      name: 'in-progress', ok: false,
+      detail: 'interfaces were created but the run had not finished when this was written',
+    }], new Date()));
+    for (const ph of out.phases) this.done(ph.name, ph.ok, ph.detail, ph.skipped);
+    if (out.report) this.state.report = out.report;
+    if (!out.plan || !out.request) return this.finish(false);
+    this.state.plan = out.plan;
+    await this.runTail(out.plan, out.plan.interfaceName ?? '', out.request, user);
+  }
+
+  /** Phases 4-11, shared by both modes. */
+  private async runTail(
+    plan: AutoconfigPlan,
+    iface: string,
+    request: AutoconfigManifest['request'],
+    user: string,
+  ): Promise<void> {
     // ── Phase 4: core-17 addresses ────────────────────────────────────────
     const entries = ipPlanEntriesFor(plan);
     const coreEntries = entries.filter(e => CORE17_KEYS.has(e.service));
@@ -771,7 +869,9 @@ export class AutoconfigOrchestrator {
     await this.auditLogger.log({
       user, action: 'autoconfig_run',
       details: `Auto-Configuration ${allOk ? 'completed' : 'completed with failures'}: ` +
-        `${plan.services.length} service addresses on ${iface}, ${plan.skipped.length} skipped as in use`,
+        (plan.mode === 'l3' && plan.l3
+          ? `${plan.services.length} service /32s from ${plan.l3.serviceSubnet} on dummy interfaces, advertised into OSPF area ${plan.l3.ospf.area}`
+          : `${plan.services.length} service addresses on ${iface}, ${plan.skipped.length} skipped as in use`),
       success: allOk,
     }).catch(() => {});
     this.finish(allOk);

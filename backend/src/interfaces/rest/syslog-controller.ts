@@ -1,3 +1,4 @@
+import { hostRepoDir } from '../../infrastructure/system/host-repo-dir';
 import { Router, Request, Response } from 'express';
 import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
@@ -49,11 +50,32 @@ const OPEN5GS_LOG_FILES = OPEN5GS_DAEMON_SERVICES.map(svc => `/var/log/open5gs/$
 // exists inside containers (see docker-compose.yml's "./genieacs/logs:/var/log/genieacs"
 // mounts). rsyslog runs on the host, so it needs the real host-side path, which is the
 // docker-compose project directory's genieacs/logs folder.
-const GENIEACS_LOG_HOST_DIR = process.env.GENIEACS_LOG_HOST_DIR || '/DOCKER/open5gs-nms/genieacs/logs';
-const GENIEACS_LOG_FILES = [
-  `${GENIEACS_LOG_HOST_DIR}/genieacs-cwmp-access.log`,
-  `${GENIEACS_LOG_HOST_DIR}/genieacs-nbi-access.log`,
-];
+//
+// That directory is wherever the operator cloned the repo, so it cannot be a
+// constant. It used to be: docker-compose.yml set GENIEACS_LOG_HOST_DIR to
+// /DOCKER/open5gs-nms/genieacs/logs (one development host's checkout), and on
+// every other install path rsyslog was pointed at files that do not exist, so
+// the GenieACS logs were never forwarded and nothing said so. An explicit
+// GENIEACS_LOG_HOST_DIR still wins; otherwise it is derived from the compose
+// project's own working_dir.
+export function resolveGenieacsLogHostDir(envDir: string | undefined, repoDir: string | null): string | null {
+  const explicit = envDir?.trim();
+  if (explicit) return explicit.replace(/\/+$/, '');
+  return repoDir ? `${repoDir.replace(/\/+$/, '')}/genieacs/logs` : null;
+}
+
+let genieacsLogDirCache: string | null | undefined;
+function genieacsLogHostDir(): string | null {
+  if (genieacsLogDirCache === undefined) {
+    genieacsLogDirCache = resolveGenieacsLogHostDir(process.env.GENIEACS_LOG_HOST_DIR, hostRepoDir());
+  }
+  return genieacsLogDirCache;
+}
+
+function genieacsLogFiles(): string[] {
+  const dir = genieacsLogHostDir();
+  return dir ? [`${dir}/genieacs-cwmp-access.log`, `${dir}/genieacs-nbi-access.log`] : [];
+}
 const FRR_LOG_FILES = ['/var/log/frr/frr.log'];
 
 export interface SyslogTarget {
@@ -108,7 +130,7 @@ function tagFor(filePath: string): string {
 }
 
 export function generateRsyslogConf(target: SyslogTarget): string {
-  const allFiles = [...OPEN5GS_LOG_FILES, ...GENIEACS_LOG_FILES, ...FRR_LOG_FILES];
+  const allFiles = [...OPEN5GS_LOG_FILES, ...genieacsLogFiles(), ...FRR_LOG_FILES];
   const lines: string[] = [
     '# Managed by Open5GS NMS — Unified Logs > Syslog Forwarding.',
     '# This file is fully owned by the NMS and safe to overwrite; it does NOT modify',
@@ -223,7 +245,8 @@ export async function configureSyslog(target: SyslogTarget): Promise<{ success: 
     await nsenter('usermod', ['-aG', 'frr', 'syslog']).catch(() => {});
   }
 
-  const apparmorChanged = ensureApparmorOverride([GENIEACS_LOG_HOST_DIR]);
+  const gDir = genieacsLogHostDir();
+  const apparmorChanged = gDir ? ensureApparmorOverride([gDir]) : false;
   if (apparmorChanged) {
     await nsenter('apparmor_parser', ['-r', HOST_APPARMOR_PROFILE_REAL_PATH]).catch(() => {});
   }
@@ -291,7 +314,7 @@ export function createSyslogRouter(logger: pino.Logger, auditLogger: IAuditLogge
 
       res.json({
         success: true, installed, running, configured, target, includeDirOk, frrGroupOk, apparmorOk,
-        logFileCount: OPEN5GS_LOG_FILES.length + GENIEACS_LOG_FILES.length + FRR_LOG_FILES.length,
+        logFileCount: OPEN5GS_LOG_FILES.length + genieacsLogFiles().length + FRR_LOG_FILES.length,
       });
     } catch (err) {
       logger.error({ err: String(err) }, 'syslog status error');

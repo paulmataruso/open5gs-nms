@@ -360,9 +360,23 @@ curl -s localhost:3001/api/autoconfig/status | python3 -m json.tool
 The run happens in the background, so the NMS is reachable and reporting progress
 throughout — on a host that has to build from source it takes well over an hour.
 
-This targets a **single interface on a flat layer-2 segment**. For a dummy-interface or
-routed (layer-3) design, leave it off and use the Auto-Configuration Wizard and the FRR
-page after first login instead.
+That is the flat design, with every service address on one NIC on a shared layer-2
+segment. For the **routed design** — only the management address on the management
+subnet, every service address a /32 on its own dummy interface, advertised into OSPF over
+a transit interface — set `AUTOCONFIG_MODE=l3` and give it one subnet:
+
+```bash
+AUTOCONFIG_ENABLED=true
+AUTOCONFIG_MODE=l3
+AUTOCONFIG_SERVICE_SUBNET=10.0.71.0/24
+AUTOCONFIG_TRANSIT_INTERFACE=ens19
+AUTOCONFIG_TRANSIT_ADDRESS=192.168.253.251/24   # only if ens19 has no address yet
+```
+
+The subnet must be entirely unused; the run checks the route table, OSPF and every local
+interface, and refuses it otherwise. OSPF area and priority default to 0, and the
+router-id to the transit address. `/api/autoconfig/plan` shows the exact interfaces and
+OSPF statements before you enable it. Details: `docs/features.md`, "Routed (L3) mode".
 
 ### Step 3: Create Backup Directories
 
@@ -484,6 +498,20 @@ Expected output:
 > docker compose up -d
 > docker logs open5gs-nms-backend 2>&1 | grep -A4 "FIRST RUN"
 > ```
+
+### Grafana Login
+
+Grafana (`http://YOUR_SERVER_IP:3000`) has its own `admin` account.
+
+**If you set `GF_ADMIN_PASSWORD` in your `.env`:** log in with that password.
+
+**If you left it empty:** a random password is generated on the first start and printed once:
+
+```bash
+docker logs open5gs-monitoring-init 2>&1 | grep -A4 "GRAFANA FIRST RUN"
+```
+
+It is also stored in `monitoring/grafana_data/.nms-admin-password`. Grafana applies this password only when it first creates its database, so changing `GF_ADMIN_PASSWORD` later has no effect on a running deployment — change the password in Grafana itself instead.
 
 ### Access the Web Interface
 

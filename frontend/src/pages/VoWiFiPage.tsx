@@ -123,7 +123,9 @@ function OverviewCard() {
 // ── Setup / lifecycle tab ──────────────────────────────────────────────────────
 
 function SetupTab({ status, refresh }: { status: VowifiStatus | null; refresh: () => void }) {
-  const [epdgIp, setEpdgIp] = useState('10.0.1.180');
+  // No literal default: the ePDG address depends on the operator's network.
+  // Filled from the saved config or the IP plan below, otherwise left empty.
+  const [epdgIp, setEpdgIp] = useState('');
   const [aaaListenIp, setAaaListenIp] = useState('127.0.0.11');
   const [interfaceMode, setInterfaceMode] = useState<'dummy' | 'existing'>('dummy');
   const [installLog, setInstallLog] = useState('');
@@ -245,8 +247,12 @@ function SetupTab({ status, refresh }: { status: VowifiStatus | null; refresh: (
         <h2 className="text-sm font-semibold text-nms-text mb-3">2. Configure</h2>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
           <div>
-            <label className="nms-label">ePDG IP</label>
-            <input aria-label="ePDG IP" className="nms-input" value={epdgIp} onChange={e => setEpdgIp(e.target.value)} />
+            <label className="nms-label" htmlFor="vowifi-epdg-ip">ePDG IP</label>
+            <input id="vowifi-epdg-ip" className="nms-input" value={epdgIp} required placeholder="An address of this host"
+              aria-describedby="vowifi-epdg-ip-help" onChange={e => setEpdgIp(e.target.value)} />
+            <p id="vowifi-epdg-ip-help" className="text-xs text-nms-text-dim mt-1">
+              The address UEs reach over WiFi. It must not be SGW-U's or UPF's GTP-U address.
+            </p>
           </div>
           <div>
             <label className="nms-label">AAA Listen IP (loopback)</label>
@@ -260,7 +266,7 @@ function SetupTab({ status, refresh }: { status: VowifiStatus | null; refresh: (
             </select>
           </div>
         </div>
-        <button className="nms-btn-primary" disabled={!!busy || status?.installStatus !== 'complete'} onClick={handleConfigure}>
+        <button className="nms-btn-primary" disabled={!!busy || status?.installStatus !== 'complete' || !epdgIp.trim()} onClick={handleConfigure}>
           {busy === 'configure' ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
           Configure
         </button>
@@ -641,7 +647,8 @@ export function VoWiFiPage() {
           <div className="flex items-center gap-2 flex-wrap">
             <SvcBadge label="vectorcore-epdg" active={!!status?.services['vowifi-vectorcore-epdg']} />
             <SvcBadge label="vectorcore-aaa" active={!!status?.services['vowifi-vectorcore-aaa']} />
-            {status && <SvcBadge label={`dummy-epdg ${status.dummyInterfaceUp ? 'up' : 'down'}`} active={status.dummyInterfaceUp} />}
+            {/* Existing-IP mode binds an address the operator already holds; there is no dummy-epdg to report on. */}
+            {status && status.epdgInterfaceMode !== 'existing' && <SvcBadge label={`dummy-epdg ${status.dummyInterfaceUp ? 'up' : 'down'}`} active={status.dummyInterfaceUp} />}
             {status && <SvcBadge label={`SMF peer ${status.smfConnectPeerPresent ? 'present' : 'missing'}`} active={status.smfConnectPeerPresent} />}
 
             <div className="h-5 w-px bg-nms-border" />

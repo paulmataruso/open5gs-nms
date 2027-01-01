@@ -67,8 +67,57 @@ export class CrossServiceValidator {
     this.validateSeppServing(configs, errors);
     this.validateDataplanePerformance(configs, errors);
     this.validateEasycoreScalars(configs, errors);
+    this.validateGtpuPortSharing(configs, errors);
+    this.validateSessionPoolOrder(configs, errors);
 
     return new ValidationResult(errors);
+  }
+
+  // SGW-U and UPF both bind GTP-U on UDP 2152 (fixed by 3GPP), so a shared
+  // address means whichever starts second fails its bind and aborts -- all of
+  // 4G or all of 5G user plane down. The usual way to get here is a fresh
+  // single-address host, where the host's one address is the obvious answer to
+  // both fields. An ERROR, so Apply refuses an edit that introduces it.
+  private validateGtpuPortSharing(configs: AllConfigs, errors: ValidationError[]): void {
+    const addrs = (nf: 'sgwu' | 'upf'): string[] => digArray(configs[nf]?.rawYaml, nf, 'gtpu', 'server')
+      .flatMap(e => {
+        const a = dig(e, 'address');
+        return (Array.isArray(a) ? a : [a]).filter((x): x is string => typeof x === 'string' && x.length > 0);
+      });
+    const sgwu = addrs('sgwu');
+    const upf = new Set(addrs('upf'));
+    const wildcard = (a: string): boolean => a === '0.0.0.0' || a === '::';
+    const shared = sgwu.filter(a => upf.has(a) || (wildcard(a) && upf.size > 0)
+      || [...upf].some(u => wildcard(u)));
+    if (shared.length === 0) return;
+    errors.push({
+      field: 'upf.gtpu.server',
+      message: `SGW-U and UPF both bind GTP-U (UDP 2152) on ${[...new Set(shared)].join(', ')} — the second to start fails to bind and aborts. Give them different addresses (a second address on the interface, or the loopback default 127.0.0.6/127.0.0.7 for an NF that no radio uses).`,
+      service: 'upf',
+      severity: 'error',
+    });
+  }
+
+  // Open5GS serves a session from the FIRST pool whose dnn is empty or equal
+  // to the requested one, so a dnn-less pool listed before a dnn-specific one
+  // silently captures that DNN too (the IMS APN getting an internet address).
+  private validateSessionPoolOrder(configs: AllConfigs, errors: ValidationError[]): void {
+    for (const nf of ['smf', 'upf'] as const) {
+      const sessions = digArray(configs[nf]?.rawYaml, nf, 'session');
+      const family = (s: unknown): 4 | 6 => { const sub = dig(s, 'subnet'); return typeof sub === 'string' && sub.includes(':') ? 6 : 4; };
+      for (let i = 0; i < sessions.length; i++) {
+        const dnn = dig(sessions[i], 'dnn');
+        if (typeof dnn !== 'string' || !dnn) continue;
+        const shadow = sessions.slice(0, i).find(p => !dig(p, 'dnn') && family(p) === family(sessions[i]));
+        if (!shadow) continue;
+        errors.push({
+          field: `${nf}.session`,
+          message: `${nf.toUpperCase()} session pool ${String(dig(shadow, 'subnet'))} has no dnn and is listed before the "${dnn}" pool ${String(dig(sessions[i], 'subnet'))}, so "${dnn}" sessions are served from ${String(dig(shadow, 'subnet'))} — list dnn-specific pools first`,
+          service: nf,
+          severity: 'warning',
+        });
+      }
+    }
   }
 
   // A SEPP relays an inbound N32 request only when its target is in one of its

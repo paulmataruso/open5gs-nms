@@ -39,9 +39,10 @@ describe('generateRemoteUpfYaml', () => {
   it('falls back to the default UE pool when no sessions given, and to placeholder IPs for blank addresses', () => {
     const y = generateRemoteUpfYaml(upfForm({ sessions: [], pfcpAddress: '', gtpuAddress: '' }), '10.0.2.10');
     expect(y).toContain('- subnet: 10.45.0.0/16');
-    expect(y).toContain('- address: 172.16.10.20');
-    expect(y).toContain('- address: 172.16.10.21');
-    expect(y).toContain('<PFCP-IP>');
+    // Blank addresses become visible placeholders, never someone's real address.
+    expect(y).toContain('- address: <PFCP-IP>');
+    expect(y).toContain('- address: <GTPU-IP>');
+    expect(y).not.toMatch(/\b172\.16\.10\.2[01]\b/);
   });
 
   it('honours a custom log path', () => {
@@ -62,9 +63,11 @@ describe('generateRemoteSgwuYaml', () => {
     expect(generateRemoteSgwuYaml(sgwuForm(), '<SGW-C-routable-IP>')).not.toContain('client:');
   });
 
-  it('GTP-U address falls back to the PFCP address, then to the default', () => {
+  it('GTP-U address falls back to the PFCP address, then to a placeholder', () => {
     expect(generateRemoteSgwuYaml(sgwuForm({ gtpuAddress: '' }), 'x')).toMatch(/gtpu:\n {4}server:\n {6}- address: 10\.0\.1\.158/);
-    expect(generateRemoteSgwuYaml(sgwuForm({ gtpuAddress: '', pfcpAddress: '' }), 'x')).toMatch(/gtpu:\n {4}server:\n {6}- address: 10\.0\.1\.158/);
+    // With neither address there is nothing to fall back to: a visible
+    // placeholder, never someone else's real address.
+    expect(generateRemoteSgwuYaml(sgwuForm({ gtpuAddress: '', pfcpAddress: '' }), 'x')).toMatch(/gtpu:\n {4}server:\n {6}- address: <GTPU-IP>/);
   });
 
   it('does not emit tac/apn/eCellId -- they belong to the OTHER output path', () => {

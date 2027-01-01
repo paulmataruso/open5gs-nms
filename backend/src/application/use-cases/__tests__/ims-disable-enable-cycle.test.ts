@@ -21,7 +21,7 @@ import {
 // Hence the ownedTopLevelKeys argument.
 const OWNED_SMF_TOP = ['parameter'];
 
-function fixtures() {
+function fixtures(): { smf: string; upf: string } {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'imscycle-'));
   const smf = path.join(tmp, 'smf.yaml');
   const upf = path.join(tmp, 'upf.yaml');
@@ -30,14 +30,19 @@ function fixtures() {
   return { smf, upf };
 }
 const load = (f: string) => yaml.load(fs.readFileSync(f, 'utf-8')) as any;
-const dnns = (f: string, nf: string) => (load(f)[nf].session ?? []).map((s: any) => s.dnn).sort();
+const dnns = (f: string, nf: string): string[] => {
+  const doc = load(f) as Record<string, { session?: Array<{ dnn?: string }> }>;
+  return (doc[nf].session ?? []).map((s) => s.dnn ?? '').sort();
+};
 
-const disable = (smf: string, upf: string) => {
+const disable = (smf: string, upf: string): void => {
   writeYamlGuarded(smf, removeSmfImsSession, 'disable', OWNED_SMF_TOP);
   writeYamlGuarded(upf, removeUpfImsSession, 'disable');
 };
-const enable = (smf: string, upf: string, pcscf: string) => {
-  writeYamlGuarded(smf, raw => updateSmfImsSession(raw, pcscf, pcscf), 'enable', OWNED_SMF_TOP);
+// Configure passes BIND's listen address as the DNS, which on the live host is
+// the smf.dns entry already there -- so enabling must not change smf.dns.
+const enable = (smf: string, upf: string, pcscf: string, dns = '10.0.1.180'): void => {
+  writeYamlGuarded(smf, raw => updateSmfImsSession(raw, pcscf, dns), 'enable', OWNED_SMF_TOP);
   writeYamlGuarded(upf, updateUpfImsSession, 'enable');
 };
 
@@ -73,7 +78,14 @@ describe('IMS disable/enable against the real config files', () => {
     // Parsed content must match exactly. (The file gains one cosmetic blank
     // line from re-inserting the `parameter:` block; that is why this compares
     // parsed documents rather than text.)
-    expect(load(smf)).toEqual(before.smf);
+    // The one intended difference: the per-session `dns:` key is gone (Open5GS
+    // ignores it -- "unknown key `dns`"; the DNS UEs get is smf.dns, unchanged).
+    type SmfDoc = { smf: { dns?: string[]; session: Array<{ dnn?: string; dns?: unknown }> } };
+    const expected = JSON.parse(JSON.stringify(before.smf)) as SmfDoc;
+    for (const x of expected.smf.session) if (x.dnn === 'ims') delete x.dns;
+    const after = yaml.load(fs.readFileSync(smf, 'utf-8')) as SmfDoc;
+    expect(after).toEqual(expected);
+    expect(after.smf.dns).toEqual(expected.smf.dns);
     expect(load(upf)).toEqual(before.upf);
   });
 
@@ -92,7 +104,7 @@ describe('IMS disable/enable against the real config files', () => {
   it('both files parse at every step of the cycle', () => {
     const { smf, upf } = fixtures();
     const pcscf = load(smf).smf['p-cscf'][0];
-    const ok = () => {
+    const ok = (): void => {
       for (const f of [smf, upf]) {
         const d = yaml.load(fs.readFileSync(f, 'utf-8'));
         expect(d && typeof d === 'object' && !Array.isArray(d)).toBe(true);

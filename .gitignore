@@ -96,3 +96,11 @@ backend/coverage/
 # Python bytecode caches
 __pycache__/
 *.pyc
+
+# Module build/runtime directories under /opt/open5gs-nms. That is also the
+# documented checkout path (INSTALL.md, bootstrap-fresh-host.sh), so on a
+# standard install these land inside the working tree: TWAMP alone leaves a
+# ~20 MB Go cache and its two service binaries there.
+/twamp/
+/qci-hw-test/
+/ue-detach/

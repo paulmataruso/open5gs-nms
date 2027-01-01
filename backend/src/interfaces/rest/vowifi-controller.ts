@@ -1,16 +1,20 @@
 import { Router, Request, Response } from 'express';
+import { certNeedsIssueTest } from '../../domain/services/cert-san-check';
 import { spawn } from 'child_process';
 import { hostRepoDir } from '../../infrastructure/system/host-repo-dir';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as yaml from 'js-yaml';
 import pino from 'pino';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
 import { asyncHandler } from './middleware/async-handler';
 import { createDummyInterface, deleteDummyInterface } from '../../infrastructure/network/dummy-interface';
+import { syncServiceOspf, syncServiceAddressOspf } from '../../application/use-cases/frr/service-ospf-apply';
 import { asyncRoute } from './middleware/async-route';
 import { upsertNamedZone, removeNamedZone } from '../../domain/services/named-conf-zones';
 import { upsertZoneRecordLine } from '../../domain/services/bind-zone-records';
+import { ensureHostResolverUsesBind } from './bind-controller';
 import {
   nsenter, BUILD_WORKDIR, RUNTIME_BIN_DIR, VECTORCORE_EPDG_CONFIG_DIR, VECTORCORE_AAA_CONFIG_DIR,
   VOWIFI_BUILD_STEPS, VowifiBuildStep, buildVowifiScript,
@@ -20,6 +24,7 @@ import {
 } from '../../application/use-cases/vowifi-build';
 import { isEasycore } from '../../domain/services/easycore-stack';
 import { EASYCORE_PINS } from '../../config/easycore-pins';
+import { enableAndStartBind, defaultForwarders } from './bind-controller';
 
 // Bumped whenever configureVowifi()'s generated output changes (epdg.yaml/
 // aaa.config templates, systemd unit templates, DNS zone handling, cert
@@ -55,7 +60,11 @@ const HOST_EASYCORE_BUILD_INFO = `/proc/1/root${EASYCORE_EPDG_BUILD_INFO}`;
 const HOST_EASYCORE_STATE_DIR  = `/proc/1/root${EASYCORE_EPDG_STATE_DIR}`;
 
 const DUMMY_IF_NAME = 'dummy-epdg';
-export const DEFAULT_EPDG_IP = '10.0.1.180';
+// No default ePDG address. It used to be 10.0.1.180 -- one deployment's own
+// address -- so a fresh host's Configure with no address created a dummy
+// interface for an address nothing can route to. UEs reach the ePDG over
+// WiFi/the internet, so only the operator can say which address that is; the
+// route asks for it (or reuses the one saved by the last Configure).
 export const DEFAULT_AAA_LISTEN_IP = '127.0.0.11';
 // Dedicated loopback source address for the ePDG's own SWm Diameter/SCTP connection to
 // VectorCore AAA — deliberately NOT the same as epdgIp. Confirmed live 2026-08-01: an
@@ -228,6 +237,30 @@ function readMccMnc(): { mcc: string; mnc: string } {
   return { mcc, mnc };
 }
 
+/**
+ * Which of SGW-U / UPF already bind GTP-U (UDP 2152) on `ip`. The ePDG binds
+ * its own GTP-U on the same address as IKE, so sharing an address with either
+ * NF means a port collision -- the easy mistake on a single-address host.
+ */
+export function gtpuBindersOf(ip: string, read: (nf: 'sgwu' | 'upf') => string | null = readNfYaml): string[] {
+  const out: string[] = [];
+  for (const nf of ['sgwu', 'upf'] as const) {
+    const raw = read(nf);
+    if (!raw) continue;
+    let doc: unknown;
+    try { doc = yaml.load(raw); } catch { continue; }
+    const servers = (doc as Record<string, { gtpu?: { server?: unknown } }> | null)?.[nf]?.gtpu?.server;
+    const addrs = (Array.isArray(servers) ? servers : []).flatMap((e: { address?: unknown }) =>
+      (Array.isArray(e?.address) ? e.address : [e?.address]).filter((a): a is string => typeof a === 'string'));
+    if (addrs.includes(ip) || addrs.includes('0.0.0.0')) out.push(nf === 'sgwu' ? 'SGW-U' : 'UPF');
+  }
+  return out;
+}
+
+function readNfYaml(nf: 'sgwu' | 'upf'): string | null {
+  try { return fs.readFileSync(`/proc/1/root/etc/open5gs/${nf}.yaml`, 'utf-8'); } catch { return null; }
+}
+
 function readSmfGtpcAddress(): string {
   try {
     const raw = fs.readFileSync(HOST_SMF_YAML, 'utf-8');
@@ -266,7 +299,7 @@ function bindNamedOptionsDefault(): string {
 \tlisten-on-v6 { ::1; };
 \tallow-query { any; };
 \trecursion yes;
-\tforwarders { 8.8.8.8; 8.8.4.4; };
+\tforwarders { ${defaultForwarders().resolvers.map(ip => `${ip};`).join(' ')} };
 \tdnssec-validation no;
 };
 `;
@@ -291,6 +324,21 @@ function removeZoneRecordLine(raw: string, name: string): string {
 
 // ─── Config generators ───────────────────────────────────────────────────────
 
+/**
+ * The interface that holds `ip`, from `ip -o -4 addr show` output, or null.
+ *
+ * Exact match on the address (not a substring: 10.0.0.1 must not match
+ * 10.0.0.10). Aliases such as `eth0:1` are reported by their label, which is
+ * not a link name, so the part before the colon is returned.
+ */
+export function interfaceHoldingAddress(ipOutput: string, ip: string): string | null {
+  for (const line of ipOutput.split('\n')) {
+    const m = /^\d+:\s+(\S+)\s+inet\s+([0-9.]+)\//.exec(line);
+    if (m && m[2] === ip) return m[1].split(':')[0].replace(/@.*$/, '');
+  }
+  return null;
+}
+
 // epdg.yaml — field values per the real vendor-shipped example config (fetched and
 // read directly, not guessed), mapped onto this project's PLMN/HSS/SMF constants the
 // same way ims-controller.ts's template functions map PLMN constants into Kamailio
@@ -301,6 +349,14 @@ export function epdgYamlConf(opts: {
   // EasyCore-ePDG only (stack.json 'easycore'); absent/false renders the
   // legacy file byte-for-byte (pinned by vowifi-legacy-golden.test.ts).
   easycore?: boolean;
+  /**
+   * The interface the ePDG's XDP program attaches to: the one that carries
+   * `epdgIp`. Defaults to the dummy VoWiFi creates itself, which is only right
+   * in 'dummy' mode -- in 'existing' mode there is no dummy-epdg at all, and
+   * both ePDGs (VectorCore and EasyCore) refuse to start when the XDP attach
+   * target does not exist.
+   */
+  xdpInterface?: string;
 }): string {
   const mncLength = opts.mnc.length;
   // EasyCore-ePDG keys. metrics_imsi_label: false keeps one /metrics series
@@ -382,7 +438,7 @@ bpf:
   # and a dummy interface is not a real NIC driver in the sense native mode assumes.
   # Safer default; revisit only if generic-mode throughput proves insufficient.
   xdp_attach_mode: generic
-  xdp_interface: ${DUMMY_IF_NAME}
+  xdp_interface: ${opts.xdpInterface ?? DUMMY_IF_NAME}
   map_max_entries: 20480
 
 apn:
@@ -478,19 +534,30 @@ export function aaaConfigFile(opts: {
 // self-signed SAS/ACS certs (already accepted by real Sercomm/Baicells radios in
 // this specific deployment's configuration), but a real limitation worth surfacing,
 // not silently papered over (see integration plan §5.3's OPEN QUESTION).
-function epdgCertGenScript(epdgFqdn: string): string {
-  return `if [ ! -f ${VECTORCORE_EPDG_CONFIG_DIR}/certs/epdg.crt ]; then
-  mkdir -p ${VECTORCORE_EPDG_CONFIG_DIR}/certs
-  cd ${VECTORCORE_EPDG_CONFIG_DIR}/certs
+//
+// "Only if missing" was too narrow for the LEAF: the ePDG's name is derived from
+// SMF's Diameter realm, so the DNS/FQDN Migration Wizard (localdomain ->
+// epc.mncXXX.mccXXX.3gppnetwork.org) or a PLMN change renames it, and the
+// VectorCore ePDG refuses to start when its certificate's SAN does not cover
+// epdg.name -- a crash loop on every Configure after such a change. The leaf is
+// therefore re-issued whenever it does not match the current name; the CA is
+// kept, so anything that already trusts it keeps working.
+export function epdgCertGenScript(epdgFqdn: string, certDir = `${VECTORCORE_EPDG_CONFIG_DIR}/certs`): string {
+  return `mkdir -p ${certDir}
+cd ${certDir}
+if [ ! -f ca.crt ] || [ ! -f ca.key ]; then
   openssl genrsa -out ca.key 4096
   openssl req -x509 -new -nodes -key ca.key -sha256 -days 3650 -subj "/CN=open5gs-nms VectorCore ePDG Lab CA" -out ca.crt
+  rm -f epdg.crt
+fi
+if ${certNeedsIssueTest('epdg.crt', epdgFqdn)}; then
   openssl genrsa -out epdg.key 2048
   openssl req -new -key epdg.key -subj "/CN=${epdgFqdn}" -out epdg.csr
   openssl x509 -req -in epdg.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 -days 825 \\
     -extfile <(printf "subjectAltName=DNS:${epdgFqdn}\\nkeyUsage=critical,digitalSignature,keyEncipherment\\nextendedKeyUsage=serverAuth") -out epdg.crt
   rm -f epdg.csr
-  chmod 0640 ca.crt epdg.crt epdg.key
-fi`;
+fi
+chmod 0640 ca.crt epdg.crt epdg.key`;
 }
 
 export function vectorcoreEpdgUnit(opts: { easycore?: boolean } = {}): string {
@@ -811,24 +878,34 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
   if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(epdgIp)) {
     throw new VowifiConfigureError('Invalid epdgIp', 400);
   }
+  const gtpuClash = gtpuBindersOf(epdgIp);
+  if (gtpuClash.length > 0) {
+    throw new VowifiConfigureError(
+      `${epdgIp} is already ${gtpuClash.join(' and ')}'s GTP-U address. The ePDG binds GTP-U on that same address and ` +
+      'UDP 2152, so one of them would fail to start. Give the ePDG its own address.',
+      409,
+    );
+  }
   if (!/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(aaaListenIp)) {
     throw new VowifiConfigureError('AAA listen IP must be a loopback (127.0.0.0/8) address — SMF cannot route loopback-sourced Diameter traffic to a non-loopback local destination.', 400);
   }
 
   // 1. ePDG local IP — same dummy-interface convention as every other core NF and as
-  // the archived VoWiFi backend used (not advertised into EIGRP — that was the
-  // trigger for a real eigrpd crash-loop incident on this host). /32, not /24: a
+  // the archived VoWiFi backend used (never written into EIGRP — that was the
+  // trigger for a real eigrpd crash-loop incident; OSPF is handled below). /32, not /24: a
   // wider mask here claims the *entire* 10.0.1.0/24 as "directly connected via
   // dummy-epdg" in this host's own routing table, silently blocking every other
   // address in that block from being used for anything else on this host (found
   // live 2026-09-02 while trying to give the Nokia OAM/NE3S reverse-engineering
   // effort its own address in that subnet).
+  let xdpInterface = DUMMY_IF_NAME;
   if (interfaceMode === 'dummy') {
     await createDummyInterface(DUMMY_IF_NAME, epdgIp, 32, true);
   } else {
-    const ipPresent = await nsenter('bash', ['-c', `ip -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qx '${epdgIp}' && echo yes || echo no`])
-      .then(r => r.stdout.trim() === 'yes').catch(() => false);
-    if (!ipPresent) {
+    const ipOut = await nsenter('ip', ['-o', '-4', 'addr', 'show']).then(r => r.stdout).catch(() => '');
+    const owner = interfaceHoldingAddress(ipOut, epdgIp);
+    if (owner) xdpInterface = owner;
+    if (!owner) {
       throw new VowifiConfigureError(
         `${epdgIp} is not currently assigned to any interface on this host (checked with "ip addr show"). ` +
         `In "use existing IP" mode you must bind it yourself first — e.g. add it to a LAN interface via ` +
@@ -836,6 +913,15 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
         400,
       );
     }
+  }
+  // On a host the NMS routes with OSPF, the ePDG's /32 goes into OSPF by
+  // itself (passive, incremental vtysh, no restart) and a re-address
+  // withdraws the old one. A no-op on an L2 or FRR-less host; see
+  // service-ospf.ts. Never fails Configure.
+  if (interfaceMode === 'dummy') {
+    await syncServiceOspf({ service: 'epdg', dummyName: DUMMY_IF_NAME, cidr: `${epdgIp}/32` });
+  } else {
+    await syncServiceAddressOspf('epdg', epdgIp);
   }
 
   // 2. Read real HSS/SMF addresses and PLMN — never hardcode these.
@@ -854,7 +940,7 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
 
   // 3. epdg.yaml + certs
   fs.mkdirSync(HOST_EPDG_CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(HOST_EPDG_YAML, epdgYamlConf({ epdgIp, mcc, mnc, realm, aaaListenIp, smfGtpcIp, swmLocalIp: EPDG_SWM_LOCAL_IP, easycore }), 'utf-8');
+  fs.writeFileSync(HOST_EPDG_YAML, epdgYamlConf({ epdgIp, mcc, mnc, realm, aaaListenIp, smfGtpcIp, swmLocalIp: EPDG_SWM_LOCAL_IP, easycore, xdpInterface }), 'utf-8');
   fs.mkdirSync(HOST_EPDG_CERT_DIR, { recursive: true });
   await nsenter('bash', ['-c', epdgCertGenScript(epdgFqdn)], 30000);
   if (easycore) fs.mkdirSync(HOST_EASYCORE_STATE_DIR, { recursive: true });
@@ -943,9 +1029,13 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
       fs.writeFileSync(epcZonePath, upsertZoneRecordLine(epcZoneRaw, 'aaa', aaaListenIp), 'utf-8');
     }
 
-    await nsenter('systemctl', ['enable', '--now', 'bind9']).catch(() => {});
+    await enableAndStartBind().catch(() => {});
     await nsenter('systemctl', ['restart', 'bind9']);
     dnsConfigured = true;
+    // The AAA's Diameter peers and the ePDG discovery FQDN are names in BIND's
+    // zones; the host resolver must go through BIND for them to resolve on a
+    // host where no earlier step pointed it there (ensureHostResolverUsesBind).
+    await ensureHostResolverUsesBind(`epdg.epc.${pubDomain}`).catch(() => undefined);
   } catch { /* non-fatal — configure otherwise succeeded, logged by caller if desired */ }
 
   // Real, 2026-09-23 finding: configureVowifi() wrote every config file
@@ -1152,8 +1242,17 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
   router.post('/configure', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
-      const body = req.body ?? {};
-      const epdgIp = typeof body.epdgIp === 'string' && body.epdgIp ? body.epdgIp : DEFAULT_EPDG_IP;
+      const body = (req.body ?? {}) as { epdgIp?: unknown; aaaListenIp?: unknown; interfaceMode?: unknown };
+      const saved = loadState().epdgIp;
+      const epdgIp = typeof body.epdgIp === 'string' && body.epdgIp ? body.epdgIp : saved;
+      if (!epdgIp) {
+        res.status(400).json({
+          ok: false,
+          error: 'epdgIp is required: it is the address UEs reach the ePDG on over WiFi/the internet, so it must be ' +
+            'an address of this host that they can route to. Choose one, or add one to an interface first.',
+        });
+        return;
+      }
       const aaaListenIp = typeof body.aaaListenIp === 'string' && body.aaaListenIp ? body.aaaListenIp : DEFAULT_AAA_LISTEN_IP;
       const interfaceMode: 'dummy' | 'existing' = body.interfaceMode === 'existing' ? 'existing' : 'dummy';
       const result = await configureVowifi({ epdgIp, aaaListenIp, interfaceMode });
@@ -1359,6 +1458,7 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
         write('\n=== Removing dummy-epdg interface ===');
         await deleteDummyInterface(DUMMY_IF_NAME).catch(() => {});
         write('dummy-epdg removed.');
+        await syncServiceOspf({ service: 'epdg', dummyName: DUMMY_IF_NAME, cidr: null, write });
       }
 
       // One-time legacy cleanup: VectorCore's own Configure/systemd-unit generation

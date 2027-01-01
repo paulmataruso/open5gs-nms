@@ -16,6 +16,8 @@ import {
   withStubListenerDisabled,
 } from '../../domain/services/resolver-conf';
 import { asyncRoute } from './middleware/async-route';
+import * as os from 'os';
+import { discoverUpstreamResolvers } from '../../infrastructure/network/host-resolvers';
 
 // Generic BIND9 management — install, service control, and a raw file editor over
 // /etc/bind. Deliberately NOT a structured zone-generation UI (that's IMS's own
@@ -97,6 +99,27 @@ function stripStockForwardersComment(raw: string): string {
  * throw the count off. Returns null if there is no parseable options block, so
  * the caller can fall back rather than writing something malformed.
  */
+
+/**
+ * `systemctl enable --now` for BIND9, by its real unit name.
+ *
+ * Ubuntu 24.04 (BIND 9.18) ships `named.service` with `bind9.service` as an
+ * alias, and systemd refuses to enable an alias ("Refusing to operate on alias
+ * name or linked unit file: bind9.service") -- so the DNS page's Start button
+ * failed with a 500 and left BIND stopped. stop/restart/is-active still accept
+ * the alias; only enable does not. `named` is tried first, `bind9` after it for
+ * older releases where that is the real unit.
+ */
+export async function enableAndStartBind(
+  run: (args: string[]) => Promise<unknown> = (args) => nsenter('systemctl', args),
+): Promise<void> {
+  try {
+    await run(['enable', '--now', 'named']);
+  } catch {
+    await run(['enable', '--now', 'bind9']);
+  }
+}
+
 export function insertIntoOptionsBlock(raw: string, line: string): string | null {
   const m = raw.match(/(^|\n)[ \t]*options[ \t]*\{/);
   if (!m || m.index === undefined) return null;
@@ -292,6 +315,78 @@ export async function fixResolver(): Promise<void> {
   fs.writeFileSync(HOST_RESOLV_CONF, RESOLV_CONF_USING_BIND, 'utf-8');
 }
 
+
+/** The first IPv4 address in `dig +short` output, or null. */
+export function firstAnswer(digShort: string): string | null {
+  return digShort.split('\n').map(l => l.trim()).find(l => /^\d+\.\d+\.\d+\.\d+$/.test(l)) ?? null;
+}
+
+export interface HostResolverResult {
+  /** The host resolver now goes through BIND (whether or not this call changed it). */
+  usesBind: boolean;
+  changed: boolean;
+  /** Why the host resolver was left alone, when it was. */
+  reason?: string;
+}
+
+/**
+ * Point the HOST resolver at BIND, but only once BIND provably answers both
+ * our own zone and the outside world.
+ *
+ * The gap this closes, found on a fresh host 2027-01-01: fixResolver() ran
+ * from the fresh-host bootstrap, a restore and DNS-migration Phase A, but not
+ * from the ordinary path a new operator takes -- install IMS from its page and
+ * press Configure. That path installs BIND and writes the IMS zone, then
+ * leaves /etc/resolv.conf on systemd-resolved's stub, which knows nothing of
+ * the IMS zone. cdp resolves its Diameter peers with getaddrinfo() (CLAUDE.md
+ * pattern #18), so the CSCFs could not reach each other or the HSS by name.
+ *
+ * Both probes are required before switching, because the switch is host-wide:
+ * a BIND that answers our zone but cannot recurse would take every external
+ * lookup on the host down with it (apt, docker pulls, NTP pools). Forwarders
+ * come from the resolvers the host was already using, the same source
+ * Auto-Configuration uses, so an internal-only network keeps its own DNS.
+ */
+export async function ensureHostResolverUsesBind(
+  localProbe: string,
+  externalProbe = 'archive.ubuntu.com',
+): Promise<HostResolverResult> {
+  if (!checkBindHealth().resolvConfBypassesBind) {
+    const real = fs.existsSync(HOST_RESOLV_CONF) ? fs.readFileSync(HOST_RESOLV_CONF, 'utf-8') : '';
+    return { usesBind: firstNameserver(real) === BIND_NAMESERVER, changed: false,
+      reason: firstNameserver(real) === BIND_NAMESERVER ? undefined : 'resolv.conf names no nameserver' };
+  }
+  let optionsChanged = false;
+  if (readForwarders().length === 0) {
+    writeForwarders(defaultForwarders().resolvers);
+    optionsChanged = true;
+  }
+  if (ensureRecursionAndAllowQuery()) optionsChanged = true;
+  if (optionsChanged) {
+    await nsenter('systemctl', ['restart', 'bind9'], 30000).catch(() => undefined);
+  }
+  const ask = async (name: string): Promise<string | null> => {
+    for (let i = 0; i < 5; i++) {
+      const r = await nsenter('dig', ['@127.0.0.1', '+short', '+time=3', '+tries=1', name, 'A'], 15000)
+        .then(o => firstAnswer(o.stdout)).catch(() => null);
+      if (r) return r;
+      await new Promise(res => setTimeout(res, 2000));
+    }
+    return null;
+  };
+  if (!(await ask(localProbe))) {
+    return { usesBind: false, changed: false, reason: `BIND does not answer ${localProbe} on 127.0.0.1` };
+  }
+  if (!(await ask(externalProbe))) {
+    return { usesBind: false, changed: false,
+      reason: `BIND answers ${localProbe} but cannot resolve ${externalProbe} (no working forwarders/recursion), so the host resolver was left alone` };
+  }
+  await fixResolver();
+  // Same pairing the bootstrap makes: once NFs depend on BIND, a slow boot must
+  // not strand them (see installDnsBootGate below). Best-effort.
+  await installDnsBootGate().catch(() => undefined);
+  return { usesBind: true, changed: true };
+}
 
 // ── DNS boot-race gate (systemd) ─────────────────────────────────────────────
 //
@@ -546,7 +641,33 @@ export async function installDnsBootGate(): Promise<{ units: string[]; skipped: 
   return { units, skipped };
 }
 
-function repairZonesAndOptions(): { zonesRepaired: string[] } {
+/** Every IPv4 address on this host's own interfaces (the backend runs host-network). */
+function hostOwnIpv4(): string[] {
+  return Object.values(os.networkInterfaces())
+    .flat()
+    .filter((a): a is os.NetworkInterfaceInfo => !!a && a.family === 'IPv4')
+    .map(a => a.address);
+}
+
+/**
+ * The forwarders BIND gets when it has none: the resolvers the host itself was
+ * using (systemd-resolved's upstream list and the DHCP leases, read through
+ * /proc/1/root), falling back to public resolvers only when none can be found.
+ *
+ * A fixed 8.8.8.8/8.8.4.4 used to be written here, which sent every external
+ * lookup off-site even on a network with its own DNS -- and broke resolution
+ * outright on one that blocks outbound DNS or serves internal-only zones.
+ * Loopback (127.0.0.53 included) and this host's own addresses, BIND's
+ * listen-on among them, are excluded: forwarding BIND to itself stops
+ * resolution entirely.
+ */
+export function defaultForwarders(
+  discover: typeof discoverUpstreamResolvers = discoverUpstreamResolvers,
+): { resolvers: string[]; source: 'host' | 'fallback' } {
+  return discover(Array.from(new Set([...readListenOn(), ...hostOwnIpv4()])));
+}
+
+function repairZonesAndOptions(): { zonesRepaired: string[]; forwarders?: { resolvers: string[]; source: 'host' | 'fallback' } } {
   const namedLocalPath = `${HOST_BIND_DIR}/named.conf.local`;
   const health = checkBindHealth();
 
@@ -560,14 +681,20 @@ function repairZonesAndOptions(): { zonesRepaired: string[] } {
     fs.writeFileSync(namedLocalPath, raw.trimStart(), 'utf-8');
   }
 
+  let forwarders: { resolvers: string[]; source: 'host' | 'fallback' } | undefined;
   if (health.optionsNeedsRepair) {
     const existingForwarders = readForwarders();
-    writeForwarders(existingForwarders.length > 0 ? existingForwarders : ['8.8.8.8', '8.8.4.4']);
+    if (existingForwarders.length > 0) {
+      writeForwarders(existingForwarders);
+    } else {
+      forwarders = defaultForwarders();
+      writeForwarders(forwarders.resolvers);
+    }
     writeListenOn(readListenOn());
     ensureRecursionAndAllowQuery();
   }
 
-  return { zonesRepaired: health.undeclaredZones };
+  return { zonesRepaired: health.undeclaredZones, ...(forwarders ? { forwarders } : {}) };
 }
 
 export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger): Router {
@@ -715,9 +842,12 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       // by hand. If the user (or an old install) already actively configured this file,
       // checkBindHealth().optionsNeedsRepair is false and this is a no-op, same as before.
       if (checkBindHealth().optionsNeedsRepair) {
-        repairZonesAndOptions();
+        const { forwarders } = repairZonesAndOptions();
         await nsenter('systemctl', ['restart', 'bind9']).catch(() => {});
-        write('Seeded default named.conf.options (recursion on, forwarders 8.8.8.8/8.8.4.4, listen-on 127.0.0.1).');
+        const fwd = forwarders
+          ? `forwarders ${forwarders.resolvers.join(', ')} (${forwarders.source === 'host' ? "the host's own resolvers" : 'public fallback, none found on the host'})`
+          : 'existing forwarders kept';
+        write(`Seeded default named.conf.options (recursion on, ${fwd}, listen-on 127.0.0.1).`);
       }
       await auditLogger.log({ action: 'bind_install', user, success: true });
       write('\n✅ BIND9 installed.');
@@ -732,7 +862,7 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
   router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
-      await nsenter('systemctl', ['enable', '--now', 'bind9']);
+      await enableAndStartBind();
       await auditLogger.log({ action: 'bind_start', user, success: true });
       res.json({ ok: true });
     } catch (err) {

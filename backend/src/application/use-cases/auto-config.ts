@@ -1,11 +1,13 @@
 import pino from 'pino';
+import { ensureUpfTunDevices } from './ue-tun-persistence';
+import { syncServiceAddressOspf } from './frr/service-ospf-apply';
 import {
   applyGtpuSocketBuffers, applyUeMssClamp, applyUeDataPlaneTuning, applyNfMemoryPolicy,
   DEFAULT_UE_MTU,
   planUeNatRules, ueNatRuleArgs, UeNatPool,
 } from './host-tuning';
 import {
-  parseHostAddresses, findUnbindableAddresses, unbindableAddressMessage,
+  parseHostAddresses, findUnbindableAddresses, unbindableAddressMessage, gtpuPortConflictMessage,
 } from './auto-config-preflight';
 import { IHostExecutor } from '../../domain/interfaces/host-executor';
 import { IConfigRepository, AllConfigs } from '../../domain/interfaces/config-repository';
@@ -706,6 +708,23 @@ export class AutoConfigUseCase {
       const addrProbe = await this.hostExecutor.executeCommand('ip', ['-o', 'addr', 'show']);
       if (addrProbe.exitCode === 0) {
         const hostAddresses = parseHostAddresses(addrProbe.stdout);
+        // Suggest only addresses a radio could reach: not the Docker bridges'.
+        const bridgeFree = addrProbe.stdout.split('\n').filter(l => !/^\d+:\s+(docker|br-|veth)/.test(l)).join('\n');
+        const gtpuConflict = gtpuPortConflictMessage(input, parseHostAddresses(bridgeFree));
+        if (gtpuConflict) {
+          this.logger.warn({ sgwuGtpIP: input.sgwuGtpIP, upfGtpIP: input.upfGtpIP }, 'Auto-config refused: GTP-U port conflict');
+          await this.auditLogger.log({
+            user, action: 'config_apply', target: 'auto_config',
+            details: `Auto-configuration refused — SGW-U and UPF GTP-U share ${input.sgwuGtpIP}:2152`,
+            success: false,
+          });
+          return {
+            success: false,
+            message: gtpuConflict,
+            updatedFiles: [],
+            errors: [`SGW-U GTP-U and UPF GTP-U cannot share ${input.sgwuGtpIP}: both bind UDP 2152`],
+          };
+        }
         const unbindable = findUnbindableAddresses(input, hostAddresses);
         if (unbindable.length > 0) {
           const message = unbindableAddressMessage(unbindable, hostAddresses);
@@ -1300,6 +1319,25 @@ export class AutoConfigUseCase {
           updatedFiles: dedupedFiles,
           errors: failedServices.map(f => `${f.service}: ${f.error}`),
         };
+      }
+
+      // A changed or new session pool needs its tun device addressed and
+      // persisted; upfd never does that itself. See ue-tun-persistence.ts.
+      if (dedupedFiles.includes('upf.yaml')) await ensureUpfTunDevices(this.hostExecutor, this.logger);
+
+      // Routed (OSPF) host: a core address that sits on a dummy (S1AP, NGAP,
+      // GTP-U, PFCP) is advertised by itself, and a moved one withdrawn —
+      // passive, incremental vtysh, no restart. A no-op on an L2 host, where
+      // these are NIC addresses, and for loopback. See service-ospf.ts.
+      if (input.applyInterfaces !== false || input.applyPfcp !== false) {
+        const coreAddrs: Array<[string, string | undefined]> = [
+          ['s1mme', input.s1mmeIP], ['sgwu-gtpu', input.sgwuGtpIP], ['amf-ngap', input.amfNgapIP],
+          ['upf-gtpu', input.upfGtpIP], ['smf-pfcp', input.smfPfcpIP], ['upf-pfcp', input.localUpfPfcpIP],
+          ['sgwc-pfcp', input.sgwcPfcpIP],
+        ];
+        for (const [service, ip] of coreAddrs) {
+          if (ip) await syncServiceAddressOspf(service, ip);
+        }
       }
 
       this.logger.info({ backupDir, updatedFiles: dedupedFiles }, 'Auto-configuration completed successfully');

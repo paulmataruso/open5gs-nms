@@ -24,6 +24,8 @@ export interface ImsStatus {
   hasSavedConfig: boolean;
   imsDomain?: string;
   currentConfig?: ImsConfigureInput;
+  /** The P-CSCF address Configure would use: the saved one, else this host's default-route address. */
+  suggestedPcscfIp?: string | null;
   appVersion: string;
   configuredWithVersion?: string;
   configStale: boolean;

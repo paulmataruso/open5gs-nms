@@ -116,6 +116,10 @@ export class DnsMigrationUseCase {
     private readonly configRepo: IConfigRepository,
     private readonly auditLogger: IAuditLogger,
     private readonly logger: pino.Logger,
+    // Run after smf.conf's realm changes (Phase B, rollback): modules that
+    // must present SMF's realm -- SigScale OCS -- follow it. Injected so
+    // this use-case does not import interface-layer controllers.
+    private readonly afterDiameterRealmChange: () => Promise<string[]> = () => Promise.resolve([]),
   ) {}
 
   // ── Shared helpers ────────────────────────────────────────────────────────
@@ -421,6 +425,7 @@ export class DnsMigrationUseCase {
         await this.hostExecutor.restartService(SERVICE_UNIT_MAP[service]).catch(() => {});
       }
       details.push('Restarted all core services');
+      details.push(...await this.afterDiameterRealmChange());
 
       await this.auditLogger.log({ action: 'dns_migration_rollback', user: 'admin', details: details.join('; '), success: true });
       return { phase: 'A', success: true, details };
@@ -671,6 +676,8 @@ export class DnsMigrationUseCase {
         const connected = lastResult.get(`${p.svc}<->${p.peer}`) ?? false;
         details.push(`Diameter link ${p.svc} <-> ${p.peer}: ${connected ? 'connected' : 'not connected — check logs'}`);
       }
+
+      details.push(...await this.afterDiameterRealmChange());
 
       await this.auditLogger.log({ action: 'dns_migration_phase_b', user: 'admin', details: details.join('; '), success: true });
       return { phase: 'B', success: true, details };

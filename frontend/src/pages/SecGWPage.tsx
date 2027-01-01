@@ -289,9 +289,9 @@ function OverviewCard() {
 // ── Setup / lifecycle tab ──────────────────────────────────────────────────────
 
 function SetupTab({ status, refresh }: { status: SecGwStatus | null; refresh: () => void }) {
-  const [gatewayIp, setGatewayIp] = useState('10.0.1.190');
+  const [gatewayIp, setGatewayIp] = useState('');
   const [interfaceMode, setInterfaceMode] = useState<'dummy' | 'existing'>('dummy');
-  const [poolCidr, setPoolCidr] = useState('10.0.1.200/29');
+  const [poolCidr, setPoolCidr] = useState('');
   const [frrAcknowledged, setFrrAcknowledged] = useState(false);
   const [installLog, setInstallLog] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
@@ -449,7 +449,7 @@ function SetupTab({ status, refresh }: { status: SecGwStatus | null; refresh: ()
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
           <div>
             <label className="nms-label">Gateway IP</label>
-            <input aria-label="Gateway IP" className="nms-input" value={gatewayIp} onChange={e => setGatewayIp(e.target.value)} />
+            <input aria-label="Gateway IP" className="nms-input" value={gatewayIp} placeholder="An address of this host radios can reach" onChange={e => setGatewayIp(e.target.value)} />
           </div>
           <div>
             <label className="nms-label">Interface Mode</label>
@@ -460,7 +460,7 @@ function SetupTab({ status, refresh }: { status: SecGwStatus | null; refresh: ()
           </div>
           <div>
             <label className="nms-label">Virtual IP Pool (CIDR)</label>
-            <input aria-label="Virtual IP Pool (CIDR)" className="nms-input font-mono text-xs" value={poolCidr} onChange={e => setPoolCidr(e.target.value)} placeholder="10.0.1.200/29" />
+            <input aria-label="Virtual IP Pool (CIDR)" className="nms-input font-mono text-xs" value={poolCidr} onChange={e => setPoolCidr(e.target.value)} placeholder="A free block, e.g. 192.0.2.200/29" />
           </div>
         </div>
         <p className="text-xs text-nms-text-dim mb-3">
@@ -472,7 +472,7 @@ function SetupTab({ status, refresh }: { status: SecGwStatus | null; refresh: ()
         </p>
         <button
           className="nms-btn-primary"
-          disabled={!!busy || status?.installStatus !== 'complete' || (!frrAcknowledged && needsFrrAck)}
+          disabled={!!busy || status?.installStatus !== 'complete' || (!frrAcknowledged && needsFrrAck) || !gatewayIp.trim() || !poolCidr.trim()}
           onClick={handleConfigure}
         >
           {busy === 'configure' ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}

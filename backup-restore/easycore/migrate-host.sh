@@ -133,7 +133,8 @@ baseline)
 		echo "## xfrm"
 		echo "states $(ip xfrm state | grep -c '^src' || true)"
 		echo "## routes"
-		ip route show 10.0.2.0/24 2>/dev/null || true
+		# Every non-default IPv4 route, not one deployment's radio prefix.
+		ip -4 route show 2>/dev/null | grep -v '^default' || true
 	} >"$out"
 	cat "$out"
 	;;

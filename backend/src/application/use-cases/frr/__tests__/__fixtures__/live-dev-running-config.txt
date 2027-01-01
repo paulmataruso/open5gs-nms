@@ -1,0 +1,120 @@
+Building configuration...
+
+Current configuration:
+!
+frr version 10.6.1-open5gsnms1
+frr defaults traditional
+hostname open5gs-core
+log syslog informational
+log file /var/log/frr/frr.log informational
+no ipv6 forwarding
+service integrated-vtysh-config
+!
+ip prefix-list NMS_PL_MSC5P70N seq 5 permit 10.0.1.155/32
+ip prefix-list NMS_PL_MSC5P70N seq 10 permit 10.0.1.156/32
+ip prefix-list NMS_PL_MSC5P70N seq 15 permit 10.0.1.175/32
+ip prefix-list NMS_PL_MSC5P70N seq 20 permit 10.0.1.176/32
+ip prefix-list NMS_PL_MSC5P70N seq 25 permit 10.0.1.180/32
+ip prefix-list NMS_PL_MSC5P70N seq 30 permit 10.0.1.178/32
+ip prefix-list NMS_PL_MSC5P70N seq 35 permit 10.0.1.179/32
+ip prefix-list NMS_PL_MSC5P70N seq 40 permit 10.0.1.190/32
+ip prefix-list NMS_PL_MSC5P70N seq 45 permit 10.0.1.195/32
+ip prefix-list NMS_PL_MSC5P70N seq 50 permit 10.0.1.157/32
+ip prefix-list NMS_PL_MSC5P70N seq 55 permit 10.0.1.200/32
+ip prefix-list NMS_PL_MSC5W6D9 seq 5 permit 172.16.1.0/24
+ip prefix-list NMS_PL_MSC5W6D9 seq 10 permit 10.0.2.0/24
+ip prefix-list NMS_PL_MSC5W6D9 seq 15 permit 172.16.0.0/24
+!
+route-map NMS_IN permit 20
+ match ip address prefix-list NMS_PL_MSC5W6D9
+exit
+!
+route-map NMS_IN deny 30
+exit
+!
+route-map NMS_OUT permit 10
+ description Auto-generated — permits VSI /32 service IPs outbound
+ match ip address prefix-list NMS_PL_MSC5P70N
+exit
+!
+route-map NMS_OUT deny 20
+exit
+!
+interface apn-gprs
+ ip ospf passive
+exit
+!
+interface dummy-amf
+ ip ospf passive
+exit
+!
+interface dummy-dns
+ ip ospf passive
+exit
+!
+interface dummy-epdg
+ ip ospf passive
+exit
+!
+interface dummy-ims
+ ip ospf passive
+exit
+!
+interface dummy-mmsc
+ ip ospf passive
+exit
+!
+interface dummy-pstn-ext
+ ip ospf passive
+exit
+!
+interface dummy-s1mme
+ ip ospf passive
+exit
+!
+interface dummy-s1u
+ ip ospf passive
+exit
+!
+interface dummy-secgw
+ ip ospf passive
+exit
+!
+interface dummy-upf
+ ip ospf passive
+exit
+!
+interface ens18
+ ip ospf passive
+exit
+!
+interface ens20
+ ip ospf priority 0
+exit
+!
+interface ogstun
+ ip ospf passive
+exit
+!
+interface ogstun2
+ ip ospf passive
+exit
+!
+router ospf
+ ospf router-id 192.168.253.2
+ network 10.0.1.155/32 area 0
+ network 10.0.1.156/32 area 0
+ network 10.0.1.175/32 area 0
+ network 10.0.1.176/32 area 0
+ network 10.0.1.178/32 area 0
+ network 10.0.1.179/32 area 0
+ network 10.0.1.180/32 area 0
+ network 10.0.1.190/32 area 0
+ network 10.0.1.195/32 area 0
+ network 10.0.1.200/32 area 0
+ network 192.168.253.0/24 area 0
+exit
+!
+ip protocol ospf route-map NMS_IN
+!
+end

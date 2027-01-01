@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { certNeedsIssueTest } from '../../domain/services/cert-san-check';
 import { spawn, execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -7,6 +8,8 @@ import pino from 'pino';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
 import { createDummyInterface, deleteDummyInterface, nsenter } from '../../infrastructure/network/dummy-interface';
+import { syncServiceOspf, syncServiceAddressOspf, nmsOspfActive } from '../../application/use-cases/frr/service-ospf-apply';
+import { secgwPoolDummyCidr, SECGW_POOL_DUMMY } from '../../application/use-cases/frr/service-ospf';
 import { asRecord } from '../../domain/services/json-shape';
 import { isIpv4 } from '../../domain/services/ip-utils';
 import { asyncRoute } from './middleware/async-route';
@@ -55,8 +58,11 @@ const HOST_UPF_YAML   = '/proc/1/root/etc/open5gs/upf.yaml';
 const HOST_BIND_ZONES_DIR = '/proc/1/root/etc/bind/zones';
 
 const DUMMY_IF_NAME = 'dummy-secgw';
-const DEFAULT_GATEWAY_IP = '10.0.1.190';
-const DEFAULT_POOL_CIDR = '10.0.1.200/29';
+// No default gateway address or radio pool. They used to be 10.0.1.190 and
+// 10.0.1.200/29 -- one deployment's own addresses -- which a fresh host's
+// Configure would bind and hand to radios although nothing routes to them
+// there. Both depend on the operator's network, so Configure asks for them (the
+// page, Fix-All and restore all pass the saved values explicitly).
 // This project's own source-built strongSwan (see secgw-build.ts) always installs this
 // exact unit file at this canonical systemd path, so SERVICE_NAME stays 'strongswan'
 // regardless of whether the distro's strongswan-swanctl/charon-systemd packages are also
@@ -568,6 +574,8 @@ async function readCertMeta(hostRealCertPath: string): Promise<{ certIssuedAt: s
 // incoming client certs) plus its own server cert+key. VoWiFi's single-leaf case didn't
 // need this distinction; SecGW's CA signs many client certs over the module's lifetime,
 // so keeping the signing key in a narrower-scope, NMS-owned directory is worth the split.
+// The server cert is re-issued when it no longer covers gatewayFqdn (derived from the
+// PLMN, so a PLMN change renames it), the same rule as the ePDG's certificate.
 function secgwCaAndServerCertGenScript(gatewayFqdn: string): string {
   return `mkdir -p ${SECGW_PKI_DIR} ${SWANCTL_X509_DIR} ${SWANCTL_X509CA_DIR} ${SWANCTL_PRIVATE_DIR}
 if [ ! -f ${SECGW_PKI_DIR}/ca.crt ]; then
@@ -576,7 +584,7 @@ if [ ! -f ${SECGW_PKI_DIR}/ca.crt ]; then
   openssl req -x509 -new -nodes -key ca.key -sha256 -days 3650 -subj "/CN=open5gs-nms SecGW CA" -out ca.crt
   chmod 0640 ca.key ca.crt
 fi
-if [ ! -f ${SWANCTL_X509_DIR}/server.crt ]; then
+if ${certNeedsIssueTest(`${SWANCTL_X509_DIR}/server.crt`, gatewayFqdn)}; then
   cd ${SECGW_PKI_DIR}
   openssl genrsa -out server.key 2048
   openssl req -new -key server.key -subj "/CN=${gatewayFqdn}" -out server.csr
@@ -683,6 +691,12 @@ async function findInterfaceForIp(ip: string): Promise<string | null> {
 // strongSwan installs for the negotiated CHILD_SA intercepts it and encrypts/tunnels
 // it to the radio's real address instead of ever actually transmitting on that
 // interface's L2. Confirmed live 2026-08-12 with a real Baicells eNB.
+//
+// Auto-Configuration's routed (L3) mode is the one deliberate exception: it carries
+// the pool on its own dummy (`dummy-secgwpool`) and advertises it as one OSPF prefix,
+// so a tunnel whose `extraLocalCidrs` reach past this host still gets its return
+// traffic back here. It does not change anything below. This route still replaces the
+// connected one, and ospfd advertises the interface's prefix either way.
 async function ensurePoolRoute(poolCidr: string, gatewayIp: string): Promise<void> {
   const iface = await findInterfaceForIp(gatewayIp);
   if (!iface) return;
@@ -1221,12 +1235,24 @@ export async function installSecgw(write: (s: string) => void): Promise<{ succes
 // invoke the same configure logic in-process, always passing the last-saved gatewayIp/
 // interfaceMode/poolCidr explicitly rather than an empty body — re-running Configure with
 // defaults would silently reset real per-deployment values (DEFAULT_GATEWAY_IP/DEFAULT_POOL_CIDR).
+/** The configured radio pool; SecGW has no default (see the note at the top). */
+function requirePoolCidr(state: { poolCidr?: string | null }): string {
+  if (!state.poolCidr) throw new Error('SecGW has no radio address pool configured — run Configure with a pool first.');
+  return state.poolCidr;
+}
+
 export async function configureSecgw(input: {
   gatewayIp: string; interfaceMode: 'dummy' | 'existing'; poolCidr: string;
 }): Promise<{ success: boolean; error?: string; gatewayIp?: string; interfaceMode?: string; gatewayFqdn?: string; poolCidr?: string; bindZoneExists?: boolean; dnsRecordAdded?: boolean }> {
-  const gatewayIp = input.gatewayIp || DEFAULT_GATEWAY_IP;
+  const gatewayIp = input.gatewayIp || loadState().gatewayIp || '';
   const interfaceMode = input.interfaceMode === 'existing' ? 'existing' : 'dummy';
-  const poolCidr = input.poolCidr || DEFAULT_POOL_CIDR;
+  const poolCidr = input.poolCidr || loadState().poolCidr || '';
+  if (!gatewayIp) {
+    return { success: false, error: 'gatewayIp is required: it is the address radios build their IPsec tunnels to, so it must be an address of this host they can reach.' };
+  }
+  if (!poolCidr) {
+    return { success: false, error: 'poolCidr is required: each radio is given one address from it as its tunnel inner address, so it must be a block free on your network (e.g. a /29).' };
+  }
   try {
       const state = loadState();
       if (state.installStatus !== 'complete') {
@@ -1236,16 +1262,21 @@ export async function configureSecgw(input: {
         return { success: false, error: 'Invalid gatewayIp' };
       }
       if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2}$/.test(poolCidr)) {
-        return { success: false, error: 'Invalid poolCidr — expected CIDR notation, e.g. 10.0.1.200/29' };
+        return { success: false, error: 'Invalid poolCidr — expected CIDR notation, e.g. 192.0.2.200/29' };
       }
 
       // Gateway IP — same dummy-interface convention as every other module, but
-      // unlike VoWiFi's ePDG IP, this one MUST be reachable from real RAN radios
-      // behind the existing EIGRP-carried topology; the frontend Setup tab shows a
-      // manual frr.conf hint before Configure runs (this backend never touches
-      // frr.conf itself — CLAUDE.md gotcha #7).
+      // unlike VoWiFi's ePDG IP, this one MUST be reachable from real RAN radios.
+      // On an NMS-routed OSPF host it is advertised automatically below; EIGRP
+      // is never edited (CLAUDE.md gotcha #7), the Setup tab's hint covers it.
       if (interfaceMode === 'dummy') {
-        await createDummyInterface(DUMMY_IF_NAME, gatewayIp, 24, true);
+        // /32, like every other module's dummy. It was /24, which puts a
+        // connected route for the WHOLE /24 on dummy-secgw: every other address
+        // in that /24 (the other services' /32 dummies on a routed L3 layout, or
+        // real hosts) then routes into a dummy that drops it, and an OSPF
+        // `network <ip>/32` statement never matches a /24 interface, so the
+        // gateway was not advertised either.
+        await createDummyInterface(DUMMY_IF_NAME, gatewayIp, 32, true);
       } else {
         const ipPresent = await nsenter('bash', ['-c', `ip -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qx '${gatewayIp}' && echo yes || echo no`])
           .then(r => r.stdout.trim() === 'yes').catch(() => false);
@@ -1278,6 +1309,23 @@ export async function configureSecgw(input: {
       // unit/SECGW_BIND_ADDR from a previous gatewayIp — enable --now is a no-op if
       // already active, so this guarantees the new bind address actually takes effect.
       await nsenter('systemctl', ['restart', SERVICE_NAME], 20000).catch(() => {});
+      // On a host the NMS routes with OSPF, the gateway /32 and the radio pool
+      // go into OSPF by themselves (passive, incremental vtysh, no restart;
+      // see service-ospf.ts). OSPF advertises interface prefixes, so the pool
+      // gets its own dummy carrying its network address — created only on
+      // such a host, never as clutter on an L2 one. Before ensurePoolRoute(),
+      // whose explicit route then replaces the pool dummy's connected one.
+      if (interfaceMode === 'dummy') {
+        await syncServiceOspf({ service: 'secgw', dummyName: DUMMY_IF_NAME, cidr: `${gatewayIp}/32` });
+        const poolDummy = secgwPoolDummyCidr(poolCidr);
+        if (poolDummy && await nmsOspfActive()) {
+          const [pip, pprefix] = poolDummy.split('/');
+          await createDummyInterface(SECGW_POOL_DUMMY, pip, Number(pprefix), true);
+          await syncServiceOspf({ service: 'secgw-pool', dummyName: SECGW_POOL_DUMMY, cidr: poolDummy });
+        }
+      } else {
+        await syncServiceAddressOspf('secgw', gatewayIp);
+      }
       await ensurePoolRoute(poolCidr, gatewayIp);
       await nsenter('swanctl', ['--load-all'], 15000).catch(() => {});
 
@@ -1622,7 +1670,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       // multiple radios sharing one pool CIDR as remote_ts collided on a single kernel
       // XFRM policy slot, and whichever negotiated last silently stole it from the rest.
       // Baicells-only mechanism — Nokia has no CP support, see resolveRemoteTs()'s comment.
-      const poolCidr = state.poolCidr ?? DEFAULT_POOL_CIDR;
+      const poolCidr = requirePoolCidr(state);
       const usedAddresses = new Set(
         state.radios.filter(r => r.status !== 'revoked' && r.poolAddress).map(r => r.poolAddress as string),
       );
@@ -1775,7 +1823,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
         poolAddress = radio.poolAddress;
         remoteTsAddress = radio.poolAddress;
       } else {
-        const poolCidr = state.poolCidr ?? DEFAULT_POOL_CIDR;
+        const poolCidr = requirePoolCidr(state);
         const usedAddresses = new Set(
           state.radios.filter(r => r.id !== radio.id && r.status !== 'revoked' && r.poolAddress).map(r => r.poolAddress as string),
         );
@@ -2032,7 +2080,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
         radio.poolAddress = null;
         radio.remoteTs = `${radio.localIpAddress}/32`;
       } else if (!radio.poolAddress) {
-        const poolCidr = state.poolCidr ?? DEFAULT_POOL_CIDR;
+        const poolCidr = requirePoolCidr(state);
         const usedAddresses = new Set(
           state.radios.filter(r => r.id !== radio.id && r.status !== 'revoked' && r.poolAddress).map(r => r.poolAddress as string),
         );
@@ -2226,6 +2274,10 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
         write('\n=== Removing dummy-secgw interface ===');
         await deleteDummyInterface(DUMMY_IF_NAME).catch(() => {});
         write('dummy-secgw removed.');
+        await syncServiceOspf({ service: 'secgw', dummyName: DUMMY_IF_NAME, cidr: null, write });
+        // Only ever created on an OSPF host; removing an absent one is a no-op.
+        await deleteDummyInterface(SECGW_POOL_DUMMY).catch(() => {});
+        await syncServiceOspf({ service: 'secgw-pool', dummyName: SECGW_POOL_DUMMY, cidr: null, write });
       }
 
       write('\n=== Removing "secgw" DNS record from the internal epc zone (if present) ===');

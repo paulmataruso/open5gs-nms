@@ -9,6 +9,7 @@ import { Subscriber, SubscriberListItem } from '../../domain/entities/subscriber
 import { TunManagementUseCase } from './tun-management';
 import { ipv4CidrOverlaps } from '../../domain/services/ip-utils';
 import { resolveDnnDevPairs, findSmfPoolsWiderThanUpf } from '../../domain/services/dnn-dev-resolver';
+import { withImsDefaultPccRules } from '../../domain/services/ims-pcc-defaults';
 
 /** One static host route the NMS manages for a Framed-Routing session. */
 interface StaticRoute {
@@ -262,6 +263,10 @@ export class SubscriberManagementUseCase {
 
     const subscriber: Subscriber = {
       ...dto,
+      // An ims session sent without PCC rules gets the QCI 1/2 voice and
+      // video rules the Subscribers page pre-fills, so an API-created
+      // subscriber can set up a VoLTE bearer too.
+      slice: withImsDefaultPccRules(dto.slice ?? []),
       schema_version: 1,
       __v: 0,
     };
@@ -298,7 +303,12 @@ export class SubscriberManagementUseCase {
       }
     }
 
-    if (dto.slice) this.validateFramedRouteLimits(dto.slice);
+    if (dto.slice) {
+      this.validateFramedRouteLimits(dto.slice);
+      // Only an ims session NEW to its slice is filled in; an existing one
+      // with no rules was left that way on purpose.
+      dto = { ...dto, slice: withImsDefaultPccRules(dto.slice, existing.slice) };
+    }
 
     await this.subscriberRepo.update(imsi, dto);
     await this.syncStaticRoutes(existing.slice, dto.slice);
@@ -444,13 +454,16 @@ export class SubscriberManagementUseCase {
   }
 
   async bulkAddApn(
-    sessions: any[],
+    requestedSessions: Array<Record<string, unknown> & { name?: string; pcc_rule?: unknown[] }>,
     overwrite: boolean,
     sst: number,
     sd: string | undefined,
     user: string,
     imsis?: string[],
   ): Promise<{ updated: number; skipped: number; errors: string[]; skippedReasons: string[] }> {
+    // The requested sessions are new to every subscriber they land on, so an
+    // ims session among them gets the default PCC rules when it has none.
+    const sessions = withImsDefaultPccRules([{ session: requestedSessions }])[0].session ?? requestedSessions;
     const allSubs = await this.subscriberRepo.findAllFull();
     const scopedSubs = imsis?.length ? allSubs.filter(s => imsis.includes(s.imsi)) : allSubs;
     let updated = 0;

@@ -1,3 +1,4 @@
+import { syncServiceAddressOspf } from '../../application/use-cases/frr/service-ospf-apply';
 import { Router, Request, Response } from 'express';
 import { revisionStaleness } from '../../domain/services/module-revision';
 import { exec, execFile, spawn } from 'child_process';
@@ -11,7 +12,10 @@ import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { ISubscriberRepository } from '../../domain/interfaces/subscriber-repository';
 import { requireAdmin } from './middleware/auth-middleware';
 import { asyncHandler } from './middleware/async-handler';
-import { readListenOn, writeListenOn } from './bind-controller';
+import { readListenOn, writeListenOn, ensureHostResolverUsesBind } from './bind-controller';
+import { ensureUpfTunDevices } from '../../application/use-cases/ue-tun-persistence';
+import { ensureUePoolReturnPath } from '../../application/use-cases/ue-return-path';
+import { LocalHostExecutor } from '../../infrastructure/system/local-host-executor';
 import { getAppVersion } from '../../infrastructure/system/app-version';
 import { parseKamcmdOutput } from '../../infrastructure/system/kamcmd-parser';
 import { ImsCallStatsMonitor } from '../../application/use-cases/ims/call-stats-monitor';
@@ -28,7 +32,7 @@ import { safeNsenter } from '../../infrastructure/system/safe-nsenter';
 import { asyncRoute } from './middleware/async-route';
 import { asRecord } from '../../domain/services/json-shape';
 import { upsertNamedZone, removeNamedZone, removeNamedZonesByPrefix } from '../../domain/services/named-conf-zones';
-import { upsertZoneRecordLine } from '../../domain/services/bind-zone-records';
+import { upsertZoneRecordLine, zoneForFqdn, upsertMarkedHostsLine } from '../../domain/services/bind-zone-records';
 import { readStack, type StackName } from '../../domain/services/easycore-stack';
 import {
   easycorePcscfIncludeCfg, easycoreIcscfIncludeCfg, easycoreScscfIncludeCfg,
@@ -529,14 +533,39 @@ function readMccMnc(): { mcc: string; mnc: string } {
 // other module sharing this same BIND instance. Best-effort/non-fatal if the
 // epc zone doesn't exist yet (BIND never installed, or the Migration Wizard
 // never run) — same graceful-degrade convention as secgw's own upsert.
-async function upsertOcsDnsRecord(mcc: string, mnc: string, ocsIp: string): Promise<void> {
-  const zonePath = `${HOST_BIND_ZONES_DIR}/${deriveEpcDomain(mcc, mnc)}.zone`;
-  if (!fs.existsSync(zonePath)) return;
-  const raw = fs.readFileSync(zonePath, 'utf-8');
-  const updated = upsertZoneRecordLine(raw, 'ocs', ocsIp);
-  if (updated === raw) return;
-  fs.writeFileSync(zonePath, updated, 'utf-8');
-  await nsenter('rndc', ['reload']).catch(() => {});
+//
+// The record must be for OCS's REAL Origin-Host, which is what the S-CSCF's
+// <Peer FQDN> names. It used to be written as `ocs` in the EPC zone
+// unconditionally, which only matches when the Origin-Host happens to be
+// `ocs.epc.<plmn>`: on a host that never ran the Migration Wizard SMF's realm
+// is `localdomain`, so OCS is `ocs.localdomain`, no zone covers it, cdp logs
+// "Peer not connected to ocs.localdomain" and every IMS call fails with 402
+// before it is routed. When no served zone covers the name, an /etc/hosts
+// line is the fallback (the same mechanism the HSS peer uses, step 9).
+const OCS_HOSTS_MARKER = 'open5gs-nms: OCS Diameter peer (S-CSCF Ro)';
+
+async function upsertOcsDnsRecord(originHost: string, ocsIp: string): Promise<void> {
+  const zoneFiles = fs.existsSync(HOST_BIND_ZONES_DIR)
+    ? fs.readdirSync(HOST_BIND_ZONES_DIR).filter(f => f.endsWith('.zone'))
+    : [];
+  const target = zoneForFqdn(originHost, zoneFiles.map(f => f.replace(/\.zone$/, '')));
+  const hostsPath = '/proc/1/root/etc/hosts';
+  const hostsRaw = fs.existsSync(hostsPath) ? fs.readFileSync(hostsPath, 'utf-8') : '';
+  if (target) {
+    const zonePath = `${HOST_BIND_ZONES_DIR}/${target.zone}.zone`;
+    const raw = fs.readFileSync(zonePath, 'utf-8');
+    const updated = upsertZoneRecordLine(raw, target.label, ocsIp);
+    if (updated !== raw) {
+      fs.writeFileSync(zonePath, updated, 'utf-8');
+      await nsenter('rndc', ['reload']).catch(() => {});
+    }
+    // A fallback line from an earlier run would shadow the zone; drop it.
+    const cleaned = hostsRaw.split('\n').filter(l => !l.trimEnd().endsWith(`# ${OCS_HOSTS_MARKER}`)).join('\n');
+    if (cleaned !== hostsRaw) fs.writeFileSync(hostsPath, cleaned, 'utf-8');
+    return;
+  }
+  const updated = upsertMarkedHostsLine(hostsRaw, ocsIp, originHost, OCS_HOSTS_MARKER);
+  if (updated !== hostsRaw) fs.writeFileSync(hostsPath, updated, 'utf-8');
 }
 
 // The IP to register as S-CSCF's trusted OCS Diameter client identity.
@@ -2158,7 +2187,122 @@ export function upsertHssSmsOverIms(
   };
 }
 
-export function updateSmfImsSession(raw: string, pcscfIp: string, _dnsIp?: string): string {
+/**
+ * Reorder a `session:` list so every DNN-specific entry comes before every
+ * entry with no `dnn:` — stable within each group, comments travelling with the
+ * item they sit in.
+ *
+ * Open5GS picks the FIRST subnet that matches: `ogs_pfcp_find_subnet_by_dnn()`
+ * (lib/pfcp/context.c, identical in stock 2.8 and EasyCore) accepts a subnet
+ * whose dnn is empty OR equal to the requested one. So a default pool listed
+ * ahead of the `dnn: ims` pool captures the IMS APN too: every IMS PDU/PDN
+ * session got a 10.45.x address from the internet pool, and on the UPF that
+ * address was then attributed to the internet pool's `ogstun` rather than
+ * `ogstun2`. Stock smf.yaml/upf.yaml list the default pools first and IMS
+ * Configure appended its entry after them, so this hit every fresh host on both
+ * stacks. Auto-Configuration's own writer already orders DNN-first
+ * (`AutoConfigUseCase.dnnFirst`); this is the same rule for the text path.
+ *
+ * Returns the lines unchanged when the list is already in order, so a
+ * correctly-ordered file is byte-identical after Configure.
+ */
+export function orderSessionListDnnFirst(
+  lines: string[],
+  range: { start: number; end: number; indent: number } | null,
+): string[] {
+  if (!range) return lines;
+  const body = lines.slice(range.start, range.end);
+  const itemRe = /^(\s*)-\s/;
+  const firstItem = body.findIndex(l => itemRe.test(l) && indentOf(l) > range.indent);
+  if (firstItem < 0) return lines;
+  const itemIndent = indentOf(body[firstItem]);
+  const lead = body.slice(0, firstItem);
+  const items: string[][] = [];
+  for (let i = firstItem; i < body.length; i++) {
+    const l = body[i];
+    if (itemRe.test(l) && indentOf(l) === itemIndent) items.push([l]);
+    else items[items.length - 1].push(l);
+  }
+  // A field line of THIS item: `- dnn: x` on the item line itself, or `dnn: x`
+  // one level in. Deeper keys (a nested map that happens to contain `dnn`) do
+  // not count.
+  const hasDnn = (item: string[]): boolean => item.some((l, idx) => {
+    if (!isYamlContentLine(l)) return false;
+    if (idx === 0) return /^\s*-\s+dnn:\s*\S/.test(l);
+    return /^\s*dnn:\s*\S/.test(l) && indentOf(l) === itemIndent + 2;
+  });
+  const flags = items.map(hasDnn);
+  const firstDefault = flags.indexOf(false);
+  if (firstDefault < 0 || !flags.slice(firstDefault).some(Boolean)) return lines;
+  // A trailing run of blank/comment lines belongs to the gap before whatever
+  // follows the list, not to the last item; keep it at the end.
+  const last = items[items.length - 1];
+  let tailStart = last.length;
+  while (tailStart > 1 && !isYamlContentLine(last[tailStart - 1])) tailStart--;
+  const tail = last.splice(tailStart);
+  const ordered = [
+    ...items.filter((_, i) => flags[i]),
+    ...items.filter((_, i) => !flags[i]),
+  ].flat();
+  return [...lines.slice(0, range.start), ...lead, ...ordered, ...tail, ...lines.slice(range.end)];
+}
+
+/**
+ * The DNS server UEs are handed: the BIND address when it is one a UE can
+ * reach, else the P-CSCF address (which configureIms() then adds to BIND's
+ * listen-on, so the address handed out always answers).
+ *
+ * Open5GS has NO per-DNN DNS. The SMF answers every PCO/APCO DNS request --
+ * 4G, 5G, and the ePDG's S2b sessions for VoWiFi alike -- from the global
+ * `smf.dns` list (smf_self()->dns[], src/smf/context.c, stock and EasyCore).
+ * A `dns:` key inside a session entry is not a thing: lib/pfcp/context.c logs
+ * "unknown key `dns`" and drops it. This file wrote exactly that key for
+ * years, so every UE on every APN -- and every VoWiFi UE, whose ePDG only
+ * relays what the SMF sends -- got the stock 8.8.8.8 and no way to resolve
+ * an IMS name. The address therefore goes first in `smf.dns` (see
+ * withPrimaryDns), keeping the operator's first existing IPv4 server second.
+ */
+export function imsUeDnsIp(pcscfIp: string, dnsIp?: string): string {
+  return dnsIp && !dnsIp.startsWith('127.') && dnsIp !== '0.0.0.0' ? dnsIp : pcscfIp;
+}
+
+/**
+ * `smf.dns` with `ip` first: the operator's first other IPv4 server stays as
+ * the second (Open5GS offers at most two), IPv6 entries are kept as they were.
+ * Inserted before `mtu:`/`freeDiameter:` when the block is absent.
+ */
+export function withPrimaryDns(lines: string[], ip: string): string[] {
+  const out = [...lines];
+  const idx = out.findIndex(l => /^ {2}dns:\s*$/.test(l));
+  let end = idx + 1;
+  const existing: string[] = [];
+  if (idx >= 0) {
+    while (end < out.length) {
+      const l = out[end];
+      if (l.trim().length > 0 && (l.match(/^(\s*)/) ?? ['', ''])[1].length <= 2) break;
+      const m = /^\s*-\s*(\S+)/.exec(l);
+      if (m) existing.push(m[1]);
+      end++;
+    }
+  }
+  const v4 = existing.filter(a => !a.includes(':') && a !== ip);
+  const v6 = existing.filter(a => a.includes(':'));
+  const block = ['  dns:', ...[ip, ...v4.slice(0, 1), ...v6].map(a => `    - ${a}`)];
+  if (idx >= 0) {
+    // Keep trailing blank lines where they were.
+    let tail = end;
+    while (tail > idx + 1 && out[tail - 1].trim() === '') tail--;
+    out.splice(idx, tail - idx, ...block);
+  } else {
+    const mtuIdx = out.findIndex(l => /^ {2}(mtu|p-cscf):/.test(l));
+    const fdIdx = out.findIndex(l => /^ {2}freeDiameter:/.test(l));
+    out.splice(mtuIdx >= 0 ? mtuIdx : (fdIdx >= 0 ? fdIdx : out.length), 0, ...block);
+  }
+  return out;
+}
+
+export function updateSmfImsSession(raw: string, pcscfIp: string, dnsIp?: string): string {
+  const ueDns = imsUeDnsIp(pcscfIp, dnsIp);
   let lines = raw.split('\n');
 
   // Step 1: Ensure a clean ims session entry (subnet + gateway + dnn only)
@@ -2214,13 +2358,13 @@ export function updateSmfImsSession(raw: string, pcscfIp: string, _dnsIp?: strin
         endIdx++;
       }
       // Keep only the list-item lines that belong to subnet/gateway/dnn
-      // Re-insert dns: pointing to our BIND9 server (pcscfIp hosts it)
+      // No per-session dns: Open5GS ignores it (see imsUeDnsIp); the DNS
+      // goes into smf.dns in step 2a. Dropping it here also cleans the key
+      // older versions of this function wrote.
       const kept = lines.slice(startIdx, endIdx)
         .filter(l => l.trim() === '' || /^\s*[-\s]*(subnet|gateway|dnn):\s/.test(l));
       // Match the entry's own indentation rather than assuming 6 spaces, so a
       // file indented differently doesn't get a misaligned dns block.
-      const fieldIndent = ' '.repeat(blockIndent + 2);
-      kept.push(`${fieldIndent}dns:`, `${fieldIndent}  - ${pcscfIp}`);
       lines.splice(startIdx, endIdx - startIdx, ...kept);
     }
   } else {
@@ -2246,10 +2390,14 @@ export function updateSmfImsSession(raw: string, pcscfIp: string, _dnsIp?: strin
         insertIdx++;
       }
       const indent = ' '.repeat(sessionIndent + 2);
-      const imsEntry = `${indent}- subnet: 10.46.0.0/24\n${indent}  gateway: 10.46.0.1\n${indent}  dnn: ims\n${indent}  dns:\n${indent}    - ${pcscfIp}`;
+      const imsEntry = `${indent}- subnet: 10.46.0.0/24\n${indent}  gateway: 10.46.0.1\n${indent}  dnn: ims`;
       lines.splice(insertIdx, 0, ...imsEntry.split('\n'));
     }
   }
+
+  // Step 1b: the ims pool must precede any dnn-less pool or SMF never picks it
+  // (see orderSessionListDnnFirst). Also corrects a host configured before this.
+  lines = orderSessionListDnnFirst(lines, findSmfSessionRange(lines));
 
   // Step 2: Add/update p-cscf at the smf: level (2-space indent, alongside dns: and mtu:)
   const pCscfEntry = `  p-cscf:\n    - ${pcscfIp}`;
@@ -2274,6 +2422,9 @@ export function updateSmfImsSession(raw: string, pcscfIp: string, _dnsIp?: strin
     const insertAt = mtuIdx >= 0 ? mtuIdx : (fdIdx >= 0 ? fdIdx : lines.length);
     lines.splice(insertAt, 0, ...pCscfEntry.split('\n'));
   }
+
+  // Step 2a: the DNS UEs are handed (global: see imsUeDnsIp).
+  lines = withPrimaryDns(lines, ueDns);
 
   // Step 3: Add parameter.no_ipv4v6_local_addr_in_packet_filter — required for
   // VoLTE UEs that self-assign IPv6 local addresses.
@@ -2409,7 +2560,11 @@ export function updateUpfImsSession(raw: string): string {
     ? lines.findIndex((l, i) =>
         i >= existing.start && i < existing.end && /^\s+dnn:\s*ims\s*$/.test(l))
     : -1;
-  if (imsIdx >= 0) return raw; // already present
+  // Already present: still make sure it is ahead of the default pools. The UPF
+  // resolves a UE address's pool (and so its tun device) with the same
+  // first-match rule as the SMF, so a 10.46.x address listed after a dnn-less
+  // 10.45.0.0/16 entry is looked up against the wrong pool.
+  if (imsIdx >= 0) return orderSessionListDnnFirst(lines, existing).join('\n');
   // No upf.session list found: leave the file alone rather than guess. A
   // document-wide `session:` search used to stand in here, and appended a
   // fresh entry on every Configure whenever the scoped lookup missed.
@@ -2428,7 +2583,7 @@ export function updateUpfImsSession(raw: string): string {
   const indent = ' '.repeat(sessionIndent + 2);
   const entry = `${indent}- subnet: 10.46.0.0/24\n${indent}  gateway: 10.46.0.1\n${indent}  dnn: ims\n${indent}  dev: ogstun2`;
   lines.splice(insertIdx, 0, ...entry.split('\n'));
-  return lines.join('\n');
+  return orderSessionListDnnFirst(lines, findUpfSessionRange(lines)).join('\n');
 }
 
 export function removeUpfImsSession(raw: string): string {
@@ -3183,13 +3338,38 @@ export type ImsConfigureFullInput = ImsConfigureInput & { mcc: string; mnc: stri
  * the two loopback CSCF addresses from here; duplicating these literals into
  * that code path is exactly how the two would silently drift apart.
  *
- * `rtpEngineIp` and `dnsIp` are deliberately absent: the route derives them
- * (from `pcscfIp` and from BIND's own listen-on list respectively), and a
- * default here would invite a caller to use a coincidental value — the real
- * bug this file's own comment above records.
+ * `pcscfIp`, `rtpEngineIp` and `dnsIp` are deliberately absent. P-CSCF is the
+ * one IMS address UEs must reach, so it has to be an address THIS host holds:
+ * it used to default to 10.0.1.178, one deployment's own address, which exists
+ * on no other host -- every fresh install's Configure bound P-CSCF to nothing
+ * (found end-to-end 2027-01-01). The route resolves it with
+ * resolveDefaultPcscfIp() instead, and rtpEngineIp/dnsIp are derived from it
+ * and from BIND's own listen-on list respectively.
  */
+/**
+ * How configureIms() brings each IMS unit up: `restart`, or `enable --now`.
+ *
+ * `enable --now` is a no-op on a unit that is already running, so any unit
+ * whose config file Configure REWRITES and which reads that file only at
+ * startup must be restarted, or a re-Configure leaves the old process serving
+ * the old config while the run reports success.
+ *
+ * The four CSCFs were already on this list (cdp never hot-reloads its peers).
+ * rtpengine-daemon was not, and it reads `interface`/`listen-ng` from
+ * rtpengine.conf once at startup: a re-Configure or an IP Plan apply that moved
+ * rtpEngineIp rewrote rtpengine.conf and P-CSCF's `rtpengine_sock`, then left
+ * rtpengine listening on the OLD address, so P-CSCF had no reachable media
+ * relay for any call (found on a stock host, 2027-01-01).
+ */
+const IMS_RESTART_ON_CONFIGURE: ReadonlySet<string> = new Set([
+  'kamailio-icscf', 'kamailio-scscf', 'kamailio-pcscf', 'kamailio-smsc', 'rtpengine-daemon',
+]);
+
+export function imsConfigureStartAction(unit: string): 'restart' | 'enable-now' {
+  return IMS_RESTART_ON_CONFIGURE.has(unit) ? 'restart' : 'enable-now';
+}
+
 export const IMS_CONFIGURE_DEFAULTS = {
-  pcscfIp: '10.0.1.178',
   pcscfPort: 5060,
   icscfIp: '127.0.1.1',
   icscfPort: 4060,
@@ -3198,6 +3378,20 @@ export const IMS_CONFIGURE_DEFAULTS = {
   rtpPortMin: 20000,
   rtpPortMax: 30000,
 } as const;
+
+/**
+ * The P-CSCF address to use when the caller gave none: the one this host was
+ * last configured with, else the address of the interface that owns the
+ * default route (the address radios and UEs already reach this host on).
+ * Null when neither exists -- the caller must then ask for one, never guess.
+ */
+export async function resolveDefaultPcscfIp(): Promise<{ ip: string; source: 'saved' | 'main-interface' } | null> {
+  const saved = readCurrentImsConfig()?.pcscfIp;
+  if (saved) return { ip: saved, source: 'saved' };
+  const { detectMainInterface } = await import('../../infrastructure/network/main-interface');
+  const main = await detectMainInterface().catch(() => null);
+  return main?.ip ? { ip: main.ip, source: 'main-interface' } : null;
+}
 
 // Reads back the full current config from .ims-config.json (written as a side
 // effect of every configureIms() call) — lets the PLMN migration use-case build
@@ -3621,7 +3815,7 @@ export async function configureIms(
       scscfIp, imsDomain,
       ocsPeer: ocsPeerInfo ? { fqdn: ocsPeerInfo.originHost, port: ocsPeerInfo.port } : undefined,
     }), 'utf-8');
-  if (ocsPeerInfo) await upsertOcsDnsRecord(mcc, mnc, ocsPeerInfo.bindIp);
+  if (ocsPeerInfo) await upsertOcsDnsRecord(ocsPeerInfo.originHost, ocsPeerInfo.bindIp);
 
   // 3b. SMSC config — Kamailio SMS center on port 7090
   const smscIp = pcscfIp; // SMSC runs on same host as P-CSCF
@@ -3718,7 +3912,7 @@ export async function configureIms(
   // instance, so nothing here overwrites the whole options{} block anymore. We still
   // need our own dnsIp actually listened on, so merge it in via the same safe upsert
   // the BIND page's own UI uses, rather than replacing whatever's already configured.
-  writeListenOn([...readListenOn(), dnsIp]);
+  writeListenOn([...new Set([...readListenOn(), dnsIp, imsUeDnsIp(pcscfIp, dnsIp)])]);
 
   let namedLocalRaw  = fs.existsSync(`${HOST_BIND_DIR}/named.conf.local`)
     ? fs.readFileSync(`${HOST_BIND_DIR}/named.conf.local`, 'utf-8')
@@ -3808,6 +4002,27 @@ export async function configureIms(
     writeYamlGuarded(HOST_UPF_YAML, updateUpfImsSession, 'add the IMS session to upf.yaml', [], HOST_IMS_UPF_BAK);
   }
 
+  // 13c. A return path for the IMS pool. Step 13's MASQUERADE only ran when it
+  // also had to create ogstun2, so it never ran once upfd had made the device
+  // itself -- see ue-return-path.ts. Same reconciler the backend runs at start.
+  {
+    // Step 13's ogstun2 is a one-off `ip tuntap`; persist it (and its
+    // address) so a reboot does not leave upfd recreating it bare.
+    const tun = await ensureUpfTunDevices(new LocalHostExecutor(imsLogger), imsLogger);
+    if (tun.error) warnings.push(`UE tun devices: ${tun.error}`);
+    const rp = await ensureUePoolReturnPath(new LocalHostExecutor(imsLogger), imsLogger);
+    if (rp.error) warnings.push(`UE pool return path: ${rp.error}`);
+  }
+
+  // 13d. On a host the NMS routes with OSPF, any IMS address sitting on a
+  // dummy (P-CSCF, rtpengine, the DNS UEs are handed) goes into OSPF by
+  // itself: passive, incremental vtysh, no restart. Nothing on an L2 host,
+  // where these are NIC addresses; see service-ospf.ts.
+  for (const [service, ip] of [['pcscf', pcscfIp], ['rtpengine', rtpEngineIp], ['dns', imsUeDnsIp(pcscfIp, dnsIp)]] as const) {
+    const r = await syncServiceAddressOspf(service, ip);
+    if (r && (r.action === 'refused' || r.action === 'failed')) warnings.push(`OSPF (${service}): ${r.reason}`);
+  }
+
   // 14. Save state. configuredWithVersion is deliberately NOT set to the current build
   // here — it's only updated once every service below is verified to have actually come
   // up (see the end of this function). Marking it "up to date" before that verification
@@ -3854,7 +4069,6 @@ export async function configureIms(
   // Confirmed live: this caused kamailio-icscf to keep running without a DefaultRoute
   // entry (cdp's "Empty routing table" error) after a Configure re-run that fixed
   // icscf.xml — enable+restart for these four instead of enable --now.
-  const kamailioCscfServices = new Set(['kamailio-icscf', 'kamailio-scscf', 'kamailio-pcscf', 'kamailio-smsc']);
   const svcs = ['bind9', 'mariadb', 'redis-server', 'pyhss-hss', 'pyhss-api', 'pyhss-diameter', 'pyhss-metrics',
                 'rtpengine-daemon', 'kamailio-icscf', 'kamailio-scscf', 'kamailio-pcscf', 'kamailio-smsc'];
   // Collected rather than thrown immediately — a restart failing partway through this
@@ -3864,7 +4078,7 @@ export async function configureIms(
   // of the previous behavior of silently returning success either way.
   const serviceFailures: string[] = [];
   for (const svc of svcs) {
-    if (kamailioCscfServices.has(svc)) {
+    if (imsConfigureStartAction(svc) === 'restart') {
       await nsenter('systemctl', ['enable', svc]).catch(() => {});
       await nsenter('systemctl', ['restart', svc]).catch(() => {});
     } else {
@@ -3875,6 +4089,16 @@ export async function configureIms(
     }
     if (!(await waitForServiceActive(svc))) {
       serviceFailures.push(await serviceFailureDetail(svc));
+    } else if (svc === 'bind9') {
+      // Before any CSCF starts: cdp resolves its Diameter peers' FQDNs with
+      // getaddrinfo(), i.e. through the HOST resolver, which on a fresh host
+      // is still systemd-resolved's stub and has never heard of the IMS zone.
+      await nsenter('rndc', ['reload']).catch(() => {});
+      const resolver = await ensureHostResolverUsesBind(`pcscf.${imsDomain}`);
+      if (!resolver.usesBind) {
+        warnings.push(`The host resolver does not use BIND, so the CSCFs cannot resolve IMS names: ${resolver.reason ?? 'unknown'}. ` +
+          'Fix BIND (DNS page) and use "Fix resolver", then re-run Configure.');
+      }
     }
   }
   // Reload bind9 zone after restart — systemctl restart alone can race with zone file writes
@@ -3965,6 +4189,14 @@ export async function setSmsDeliveryMode(mode: 'sgs' | 'ims' | 'vectorcore'): Pr
 // deliberate operator action point where silent degradation would hide a
 // real problem instead of surfacing it. Turning it OFF never depends on OCS
 // at all, so the feature can always be disabled even if OCS itself is down.
+/** Whether the saved IMS state has S-CSCF voice charging (Ro) switched on. */
+export function isVoiceChargingEnabled(): boolean {
+  try {
+    if (!fs.existsSync(HOST_IMS_STATE)) return false;
+    return (JSON.parse(fs.readFileSync(HOST_IMS_STATE, 'utf-8')) as ImsState).voiceChargingEnabled === true;
+  } catch { return false; }
+}
+
 export async function setVoiceChargingEnabled(enabled: boolean): Promise<void> {
   if (!fs.existsSync(HOST_IMS_STATE)) {
     throw new Error('IMS is not configured yet — configure IMS first');
@@ -3995,7 +4227,7 @@ export async function setVoiceChargingEnabled(enabled: boolean): Promise<void> {
       scscfIp, imsDomain,
       ocsPeer: ocsPeerInfo ? { fqdn: ocsPeerInfo.originHost, port: ocsPeerInfo.port } : undefined,
     }), 'utf-8');
-  if (ocsPeerInfo) await upsertOcsDnsRecord(state.config.mcc, state.config.mnc, ocsPeerInfo.bindIp);
+  if (ocsPeerInfo) await upsertOcsDnsRecord(ocsPeerInfo.originHost, ocsPeerInfo.bindIp);
   await nsenter('systemctl', ['restart', 'kamailio-scscf']);
 
   state.voiceChargingEnabled = enabled && !!ocsPeerInfo;
@@ -5119,7 +5351,12 @@ export async function installIms(write: (s: string) => void): Promise<{ success:
     // separately and allowed to fail. mysqlclient accepts either a working
     // `pkg-config mariadb` or `mysql_config`, so one of the two suffices.
     const basePyhssDepsExitCode = await spawnStream(
-      'DEBIAN_FRONTEND=noninteractive apt-get install -y libmariadb-dev pkg-config build-essential 2>&1',
+      // libsctp-dev: PyHSS's requirements pin pysctp, a C extension that
+      // includes <netinet/sctp.h>. Reproduced on a blank noble host
+      // (2027-01-01): without it pysctp fails to build, pip aborts the whole
+      // requirements.txt, and PyHSS has no modules at all. The EasyCore
+      // pyHSS build (build-pyhss.sh) already lists it; this legacy path did not.
+      'DEBIAN_FRONTEND=noninteractive apt-get install -y libmariadb-dev pkg-config build-essential libsctp-dev 2>&1',
     );
     write('\n=== Optional: MySQL-flavoured client dev headers ===\n');
     const mysqlDevExitCode = await spawnStream(
@@ -5956,6 +6193,9 @@ export function createImsRouter(
         hasSavedConfig,
         imsDomain,
         currentConfig,
+        // What Configure will use for P-CSCF when none is given, so the page
+        // can prefill a real address of this host instead of a literal.
+        suggestedPcscfIp: currentConfig?.pcscfIp ?? (await resolveDefaultPcscfIp())?.ip ?? null,
         appVersion,
         configuredWithVersion,
         configStale,
@@ -6283,8 +6523,22 @@ export function createImsRouter(
       // a safe fallback: writeListenOn() guarantees it's in the list on
       // every deployment regardless of anything else configured.
       const bindListenIp = readListenOn().find(ip => ip !== '127.0.0.1');
+      // An empty field means "use the default", not "bind to ''" -- the page
+      // sends '' when it had no address to prefill.
+      const body = Object.fromEntries(Object.entries((req.body ?? {}) as Record<string, unknown>)
+        .filter(([, v]) => v !== '')) as Partial<ImsConfigureInput> & { mcc?: string; mnc?: string };
+      const bodyPcscf = body.pcscfIp;
+      const resolvedPcscf = bodyPcscf ? null : await resolveDefaultPcscfIp();
+      if (!bodyPcscf && !resolvedPcscf) {
+        res.status(400).json({
+          success: false,
+          error: 'pcscfIp is required: it is the address UEs send SIP to, so it must be an address this host holds, ' +
+            'and none could be determined (no previous IMS configuration and no interface owning the default route).',
+        });
+        return;
+      }
       const {
-        pcscfIp    = IMS_CONFIGURE_DEFAULTS.pcscfIp,
+        pcscfIp    = resolvedPcscf!.ip,
         pcscfPort  = IMS_CONFIGURE_DEFAULTS.pcscfPort,
         icscfIp    = IMS_CONFIGURE_DEFAULTS.icscfIp,
         icscfPort  = IMS_CONFIGURE_DEFAULTS.icscfPort,
@@ -6295,10 +6549,10 @@ export function createImsRouter(
         rtpPortMax  = IMS_CONFIGURE_DEFAULTS.rtpPortMax,
         dnsIp       = bindListenIp ?? '127.0.0.1',
         additionalPlmns = [],
-      } = req.body as Partial<ImsConfigureInput>;
+      } = body;
 
       // Primary PLMN: use explicit override if provided, else read from mme.yaml
-      const { mcc: bodyMcc, mnc: bodyMnc } = req.body as { mcc?: string; mnc?: string };
+      const { mcc: bodyMcc, mnc: bodyMnc } = body;
       const { mcc: autoMcc, mnc: autoMnc } = readMccMnc();
       const mcc = bodyMcc || autoMcc;
       const mnc = bodyMnc || autoMnc;

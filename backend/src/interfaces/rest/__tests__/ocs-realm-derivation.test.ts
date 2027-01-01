@@ -1,4 +1,4 @@
-import { readSmfDiameterRealmFromText } from '../ocs-controller';
+import { readSmfDiameterRealmFromText, resolveOcsIdentity } from '../ocs-controller';
 
 // Regression guard for a real clean-host failure, 2026-11-08: enabling the OCS
 // module broke ALL 4G data.
@@ -59,5 +59,33 @@ describe('readSmfDiameterRealmFromText', () => {
 
   it('takes the first Realm directive, matching freeDiameter own parse order', () => {
     expect(readSmfDiameterRealmFromText('Realm = "first";\nRealm = "second";')).toBe('first');
+  });
+});
+
+// A saved realm used to win over SMF's. The DNS/FQDN Migration Wizard moves
+// smf.conf from `localdomain` to the PLMN realm, so every later Configure kept
+// OCS in `localdomain`: SMF's Gy CCR-Initial got 3002 and every 4G PDN session
+// was torn down (reproduced on a baseline VM 2027-01-01), and the S-CSCF's Ro
+// peer kept naming `ocs.localdomain`.
+describe('resolveOcsIdentity', () => {
+  const PLMN = 'epc.mnc001.mcc001.3gppnetwork.org';
+  const saved = { originHost: 'ocs.localdomain', originRealm: 'localdomain' };
+
+  it('follows SMF when the Migration Wizard moved its realm', () => {
+    expect(resolveOcsIdentity({}, saved, PLMN, PLMN)).toEqual({ originHost: `ocs.${PLMN}`, originRealm: PLMN });
+  });
+  it('is unchanged when SMF did not move', () => {
+    expect(resolveOcsIdentity({}, saved, 'localdomain', PLMN)).toEqual(saved);
+  });
+  it('keeps an operator-chosen host name while the realm follows SMF', () => {
+    const custom = { originHost: 'charging1.localdomain', originRealm: 'localdomain' };
+    expect(resolveOcsIdentity({}, custom, PLMN, PLMN)).toEqual({ originHost: 'charging1.localdomain', originRealm: PLMN });
+  });
+  it('lets explicit input win', () => {
+    expect(resolveOcsIdentity({ originHost: 'x.r', originRealm: 'r' }, saved, PLMN, PLMN)).toEqual({ originHost: 'x.r', originRealm: 'r' });
+  });
+  it('falls back to the saved realm, then the PLMN realm, when smf.conf is unreadable', () => {
+    expect(resolveOcsIdentity({}, saved, null, PLMN)).toEqual(saved);
+    expect(resolveOcsIdentity({}, null, null, PLMN)).toEqual({ originHost: `ocs.${PLMN}`, originRealm: PLMN });
   });
 });

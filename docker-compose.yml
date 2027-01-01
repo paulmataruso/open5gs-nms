@@ -99,7 +99,9 @@ services:
       - LOG_LEVEL=info
       - WS_PORT=3002
       - HOST_SYSTEMCTL_PATH=/usr/bin/systemctl
-      - GENIEACS_LOG_HOST_DIR=/DOCKER/open5gs-nms/genieacs/logs
+      # Host path of ./genieacs/logs, for syslog forwarding. Leave unset: the
+      # backend derives it from this compose project's own directory.
+      - GENIEACS_LOG_HOST_DIR=${GENIEACS_LOG_HOST_DIR:-}
       # Auth
       - AUTH_DB_PATH=/app/data/auth.db
       - SESSION_MAX_AGE=86400
@@ -155,6 +157,13 @@ services:
       - AUTOCONFIG_SECGW_POOL_SIZE=${AUTOCONFIG_SECGW_POOL_SIZE:-8}
       - AUTOCONFIG_SKIP_IP_CHECK=${AUTOCONFIG_SKIP_IP_CHECK:-false}
       - AUTOCONFIG_MODULES=${AUTOCONFIG_MODULES:-enabled}
+      - AUTOCONFIG_MODE=${AUTOCONFIG_MODE:-l2}
+      - AUTOCONFIG_SERVICE_SUBNET=${AUTOCONFIG_SERVICE_SUBNET:-}
+      - AUTOCONFIG_TRANSIT_INTERFACE=${AUTOCONFIG_TRANSIT_INTERFACE:-}
+      - AUTOCONFIG_TRANSIT_ADDRESS=${AUTOCONFIG_TRANSIT_ADDRESS:-}
+      - AUTOCONFIG_OSPF_AREA=${AUTOCONFIG_OSPF_AREA:-0}
+      - AUTOCONFIG_OSPF_PRIORITY=${AUTOCONFIG_OSPF_PRIORITY:-0}
+      - AUTOCONFIG_OSPF_ROUTER_ID=${AUTOCONFIG_OSPF_ROUTER_ID:-}
       # The module flags must reach the BACKEND too, not just the frontend
       # build. Auto-Configuration decides what to install from these, so if
       # they are only passed as frontend build args every flag reads as absent
@@ -269,16 +278,17 @@ services:
     restart: "no"
     network_mode: host
     user: root
-    command:
-      - /bin/sh
-      - -c
-      - |
-        chown -R 65534:65534 /prometheus_data
-        chown -R 472:472 /grafana_data
-        echo "Monitoring data directories initialised"
+    # Also writes Grafana's admin password file: GF_ADMIN_PASSWORD when set,
+    # else a generated one on a fresh install (printed once to this
+    # container's log). Never rotates an already-initialised Grafana.
+    entrypoint: ["/bin/sh", "/monitoring-init.sh"]
+    environment:
+      - GF_ADMIN_USER=${GF_ADMIN_USER:-admin}
+      - GF_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD:-}
     volumes:
       - ./monitoring/prometheus_data:/prometheus_data
       - ./monitoring/grafana_data:/grafana_data
+      - ./monitoring/monitoring-init.sh:/monitoring-init.sh:ro
 
   prometheus:
     image: prom/prometheus:latest
@@ -320,7 +330,8 @@ services:
         condition: service_started
     environment:
       - GF_SECURITY_ADMIN_USER=${GF_ADMIN_USER:-admin}
-      - GF_SECURITY_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD:-open5gs}
+      # Written by monitoring-init; Grafana applies it only on first start.
+      - GF_SECURITY_ADMIN_PASSWORD__FILE=/var/lib/grafana/.nms-admin-password
       - GF_SERVER_HTTP_PORT=${GRAFANA_PORT:-3000}
       - GF_ANALYTICS_REPORTING_ENABLED=false
       - GF_ANALYTICS_CHECK_FOR_UPDATES=false

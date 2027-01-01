@@ -92,6 +92,10 @@ import { CdrSyncMonitor } from './application/use-cases/cdr/cdr-sync-monitor';
 import {
   applyGtpuSocketBuffers, applyUeDataPlaneTuning, applyNfMemoryPolicy,
 } from './application/use-cases/host-tuning';
+import { ensureUePoolReturnPath } from './application/use-cases/ue-return-path';
+import { ensureUpfTunDevices } from './application/use-cases/ue-tun-persistence';
+import { ensureHostAptLockWait } from './infrastructure/system/host-apt-lock';
+import { ensureHostArping } from './infrastructure/network/secondary-address';
 import { checkMongoBootGate, installMongoBootGate } from './application/use-cases/mongo-boot-gate';
 import { OcsReservationGuard } from './application/use-cases/ocs/ocs-reservation-guard';
 import { EigrpHealthGuard } from './application/use-cases/frr/eigrp-health-guard';
@@ -159,6 +163,7 @@ import { createPstnRouter, readPstnState } from './interfaces/rest/pstn-controll
 import { createAsterisk2gRouter } from './interfaces/rest/asterisk-2g-controller';
 import { createHnbgwRouter, loadHnbgwState } from './interfaces/rest/hnbgw-controller';
 import { createOcsRouter } from './interfaces/rest/ocs-controller';
+import { realignOcsAfterRealmChange } from './application/use-cases/ocs/ocs-realm-realign';
 import { createChargingPlansRouter } from './interfaces/rest/charging-plans-controller';
 import { createBindRouter } from './interfaces/rest/bind-controller';
 import { createValidationRouter } from './interfaces/rest/validation-controller';
@@ -367,6 +372,28 @@ async function main() {
   // recreated by upfd and these are per-netdev attributes. Never restarts an NF.
   applyUeDataPlaneTuning(hostExecutor, ['ogstun', 'ogstun2'], logger)
     .catch(err => logger.warn({ err: String(err) }, 'UE data-plane tuning failed'));
+
+  // Every UE pool needs a return path, routed or host-NAT; with neither, UEs
+  // attach and no reply ever comes back. A fresh install had neither unless
+  // the wizard's (default-off) NAT box was ticked. Pools the live routing
+  // process advertises are left alone. See ue-return-path.ts.
+  // Auto-Configuration's ARP probe runs on the host; a host not built by
+  // bootstrap-fresh-host.sh may lack arping. Installing it here is what makes
+  // a plain git pull + compose up leave the probe whole.
+  // The apt lock wait goes first, so this install (and every later one) waits
+  // for unattended-upgrades instead of failing. See host-apt-lock.ts.
+  ensureHostAptLockWait()
+    .then(r => { if (r !== 'present') logger.info({ aptLockWait: r }, 'Host apt lock-wait drop-in'); })
+    .catch(() => undefined)
+    .then(() => ensureHostArping())
+    .then(r => { if (r !== 'present') logger.info({ arping: r }, 'Host arping for Auto-Configuration duplicate detection'); })
+    .catch(() => undefined);
+  // Each UPF session device needs an address and an UP link; EasyCore ships
+  // no networkd files for them. See ue-tun-persistence.ts.
+  ensureUpfTunDevices(hostExecutor, logger)
+    .catch(err => logger.warn({ err: String(err) }, 'UE tun device reconcile failed'));
+  ensureUePoolReturnPath(hostExecutor, logger)
+    .catch(err => logger.warn({ err: String(err) }, 'UE pool return path failed'));
 
   // Keeps the user plane out of swap. Measured on this deployment: upfd held
   // MORE memory in swap (24,096 kB) than resident (20,956 kB) under the stock
@@ -596,6 +623,7 @@ async function main() {
     configRepo,
     auditLogger,
     logger,
+    realignOcsAfterRealmChange,
   );
   const plmnMigrationUseCase = new PlmnMigrationUseCase(
     hostExecutor,

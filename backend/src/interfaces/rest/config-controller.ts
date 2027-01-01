@@ -8,7 +8,7 @@ import { ServiceMonitorUseCase } from '../../application/use-cases/service-monit
 import { SyncSDUseCase } from '../../application/use-cases/sync-sd-usecase';
 import { requireAdmin } from './middleware/auth-middleware';
 import { MmeMobilitySupportUseCase } from '../../application/use-cases/mme-mobility-support';
-import { OPEN5GS_DAEMON_SERVICES } from '../../domain/interfaces/config-repository';
+import { OPEN5GS_DAEMON_SERVICES, Open5gsDaemonName } from '../../domain/interfaces/config-repository';
 import { asyncRoute } from './middleware/async-route';
 
 /**
@@ -190,7 +190,7 @@ export function createConfigRouter(
     }
     try {
       logger.info({ service }, 'Loading service config');
-      const config = await loadConfigUseCase.executeForService(service as any);
+      const config = await loadConfigUseCase.executeForService(service as Open5gsDaemonName);
       logger.info({ service }, 'Service config loaded');
       res.json({ success: true, data: config });
     } catch (err) {

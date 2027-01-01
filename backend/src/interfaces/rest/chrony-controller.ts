@@ -205,6 +205,89 @@ export function serializeConfig(cfg: ChronyConfig): string {
   return lines.join('\n');
 }
 
+// ─── Request validation ───────────────────────────────────────────────────────
+
+export type ChronyValidation =
+  | { ok: true; config: ChronyConfig }
+  | { ok: false; error: string };
+
+/** One chrony.conf token: no whitespace, so it cannot split or add a line. */
+const TOKEN = /^\S+$/;
+/** Free text kept on one line (server options, makestep's two numbers). */
+const ONE_LINE = /^[^\r\n]*$/;
+
+/**
+ * Validates a PUT /api/chrony/config body before anything is written.
+ *
+ * serializeConfig() interpolates every field straight into chrony.conf, so a
+ * missing field used to throw inside it (a 500 with a TypeError for a
+ * message) and a value carrying a newline wrote an extra directive into the
+ * host's config. Either is the caller's mistake, so it is a 400 naming the
+ * field. `preserved` is ignored here on purpose: the route always takes it
+ * from the file on disk.
+ */
+export function validateChronyConfig(body: unknown): ChronyValidation {
+  const fail = (error: string): ChronyValidation => ({ ok: false, error });
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return fail('Request body must be a chrony config object');
+  }
+  const b = body as Record<string, unknown>;
+
+  if (!Array.isArray(b.servers)) return fail('servers must be an array');
+  const servers: ChronyServer[] = [];
+  for (const [i, raw] of b.servers.entries()) {
+    const n = i + 1;
+    if (!raw || typeof raw !== 'object') return fail(`servers[${n}] must be an object`);
+    const s = raw as Record<string, unknown>;
+    if (s.type !== 'server' && s.type !== 'pool') return fail(`servers[${n}].type must be "server" or "pool"`);
+    if (typeof s.address !== 'string' || !TOKEN.test(s.address.trim())) {
+      return fail(`servers[${n}].address must be a hostname or IP address`);
+    }
+    const options = s.options ?? '';
+    if (typeof options !== 'string' || !ONE_LINE.test(options)) {
+      return fail(`servers[${n}].options must be a single line of text`);
+    }
+    servers.push({ type: s.type, address: s.address.trim(), options: options.trim() });
+  }
+
+  if (!Array.isArray(b.allowNets)) return fail('allowNets must be an array');
+  const allowNets: string[] = [];
+  for (const [i, net] of b.allowNets.entries()) {
+    if (typeof net !== 'string' || !TOKEN.test(net.trim())) {
+      return fail(`allowNets[${i + 1}] must be an address or CIDR, e.g. 10.0.0.0/8`);
+    }
+    allowNets.push(net.trim());
+  }
+
+  const stratum = b.localStratum;
+  if (typeof stratum !== 'number' || !Number.isInteger(stratum) || stratum < 1 || stratum > 15) {
+    return fail('localStratum must be a whole number from 1 to 15');
+  }
+  if (typeof b.makestep !== 'string' || !/^\s*\S+\s+\S+\s*$/.test(b.makestep)) {
+    return fail('makestep must be a threshold and a limit, e.g. "1.0 3"');
+  }
+  if (typeof b.rtcsync !== 'boolean') return fail('rtcsync must be true or false');
+  for (const key of ['driftfile', 'logdir'] as const) {
+    const v = b[key];
+    if (typeof v !== 'string' || !TOKEN.test(v.trim()) || !v.trim().startsWith('/')) {
+      return fail(`${key} must be an absolute path`);
+    }
+  }
+
+  return {
+    ok: true,
+    config: {
+      servers,
+      allowNets,
+      localStratum: stratum,
+      makestep: b.makestep.trim().split(/\s+/).join(' '),
+      rtcsync: b.rtcsync,
+      driftfile: (b.driftfile as string).trim(),
+      logdir: (b.logdir as string).trim(),
+    },
+  };
+}
+
 function parseSources(raw: string): ChronySource[] {
   const sources: ChronySource[] = [];
   for (const line of raw.split('\n')) {
@@ -336,7 +419,11 @@ export function createChronyRouter(logger: pino.Logger, auditLogger: IAuditLogge
   // PUT /api/chrony/config
   router.put('/config', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
-    const cfg  = req.body as ChronyConfig;
+    const checked = validateChronyConfig(req.body);
+    if (!checked.ok) {
+      return res.status(400).json({ success: false, error: checked.error });
+    }
+    const cfg = checked.config;
     try {
       // Unmodelled directives come from the file on disk, never from the
       // request. The Time Server page has no field for them, so a client

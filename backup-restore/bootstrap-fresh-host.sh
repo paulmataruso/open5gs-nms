@@ -425,6 +425,8 @@ if [[ -z "$FIRST_RUN_PASSWORD" ]]; then
   echo "Retrieve the generated admin password with:"
   echo "  docker logs open5gs-nms-backend 2>&1 | grep -A4 'FIRST RUN'"
 fi
+echo "Grafana's admin password (unless GF_ADMIN_PASSWORD was set in .env):"
+echo "  docker logs open5gs-monitoring-init 2>&1 | grep -A4 'GRAFANA FIRST RUN'"
 echo ""
 echo "Next: on the Backup page, upload a Full Backup archive and check"
 echo "\"This is a fresh host\" before restoring — that installs every optional"

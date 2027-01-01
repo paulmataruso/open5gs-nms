@@ -45,7 +45,7 @@ export function MmeEditor({ configs, onChange }: Props): JSX.Element {
     onChange({ ...configs, mme: { ...fullYaml, logger } });
   };
 
-  const s1apServer = mme.s1ap?.server?.[0] || { address: '10.0.1.175' };
+  const s1apServer = mme.s1ap?.server?.[0] || { address: '127.0.0.2' };
   rememberBoundAddress('mme.s1ap', s1apServer);
 
   // Both lists are optional on the document. Spreading or mapping an absent
