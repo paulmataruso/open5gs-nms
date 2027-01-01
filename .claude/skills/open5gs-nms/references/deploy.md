@@ -20,6 +20,24 @@ Ask for (do not invent) — every deployment's network is different:
     `AUTOCONFIG_OSPF_PRIORITY` (0 = never DR), `AUTOCONFIG_OSPF_ROUTER_ID`.
     Services take network+1…+10 (AMF, UPF, S1-MME, S1-U, IMS, MMSC, DNS, ePDG,
     SecGW, PSTN-ext) and the SecGW radio pool is the top /29.
+  - **L3 on one NIC** (only a management interface): add
+    `AUTOCONFIG_L3_SINGLE_NIC=true` and leave `AUTOCONFIG_TRANSIT_INTERFACE`
+    empty. OSPF runs on the management interface and peers from its existing
+    address (also the default router-id); that address is never changed, and
+    the /32s still go on dummies. The management LAN must have an OSPF router
+    willing to peer (area/hello/dead must match), and `ospf passive` must not
+    be set on that interface — the run refuses rather than editing it.
+  - **From the UI instead of `.env`**: L3 Routing page → **New Routed
+    Deployment** tab (or the Auto-Configuration page's header button): fill the
+    management interface, service subnet, single-NIC, OSPF and PLMN fields,
+    **Preview** (dry run, shows every address and the OSPF interface), then
+    **Run**. API: `POST /api/autoconfig/plan` and `POST /api/autoconfig/start`
+    with a body `{"mode":"l3","serviceSubnet":...,"singleNic":true,...}`; a
+    field left out is cleared, not read from `.env` (except MCC/MNC). A run
+    started from the UI is remembered in the manifest and the boot run then
+    skips; `POST /api/autoconfig/start` with no body goes back to `.env`.
+  - **Migrating an existing flat (L2) deployment** to routed: the
+    **Migrate Flat Deployment** tab on the same page.
   - A subnet must be **unused everywhere** — check the routing table / OSPF
     database of an existing core (`vtysh -c "show ip ospf database"`) before
     picking one.
