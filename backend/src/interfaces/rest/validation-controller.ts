@@ -354,11 +354,22 @@ export async function dockerImageExists(image: string): Promise<boolean> {
 // needs real headroom above that, not just "a few minutes". Matches this
 // project's other genuinely-slow-first-run timeouts (see nginx.conf's
 // dedicated 1800s install/uninstall regex, FRR source-build).
-export async function dockerBuild(tag: string, contextDir: string): Promise<void> {
-  await execFileAsync('docker', ['build', '-t', tag, contextDir], {
+//
+// Single-flight per tag. Stopping a session does not cancel a build already
+// under way, so a session started while a previous one was still building ran
+// a SECOND from-source build of the same image alongside the first: two
+// multi-core compiles on the host carrying the live core, for one image.
+const inflightBuilds = new Map<string, Promise<void>>();
+
+export function dockerBuild(tag: string, contextDir: string): Promise<void> {
+  const running = inflightBuilds.get(tag);
+  if (running) return running;
+  const build = execFileAsync('docker', ['build', '-t', tag, contextDir], {
     timeout: 1_800_000,
     maxBuffer: 50 * 1024 * 1024,
-  });
+  }).then(() => undefined).finally(() => { inflightBuilds.delete(tag); });
+  inflightBuilds.set(tag, build);
+  return build;
 }
 
 // ─── Config inference ──────────────────────────────────────────────────────
