@@ -28,6 +28,8 @@ import type { IAuditLogger } from '../../../domain/interfaces/audit-logger';
 import type { IpPlanApplyUseCase } from '../ip-plan-apply-usecase';
 import type { FreshHostBootstrapUseCase } from '../fresh-host-bootstrap-usecase';
 import type { DnsMigrationUseCase } from '../dns-migration-usecase';
+import type { PlmnMigrationUseCase, PhaseResult as PlmnPhaseResult } from '../plmn-migration-usecase';
+import { readAutoconfigPlmn, plmnAlreadyApplied } from '../../../domain/services/autoconfig-plmn';
 import {
   readAutoconfigEnv, buildAutoconfigContext, allocateAddresses, describePlan, netmaskToPrefix,
   AutoconfigPlan, PlanError,
@@ -157,6 +159,7 @@ export class AutoconfigOrchestrator {
     private readonly logger: pino.Logger,
     private readonly auditLogger: IAuditLogger,
     private readonly env: Record<string, string | undefined> = process.env,
+    private readonly plmnMigration?: PlmnMigrationUseCase,
   ) {}
 
   getRunState(): AutoconfigRunState { return this.state; }
@@ -828,6 +831,7 @@ export class AutoconfigOrchestrator {
     }
 
     // ── Phase 10: FQDN migration ──────────────────────────────────────────
+    let fqdnOk = false;
     this.phase('fqdn-migration');
     if (!dnsReady) {
       // Refusing is the safe outcome, not a cop-out. Every 5GC NF resolves
@@ -850,11 +854,15 @@ export class AutoconfigOrchestrator {
       const c = await this.dnsMigration.applyPhaseC(migPlan);
       if (!c.success) throw new Error(`Phase C (advertise FQDNs): ${c.error ?? c.details.join('; ')}`);
       this.done('fqdn-migration', true, 'Phases A, B and C applied');
+      fqdnOk = true;
     } catch (err) {
       this.done('fqdn-migration', false, String(err));
     }
 
-    // ── Phase 11: record it ───────────────────────────────────────────────
+    // ── Phase 11: PLMN ────────────────────────────────────────────────────
+    await this.applyTargetPlmn(dnsReady && fqdnOk);
+
+    // ── Phase 12: record it ───────────────────────────────────────────────
     this.phase('manifest');
     try {
       writeManifest(buildManifest(plan, request, this.state.phases.map(p => ({
@@ -928,6 +936,55 @@ export class AutoconfigOrchestrator {
       return /\d+\.\d+\.\d+\.\d+/.test(stdout);
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Moves the deployment onto AUTOCONFIG_MCC/AUTOCONFIG_MNC through the PLMN
+   * Migration use case -- the same phases an operator drives from the wizard,
+   * so the two cannot disagree about what a PLMN change touches. It runs last
+   * because the migration's Diameter step relies on DNS for every peer and its
+   * SBI step assumes a core already on FQDNs; before the FQDN migration it
+   * would leave the core unable to find its own peers.
+   */
+  private async applyTargetPlmn(networkReady: boolean): Promise<void> {
+    this.phase('plmn');
+    const target = readAutoconfigPlmn(this.env);
+    if (target.kind === 'unset') {
+      this.done('plmn', true, 'AUTOCONFIG_MCC/AUTOCONFIG_MNC not set; the deployment keeps its current PLMN', true);
+      return;
+    }
+    if (target.kind === 'invalid') { this.done('plmn', false, target.error); return; }
+    const live = await this.readPlmn();
+    if (plmnAlreadyApplied(live, target)) {
+      this.done('plmn', true, `Already on ${target.mcc}/${target.mnc}`, true);
+      return;
+    }
+    if (!this.plmnMigration) { this.done('plmn', false, 'PLMN migration is not available in this build'); return; }
+    if (!networkReady) {
+      this.done('plmn', false,
+        `Skipped: the move from ${live.mcc}/${live.mnc} to ${target.mcc}/${target.mnc} needs working DNS and a ` +
+        'core already on FQDNs, and the phases above did not confirm both. Fix them and re-run, or use the ' +
+        'PLMN Migration wizard.', true);
+      return;
+    }
+    try {
+      const plan = await this.plmnMigration.computeMigrationPlan(target.mcc, target.mnc);
+      await this.plmnMigration.createMigrationBackup(plan);
+      const steps: Array<[string, () => Promise<PlmnPhaseResult>]> = [
+        ['A (PLMN IDs and zones)', () => this.plmnMigration!.applyPhaseA(plan)],
+        ['B (Diameter identities)', () => this.plmnMigration!.applyPhaseB(plan)],
+        ['C (SBI FQDNs)', () => this.plmnMigration!.applyPhaseC(plan)],
+        ['D (modules)', () => this.plmnMigration!.applyPhaseD(plan)],
+        ['E (verify)', () => this.plmnMigration!.applyPhaseE(plan)],
+      ];
+      for (const [label, run] of steps) {
+        const r = await run();
+        if (!r.success) throw new Error(`Phase ${label}: ${r.error ?? r.details.join('; ')}`);
+      }
+      this.done('plmn', true, `Moved from ${live.mcc}/${live.mnc} to ${target.mcc}/${target.mnc}`);
+    } catch (err) {
+      this.done('plmn', false, `${String(err)} -- the wizard's backup of the previous state can be rolled back from the PLMN Migration page`);
     }
   }
 

@@ -728,6 +728,8 @@ async function main() {
     config.mongodbUri,
     logger,
     auditLogger,
+    process.env,
+    plmnMigrationUseCase,
   );
   const logStreamingUseCase = new LogStreamingUseCase(hostExecutor, logger);
   const dockerLogExecutor = new DockerLogExecutor(logger);
