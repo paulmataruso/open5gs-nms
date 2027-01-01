@@ -1,5 +1,6 @@
 import {
   readAutoconfigMode, readAutoconfigL3Env, resolveTransit, planL3, l3Conflicts, l3OspfStanza,
+  effectiveTransitInterface, l3RequestOf,
   L3_DUMMY_NAMES, L3_SECGW_POOL_DUMMY, type L3Plan, type AutoconfigL3Env, type L3HostFacts, type TransitFacts,
 } from '../autoconfig-l3';
 import { AUTOCONFIG_SERVICES } from '../autoconfig-plan';
@@ -330,5 +331,85 @@ describe('l3OspfStanza — exactly the routed statements, and nothing that adver
 
   it('never names a UE pool', () => {
     expect(lines.join('\n')).not.toMatch(/10\.4[56]\./);
+  });
+});
+
+describe('single-NIC mode (AUTOCONFIG_L3_SINGLE_NIC=true)', () => {
+  const MGMT: TransitFacts = { interfaceName: 'ens18', address: '172.16.0.50', prefix: 24, bindAddress: false };
+  const single = (over: Record<string, string> = {}): AutoconfigL3Env =>
+    env({ AUTOCONFIG_TRANSIT_INTERFACE: '', AUTOCONFIG_L3_SINGLE_NIC: 'true', ...over });
+
+  it('is off unless asked for, so the management NIC as transit is still refused by default', () => {
+    expect(readAutoconfigL3Env({}).singleNic).toBe(false);
+    const r = planL3(env({ AUTOCONFIG_TRANSIT_INTERFACE: 'ens18' }), MGMT, 'ens18');
+    expect(r.ok).toBe(false);
+  });
+
+  it('treats an empty transit interface as the management interface', () => {
+    expect(effectiveTransitInterface(single(), 'ens18')).toBe('ens18');
+    expect(effectiveTransitInterface(env({ AUTOCONFIG_TRANSIT_INTERFACE: '' }), 'ens18')).toBeNull();
+  });
+
+  it('plans OSPF on the management interface, with the router-id defaulting to its address', () => {
+    const r = planL3(single(), MGMT, 'ens18');
+    if (!r.ok) throw new Error(JSON.stringify(r.errors));
+    expect(r.plan.l3.singleNic).toBe(true);
+    expect(r.plan.l3.transit).toMatchObject({ interfaceName: 'ens18', address: '172.16.0.50', network: '172.16.0.0/24', bindAddress: false });
+    expect(r.plan.l3.ospf).toEqual({ routerId: '172.16.0.50', area: '0', priority: 0 });
+    expect(l3RequestOf(r.plan).singleNic).toBe(true);
+  });
+
+  it('puts every service address on a dummy and adds nothing to the management NIC', () => {
+    const r = planL3(single(), MGMT, 'ens18');
+    if (!r.ok) throw new Error('plan failed');
+    expect(r.plan.l3.interfaces.every(i => i.name.startsWith('dummy-'))).toBe(true);
+    expect(r.plan.l3.interfaces.some(i => i.name === 'ens18')).toBe(false);
+    expect(r.plan.allAddresses).not.toContain('172.16.0.50');
+    const stanza = l3OspfStanza(r.plan);
+    expect(stanza).toContain('interface ens18');
+    expect(stanza).toContain(' ip ospf priority 0');
+    expect(stanza).toContain(' network 172.16.0.0/24 area 0');
+  });
+
+  it('refuses a transit interface other than the management one', () => {
+    const r = planL3(single({ AUTOCONFIG_TRANSIT_INTERFACE: 'ens19' }), { ...MGMT, interfaceName: 'ens19' }, 'ens18');
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors.map(e => e.field)).toContain('AUTOCONFIG_TRANSIT_INTERFACE');
+  });
+
+  it('refuses a plan that would bind an address on the management NIC', () => {
+    const r = planL3(single(), { ...MGMT, bindAddress: true }, 'ens18');
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors.map(e => e.field)).toContain('AUTOCONFIG_TRANSIT_ADDRESS');
+  });
+
+  it('refuses a service subnet overlapping the management LAN', () => {
+    expect(planL3(single({ AUTOCONFIG_SERVICE_SUBNET: '172.16.0.0/24' }), MGMT, 'ens18').ok).toBe(false);
+  });
+
+  describe('resolveTransit', () => {
+    const e = (addr = ''): AutoconfigL3Env => ({ ...single({ AUTOCONFIG_TRANSIT_ADDRESS: addr }), transitInterface: 'ens18' });
+    it('peers from the management address as it is, never binding', () => {
+      const r = resolveTransit(e(), [{ ip: '172.16.0.50', prefix: 24 }]);
+      expect(r).toEqual({ ok: true, transit: { interfaceName: 'ens18', address: '172.16.0.50', prefix: 24, bindAddress: false } });
+    });
+    it('never binds even when an address is given for an address-less interface', () => {
+      expect(resolveTransit(e('172.16.0.50/24'), []).ok).toBe(false);
+    });
+    it('refuses an address the management NIC does not have', () => {
+      expect(resolveTransit(e('172.16.0.99/24'), [{ ip: '172.16.0.50', prefix: 24 }]).ok).toBe(false);
+    });
+    it('takes the named one when the management NIC has several', () => {
+      const r = resolveTransit(e('172.16.0.51/24'), [{ ip: '172.16.0.50', prefix: 24 }, { ip: '172.16.0.51', prefix: 24 }]);
+      expect(r.ok && r.transit).toMatchObject({ address: '172.16.0.51', bindAddress: false });
+    });
+    it('refuses to guess between several', () => {
+      expect(resolveTransit(e(), [{ ip: '172.16.0.50', prefix: 24 }, { ip: '172.16.0.51', prefix: 24 }]).ok).toBe(false);
+    });
+  });
+
+  it('leaves two-NIC requests without a singleNic key, so existing manifests still compare equal', () => {
+    expect('singleNic' in l3RequestOf(plan())).toBe(false);
+    expect(plan().l3.singleNic).toBeUndefined();
   });
 });

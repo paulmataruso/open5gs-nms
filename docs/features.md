@@ -850,6 +850,53 @@ prefixes. A changed subnet in l3 withdraws the prefixes the old plan advertised.
 `GET /api/autoconfig/plan` previews all of it — interfaces, /32s, the OSPF statements, any
 conflicts, and whether FRR would be changed live or set up fresh. It only reads the host.
 
+#### One NIC: OSPF on the management interface
+
+A host with a single network interface can still run the routed design. Set
+`AUTOCONFIG_L3_SINGLE_NIC=true` and leave `AUTOCONFIG_TRANSIT_INTERFACE` empty:
+
+```bash
+AUTOCONFIG_MODE=l3
+AUTOCONFIG_SERVICE_SUBNET=10.0.75.0/24
+AUTOCONFIG_L3_SINGLE_NIC=true
+```
+
+OSPF then runs on the management interface and peers from the address it already has,
+which is also the default router-id. The management interface keeps exactly that one
+address: nothing is added to it, and the run never configures, persists or removes an
+address there (it refuses outright if a plan would). The service /32s and the SecGW pool
+still live on their dummy interfaces and are advertised exactly as above, with the
+management network as the transit network. An earlier flat-mode run's secondary addresses
+on that interface are released and are never mistaken for the management address.
+
+The management LAN becomes an OSPF segment, so the router on it needs OSPF on the same
+area and mask. The default priority of 0 keeps this host from ever becoming the DR there.
+If the running router already has the management interface marked `ip ospf passive`, the
+run refuses rather than changing it, since no adjacency could form. Without the setting,
+naming the management interface as the transit is still refused.
+
+#### Starting a routed deployment from the L3 Routing page
+
+The L3 Routing page's **New routed deployment** tab runs the same thing without editing
+`.env`. It needs no flat (L2) stage first and moves nothing: pick the management interface
+(pre-filled with the one owning the default route), give it the service subnet, and
+optionally the OSPF area, priority, router-id and the PLMN. **Preview** shows which service
+gets which /32, the SecGW pool, the OSPF interface and router-id, and anything that would
+block the run; **Run** starts it and follows its progress. One NIC is the default on that
+page; a separate transit interface can be chosen instead.
+
+The page's settings apply to that run only and are recorded in the manifest, so the page
+offers them again next time. `.env` is not changed, and a deployment configured from the
+page is not re-planned from `.env` on a later boot; `POST /api/autoconfig/start` with no
+body goes back to the `.env` settings. Both `POST /api/autoconfig/plan` and
+`POST /api/autoconfig/start` take the same JSON body (`mode: "l3"`, `serviceSubnet`,
+`managementInterface`, `singleNic`, `transitInterface`, `transitAddress`, `ospfArea`,
+`ospfPriority`, `ospfRouterId`, `mcc`, `mnc`) and reject an unknown field or invalid value
+with a 400.
+
+The FRR page's migration wizard is still there, as **Migrate an existing flat deployment**,
+for a host whose services already sit on one flat interface.
+
 ## Real-Time Logging
 
 Stream logs from Open5GS services, Docker containers, GenieACS, and FRR in real-time, plus a classified "Major Events" view and forwarding to an external syslog server.

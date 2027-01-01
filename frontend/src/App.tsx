@@ -118,7 +118,7 @@ function App(): JSX.Element {
       case 'logs':
         return <LogsPage />;
       case 'auto-config':
-        return <AutoConfigPage />;
+        return <AutoConfigPage onNavigate={navigate} />;
       case 'radio-config':
         return <RadioProvisioningPage onNavigate={navigate} />;
       case 'rf-planning':

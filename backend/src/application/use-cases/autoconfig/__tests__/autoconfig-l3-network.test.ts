@@ -266,3 +266,131 @@ describe('manifest pinning and re-run idempotence', () => {
     expect(canSkipBootRun(m, l3RequestFromEnv(ENV, m), 'ens18').skip).toBe(false);
   });
 });
+
+describe('single-NIC mode — OSPF on the management interface, which is never re-addressed', () => {
+  const SINGLE = {
+    AUTOCONFIG_ENABLED: 'true',
+    AUTOCONFIG_MODE: 'l3',
+    AUTOCONFIG_SERVICE_SUBNET: '10.0.75.0/24',
+    AUTOCONFIG_L3_SINGLE_NIC: 'true',
+  };
+  // The management NIC, its default route, nothing else.
+  const ONE_NIC: L3HostFacts = {
+    addresses: [{ iface: 'ens18', ip: '172.16.0.50', prefix: 24 }],
+    routes: [{ dst: 'default', gateway: '172.16.0.1', dev: 'ens18' }, { dst: '172.16.0.0/24', dev: 'ens18' }],
+    ospfRoutes: null,
+  };
+  const MGMT_WRITES = ['probeTransit', 'bindTransit', 'persistTransit'];
+  const touchesMgmt = (rec: Recorded): Recorded['calls'] =>
+    rec.calls.filter(c => MGMT_WRITES.includes(c[0]) || (c[0] === 'createDummy' && c[1] === 'ens18') || (c[0] === 'deleteDummy' && c[1] === 'ens18'));
+
+  it('previews OSPF over the management NIC, peering from its own address', async () => {
+    const p = await previewL3(SINGLE, readPort(ONE_NIC).port);
+    expect(p.ok).toBe(true);
+    expect(p.transitWillBeConfigured).toBe(false);
+    expect(p.plan?.l3.transit).toMatchObject({ interfaceName: 'ens18', address: '172.16.0.50', bindAddress: false });
+    expect(p.plan?.l3.ospf.routerId).toBe('172.16.0.50');
+    expect(p.ospf?.stanza).toContain(' network 172.16.0.0/24 area 0');
+    expect(p.ospf?.stanza).toContain(' network 10.0.75.1/32 area 0');
+  });
+
+  it('a run never probes, binds, persists or removes an address on the management NIC', async () => {
+    const { port, rec } = writePort(ONE_NIC);
+    const out = await prepareL3Network(SINGLE, port, mk);
+    expect(out.phases.every(p => p.ok)).toBe(true);
+    expect(touchesMgmt(rec)).toEqual([]);
+    expect(names(rec, 'createDummy')).toHaveLength(11);
+    expect(names(rec, 'createDummy').every(c => String(c[1]).startsWith('dummy-'))).toBe(true);
+    expect(out.phases.find(p => p.name === 'transit')?.detail).toMatch(/single NIC/);
+    expect(rec.manifests[0].request.l3?.singleNic).toBe(true);
+    expect(rec.manifests[0].request.l3?.transitInterface).toBe('ens18');
+  });
+
+  it('refuses, before touching anything, a plan that would configure the management NIC', async () => {
+    // An address-less management interface cannot happen on a host reached
+    // over it; if it ever reads that way, the run stops rather than binding.
+    const { port, rec } = writePort({ ...ONE_NIC, addresses: [] });
+    const out = await prepareL3Network({ ...SINGLE, AUTOCONFIG_TRANSIT_ADDRESS: '172.16.0.50/24' }, port, mk);
+    expect(out.plan).toBeNull();
+    expect(rec.calls).toEqual([]);
+  });
+
+  it('a re-run after a successful first run is pinned and touches nothing', async () => {
+    const first = writePort(ONE_NIC);
+    const out1 = await prepareL3Network(SINGLE, first.port, mk);
+    const m = { ...first.rec.manifests[0], phases: [{ name: 'manifest', ok: true }] };
+    const after: L3HostFacts = {
+      ...ONE_NIC,
+      addresses: [...ONE_NIC.addresses, ...(out1.plan?.l3.interfaces ?? []).map(i => ({ iface: i.name, ip: i.ip, prefix: i.prefix }))],
+    };
+    const { port, rec } = writePort(after, m, { persisted: true });
+    const out = await prepareL3Network(SINGLE, port, mk);
+    expect(out.phases.find(p => p.name === 'allocate')?.detail).toMatch(/Reused/);
+    expect(names(rec, 'createDummy')).toEqual([]);
+    expect(touchesMgmt(rec)).toEqual([]);
+    expect(canSkipBootRun(m, l3RequestFromEnv(SINGLE, m), 'ens18').skip).toBe(true);
+  });
+
+  const l2With = (allAddresses: string[]): AutoconfigManifest => ({
+    rev: 1, appliedAt: 'x', interfaceName: 'ens18', prefix: 24, gateway: '172.16.0.1',
+    request: { startIp: '172.16.0.100', gateway: '172.16.0.1', prefix: 24, secgwPoolSize: 8 },
+    services: [{ key: 'amfNgap', label: 'AMF', fqdnLabel: 'amf', ip: '172.16.0.101' }],
+    secgwPool: [], secgwPoolCidr: '', allAddresses, skipped: [], phases: [{ name: 'manifest', ok: true }],
+  });
+  const withSecondaries: L3HostFacts = {
+    ...ONE_NIC,
+    addresses: [...ONE_NIC.addresses, { iface: 'ens18', ip: '172.16.0.101', prefix: 24 }, { iface: 'ens18', ip: '172.16.0.102', prefix: 24 }],
+  };
+
+  it('an earlier flat run\'s secondaries are released and never picked as the peering address', async () => {
+    const released: string[][] = [];
+    const { port } = writePort(withSecondaries, l2With(['172.16.0.101', '172.16.0.102']));
+    port.releaseL2 = m => { released.push([...m.allAddresses]); return Promise.resolve(m.allAddresses.length); };
+    const out = await prepareL3Network(SINGLE, port, mk);
+    expect(out.plan?.l3.transit.address).toBe('172.16.0.50');
+    expect(released).toEqual([['172.16.0.101', '172.16.0.102']]);
+  });
+
+  it('even a manifest that wrongly lists the management address never gets it released', async () => {
+    const released: string[][] = [];
+    const { port } = writePort(withSecondaries, l2With(['172.16.0.101', '172.16.0.102', '172.16.0.50']));
+    port.releaseL2 = m => { released.push([...m.allAddresses]); return Promise.resolve(m.allAddresses.length); };
+    const out = await prepareL3Network({ ...SINGLE, AUTOCONFIG_TRANSIT_ADDRESS: '172.16.0.50/24' }, port, mk);
+    expect(out.plan?.l3.transit.address).toBe('172.16.0.50');
+    expect(released).toEqual([['172.16.0.101', '172.16.0.102']]);
+  });
+
+  it('never inherits a "this run configured the transit address" record onto the management interface', async () => {
+    // A previous manifest claiming it bound this very address on this very
+    // interface (a stale two-NIC record, or a hand-edited one) must not make
+    // single-NIC mode persist a netplan file for the management NIC.
+    const first = writePort(ONE_NIC);
+    await prepareL3Network(SINGLE, first.port, mk);
+    const m0 = first.rec.manifests[0];
+    const stale: AutoconfigManifest = {
+      ...m0, request: { ...m0.request, l3: { ...m0.request.l3!, serviceSubnet: '10.0.99.0/24' } },
+      l3: { ...m0.l3!, transit: { ...m0.l3!.transit, bindAddress: true } },
+    };
+    const { port, rec } = writePort(ONE_NIC, stale);
+    const out = await prepareL3Network(SINGLE, port, mk);
+    expect(out.plan).not.toBeNull();
+    expect(out.plan?.l3.transit.bindAddress).toBe(false);
+    expect(touchesMgmt(rec)).toEqual([]);
+  });
+
+  it('switching single-NIC to two-NIC (or back) is a change of plan, even if nothing else differs', async () => {
+    const first = writePort(ONE_NIC);
+    await prepareL3Network(SINGLE, first.port, mk);
+    const m = first.rec.manifests[0];
+    const twoNic = { ...m.request.l3! };
+    delete twoNic.singleNic;
+    expect(canReuseManifest(m, { ...m.request, l3: twoNic }, 'ens18')).toEqual(
+      { reuse: false, reason: 'L3 setting singleNic changed: true -> undefined' });
+  });
+
+  it('two-NIC mode still refuses the management interface as the transit', async () => {
+    const r = await resolveL3({ ...ENV, AUTOCONFIG_TRANSIT_INTERFACE: 'ens18', AUTOCONFIG_TRANSIT_ADDRESS: '' }, readPort(FRESH_FACTS).port);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors.join()).toMatch(/management interface/);
+  });
+});
