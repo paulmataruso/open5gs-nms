@@ -32,8 +32,8 @@ export async function waitForStableActive(
   probe: () => Promise<boolean>,
   opts: StableActiveOptions,
 ): Promise<boolean> {
-  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
-  const now = opts.now ?? (() => Date.now());
+  const sleep = opts.sleep ?? ((ms: number): Promise<void> => new Promise<void>(r => setTimeout(r, ms)));
+  const now = opts.now ?? ((): number => Date.now());
   const deadline = now() + opts.timeoutMs;
   let activeSince: number | null = null;
 

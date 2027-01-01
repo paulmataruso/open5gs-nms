@@ -142,7 +142,7 @@ describe('Phase D — SecGW', () => {
     const r = await uc.applyPhaseD(PLAN);
     expect(secgw.configureSecgw).toHaveBeenCalledWith({ gatewayIp: '10.0.75.20', interfaceMode: 'dummy', poolCidr: '10.0.75.200/29' });
     expect(secgw.writeRadioConfFile).toHaveBeenCalledTimes(1);
-    expect(secgw.writeRadioConfFile.mock.calls[0][0]).toEqual({ id: 'r1', status: 'active' });
+    expect(secgw.writeRadioConfFile).toHaveBeenCalledWith({ id: 'r1', status: 'active' }, expect.anything());
     expect(host.executeCommand).toHaveBeenCalledWith('swanctl', ['--load-all'], 15000);
     expect(r.success).toBe(true);
     expect(r.details.join(' ')).toContain(`${OLD_SECGW} -> ${NEW_SECGW}`);

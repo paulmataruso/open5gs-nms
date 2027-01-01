@@ -6,7 +6,7 @@ function harness(states: boolean[]): { probe: () => Promise<boolean>; sleep: (ms
   let i = 0;
   return {
     probe: () => Promise.resolve(states[Math.min(i++, states.length - 1)]),
-    sleep: (ms: number) => { t += ms; return Promise.resolve(); },
+    sleep: (ms: number): Promise<void> => { t += ms; return Promise.resolve(); },
     now: () => t,
     calls: () => i,
   };
