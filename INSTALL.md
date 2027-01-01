@@ -499,6 +499,20 @@ Expected output:
 > docker logs open5gs-nms-backend 2>&1 | grep -A4 "FIRST RUN"
 > ```
 
+### Grafana Login
+
+Grafana (`http://YOUR_SERVER_IP:3000`) has its own `admin` account.
+
+**If you set `GF_ADMIN_PASSWORD` in your `.env`:** log in with that password.
+
+**If you left it empty:** a random password is generated on the first start and printed once:
+
+```bash
+docker logs open5gs-monitoring-init 2>&1 | grep -A4 "GRAFANA FIRST RUN"
+```
+
+It is also stored in `monitoring/grafana_data/.nms-admin-password`. Grafana applies this password only when it first creates its database, so changing `GF_ADMIN_PASSWORD` later has no effect on a running deployment — change the password in Grafana itself instead.
+
 ### Access the Web Interface
 
 Open your browser and navigate to:
