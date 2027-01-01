@@ -167,9 +167,12 @@ describe('auto-migrate.sh exit-status contract', () => {
   let tmp: string;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ec-auto-')); });
   afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  // EC_STACK_FILE points at a file that does not exist: a legacy host has no
+  // stack.json, and every test below must hold there (the dev host this suite
+  // often runs on is itself marked EasyCore, which hid a real defect).
   const run = (...args: string[]): SpawnSyncReturns<string> => spawnSync('bash', [path.join(EC, 'auto-migrate.sh'), ...args], {
     encoding: 'utf-8',
-    env: { ...process.env, EC_STATE_DIR: path.join(tmp, 'state'), EC_LOCK: path.join(tmp, 'lock'), EC_STAGE_ROOT: path.join(tmp, 'stage') },
+    env: { ...process.env, EC_STATE_DIR: path.join(tmp, 'state'), EC_LOCK: path.join(tmp, 'lock'), EC_STAGE_ROOT: path.join(tmp, 'stage'), EC_STACK_FILE: path.join(tmp, 'no-stack.json') },
   });
 
   it('refuses a cutover with exit 10 (nothing stopped) and records it in <state>/cutover.exit', () => {
@@ -185,6 +188,17 @@ describe('auto-migrate.sh exit-status contract', () => {
     const r = run('detect');
     expect(r.status).toBe(0);
     for (const k of ['stack', 'core', 'kamailio', 'pyhss', 'vowifi']) expect(r.stdout).toMatch(new RegExp(`^${k}=`, 'm'));
+  });
+
+  it('detect succeeds on a host with no stack.json (every legacy host), reporting legacy', () => {
+    const r = run('detect');
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/^stack=legacy$/m);
+  });
+
+  it('detect reads stack.json when it says easycore', () => {
+    fs.writeFileSync(path.join(tmp, 'no-stack.json'), '{\n  "stack": "easycore"\n}\n');
+    expect(run('detect').stdout).toMatch(/^stack=easycore$/m);
   });
 
   it('rejects an unknown phase', () => {

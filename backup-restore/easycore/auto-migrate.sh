@@ -26,6 +26,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 STATE_DIR=${EC_STATE_DIR:-/var/lib/open5gs-nms/easycore-migrate}
 STAGE_ROOT=${EC_STAGE_ROOT:-/opt/easycore-stage}
 LOCK=${EC_LOCK:-/run/lock/open5gs-nms-easycore-migrate.lock}
+STACK_FILE=${EC_STACK_FILE:-/etc/open5gs-nms/stack.json}
 # shellcheck source=pins.env
 . "$here/pins.env"
 
@@ -45,8 +46,12 @@ detect() {
 	[ -x /opt/vectorcore/epdg/bin/epdg ] && vowifi=1
 	core=0
 	[ -x /usr/bin/open5gs-nrfd ] && core=1
+	# An if, not `grep && stack=easycore`: as the function's last command that
+	# list returns grep's status, and a legacy host has no stack.json at all
+	# (grep exits 2), so under set -e every phase died in detect with exit 2
+	# on exactly the hosts this script exists to migrate.
 	stack=legacy
-	grep -qE '"stack"[[:space:]]*:[[:space:]]*"easycore"' /etc/open5gs-nms/stack.json 2>/dev/null && stack=easycore
+	if grep -qE '"stack"[[:space:]]*:[[:space:]]*"easycore"' "$STACK_FILE" 2>/dev/null; then stack=easycore; fi
 }
 
 # A stage is usable only when it was built from exactly the pinned commit.
