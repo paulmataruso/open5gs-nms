@@ -1101,10 +1101,13 @@ export function DashboardPage(): JSX.Element {
                   : 'stock Open5GS'}
               </span>
             )}
-            {coreStack?.stack === 'legacy' && coreStack.migration?.job && (() => {
+            {coreStack?.migration?.job && (() => {
               const job = coreStack.migration.job;
+              // 'deploying' runs with stack.json already saying easycore, so the
+              // busy phases show whatever the stack; failed/waiting only matter
+              // on a host still on the stock core.
               const busy = ['staging', 'cutover', 'deploying', 'rolling-back'].includes(job.phase);
-              if (!busy && job.phase !== 'failed' && job.phase !== 'waiting') return null;
+              if (!busy && !(coreStack.stack === 'legacy' && (job.phase === 'failed' || job.phase === 'waiting'))) return null;
               const text = busy ? `migrating to EasyCore (${job.phase})`
                 : job.phase === 'waiting' ? 'EasyCore migration waiting'
                 : `EasyCore migration failed${job.failure?.rolledBack ? ', rolled back' : ''}`;
