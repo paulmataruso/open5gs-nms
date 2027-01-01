@@ -5,6 +5,7 @@
 #   1. Hands the two data directories to the users the images run as.
 #   2. Makes sure Grafana has an admin password file to read
 #      (GF_SECURITY_ADMIN_PASSWORD__FILE in docker-compose.yml).
+#   3. Seeds Prometheus's generated scrape config (see below).
 #
 # The admin password:
 #   - GF_ADMIN_PASSWORD set in .env  -> that value is used.
@@ -62,6 +63,40 @@ else
   echo "  Password : $generated"
   echo "  Change this password after first login!"
   echo "════════════════════════════════════════════════════"
+fi
+
+# ── Prometheus scrape config ──────────────────────────────────────────
+# Prometheus reads generated/prometheus.yml, which the backend regenerates on
+# every start and every Apply Config. It is git-ignored: the backend used to
+# rewrite the TRACKED monitoring/prometheus.yml, which left every deployment
+# with a modified file in `git status`, and a later `git pull` that changed
+# that file would have been refused.
+#
+#   - No generated file yet: seed it from monitoring/prometheus.yml. On a
+#     host upgrading from a release that wrote that file, it holds the live
+#     scrape config, including any job the operator added by hand, so
+#     nothing is lost. On a fresh host it is the shipped copy.
+#   - Then put monitoring/prometheus.yml back to the shipped copy
+#     (prometheus.template.yml, byte-identical to it), so the working tree is
+#     clean. The tracked file is kept, unchanged, so the `git pull` that brings
+#     this release can never conflict on it.
+MONITORING_DIR="${MONITORING_DIR:-/monitoring}"
+if [ -d "$MONITORING_DIR" ]; then
+  LEGACY="$MONITORING_DIR/prometheus.yml"
+  TEMPLATE="$MONITORING_DIR/prometheus.template.yml"
+  GENERATED="$MONITORING_DIR/generated/prometheus.yml"
+  mkdir -p "$MONITORING_DIR/generated"
+  if [ ! -s "$GENERATED" ]; then
+    if [ -s "$LEGACY" ]; then src="$LEGACY"; else src="$TEMPLATE"; fi
+    cp "$src" "$GENERATED.tmp"
+    chmod 644 "$GENERATED.tmp"
+    mv "$GENERATED.tmp" "$GENERATED"
+    echo "Prometheus config: seeded generated/prometheus.yml from $(basename "$src")"
+  fi
+  if [ -s "$TEMPLATE" ] && [ -f "$LEGACY" ] && ! cmp -s "$TEMPLATE" "$LEGACY"; then
+    cat "$TEMPLATE" > "$LEGACY"
+    echo "Prometheus config: restored the shipped prometheus.yml"
+  fi
 fi
 
 if [ "${SKIP_CHOWN:-0}" != "1" ]; then

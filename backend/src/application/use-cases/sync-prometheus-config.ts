@@ -49,6 +49,12 @@ export class SyncPrometheusConfigUseCase {
     // Traffic History's own /metrics endpoint — scraped alongside the NFs so
     // it survives every regeneration of this file, not just NF metrics.
     private readonly backendMetricsPort: number,
+    // Read when the config file itself does not exist yet: the tracked
+    // monitoring/prometheus.yml, which older releases wrote the live config
+    // into. monitoring-init normally seeds the generated file from it first,
+    // but the backend does not wait for monitoring-init, and writing the
+    // generated file from nothing would drop the operator's own jobs.
+    private readonly seedConfigPath?: string,
   ) {}
 
   /**
@@ -224,13 +230,14 @@ export class SyncPrometheusConfigUseCase {
       // 2. Build the new prometheus.yml content, merging over what's there
       //    now so operator-owned jobs and global settings survive.
       const absPathForRead = path.resolve(this.prometheusConfigPath);
-      const existing = await fs.readFile(absPathForRead, 'utf-8').catch(() => '');
+      const existing = await readExistingConfig(absPathForRead, this.seedConfigPath);
       const content = this.buildPrometheusYml(targets, pyhssMetricsInstalled, vectorcoreSmscInstalled, vectorcoreMmscInstalled, existing);
 
       // 3. Write the file — overwrite in place so Prometheus reload picks it up correctly
       // NOTE: atomic rename (write tmp + rename) creates a new inode which confuses
       // Prometheus on Linux bind mounts. Direct overwrite keeps the same inode.
       const absPath = path.resolve(this.prometheusConfigPath);
+      await fs.mkdir(path.dirname(absPath), { recursive: true });
       await fs.writeFile(absPath, content, 'utf-8');
       this.logger.info({ path: absPath }, 'prometheus.yml written');
 
@@ -254,6 +261,16 @@ export class SyncPrometheusConfigUseCase {
       return { reloaded: false, error: msg };
     }
   }
+}
+
+/**
+ * The config to merge over: the file itself, or -- only while it does not
+ * exist yet -- the seed (see the constructor's seedConfigPath).
+ */
+export async function readExistingConfig(configPath: string, seedPath?: string): Promise<string> {
+  const own = await fs.readFile(configPath, 'utf-8').catch(() => '');
+  if (own.trim() || !seedPath) return own;
+  return fs.readFile(path.resolve(seedPath), 'utf-8').catch(() => '');
 }
 
 /** Indentation width of a line, or null for a blank/comment-only line. */

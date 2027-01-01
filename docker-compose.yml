@@ -108,7 +108,8 @@ services:
       - FIRST_RUN_PASSWORD=${FIRST_RUN_PASSWORD:-}
       - COOKIE_SECURE=${COOKIE_SECURE:-false}
       # Prometheus sync
-      - PROMETHEUS_CONFIG_PATH=/app/monitoring/prometheus.yml
+      # Generated and git-ignored; monitoring-init seeds it (see monitoring-init.sh)
+      - PROMETHEUS_CONFIG_PATH=/app/monitoring/generated/prometheus.yml
       - PROMETHEUS_PORT=${PROMETHEUS_PORT:-9099}
       # Simlessly eSIM RSP API — get these from the Developer module on your
       # Simlessly account and set them in a .env file (never commit real values)
@@ -289,6 +290,8 @@ services:
       - ./monitoring/prometheus_data:/prometheus_data
       - ./monitoring/grafana_data:/grafana_data
       - ./monitoring/monitoring-init.sh:/monitoring-init.sh:ro
+      # Seeds generated/prometheus.yml and restores the shipped prometheus.yml
+      - ./monitoring:/monitoring
 
   prometheus:
     image: prom/prometheus:latest
@@ -300,7 +303,7 @@ services:
       monitoring-init:
         condition: service_completed_successfully
     command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--config.file=/etc/prometheus/generated/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
       - '--storage.tsdb.retention.time=30d'
       - '--web.listen-address=0.0.0.0:${PROMETHEUS_PORT:-9099}'

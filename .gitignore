@@ -64,6 +64,9 @@ monitoring/prometheus_data/*
 !monitoring/prometheus_data/.gitkeep
 monitoring/grafana_data/*
 !monitoring/grafana_data/.gitkeep
+# Prometheus scrape config the NMS generates (monitoring-init seeds it)
+monitoring/generated/*
+!monitoring/generated/.gitkeep
 
 # GenieACS runtime data
 genieacs/logs/*

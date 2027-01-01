@@ -3,6 +3,7 @@ import { createCellBroadcastRouters } from './interfaces/rest/cell-broadcast-con
 import { createImsAudioLookup } from './application/use-cases/ue-ims-audio';
 import express from 'express';
 import cors from 'cors';
+import * as path from 'path';
 import helmet from 'helmet';
 import compression from 'compression';
 import { WebSocketServer } from 'ws';
@@ -534,6 +535,8 @@ async function main() {
     config.prometheusUrl,
     logger,
     config.port,
+    // The tracked file older releases wrote the live config into.
+    path.join(path.dirname(path.dirname(config.prometheusConfigPath)), 'prometheus.yml'),
   );
 
   // Regenerate prometheus.yml on every startup, not just on "Apply Config".
