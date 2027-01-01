@@ -136,3 +136,38 @@ export function unbindableAddressMessage(
     `(the L3 Routing page's dummy interfaces are how this deployment does it).`
   );
 }
+
+/**
+ * SGW-U (S1-U) and UPF (N3) both bind GTP-U on UDP 2152 -- the port is fixed by
+ * 3GPP and neither NF can be moved off it -- so they can never share an
+ * address. Given one, the second NF to start fails its bind
+ * (`socket bind(2) [x]:2152 failed (98:Address already in use)`) and aborts,
+ * taking either all 4G or all 5G user plane with it.
+ *
+ * This is the normal situation on a fresh single-address host: the wizard asks
+ * for both, and the only address on offer is the host's one. Found on a fresh
+ * EasyCore host, 2027-01-01. A wildcard on either side collides with anything.
+ *
+ * Returns a refusal message, or null when the pair can coexist.
+ */
+export function gtpuPortConflictMessage(input: PreflightInput, hostAddresses: string[] = []): string | null {
+  if (input.applyInterfaces === false) return null;
+  const sgwu = (input.sgwuGtpIP ?? '').trim();
+  const upf = (input.upfGtpIP ?? '').trim();
+  if (!sgwu || !upf) return null;
+  const wildcard = (a: string) => a === '0.0.0.0' || a === '::';
+  if (sgwu !== upf && !wildcard(sgwu) && !wildcard(upf)) return null;
+  const spare = hostAddresses.filter(a => a !== sgwu && a !== upf && /^\d+\.\d+\.\d+\.\d+$/.test(a)
+    && !/^127\./.test(a) && !/^169\.254\./.test(a));
+  return (
+    `Not applied: SGW-U GTP-U (${sgwu}) and UPF GTP-U (${upf}) would both bind UDP port 2152 on the same ` +
+    `address. GTP-U cannot use any other port, so whichever NF starts second would fail to bind and abort, ` +
+    `taking all of 4G or all of 5G user plane down with it. Give them two different addresses` +
+    (spare.length > 0
+      ? ` — this host also holds ${spare.join(', ')}.`
+      : ` — this host has only one usable address, so add a second one to the interface first ` +
+        `(for example a netplan "addresses:" entry), or let .env Auto-Configuration allocate and bind one.`) +
+    ` If you only need one generation, point the unused NF's GTP-U at its loopback default ` +
+    `(127.0.0.6 for SGW-U, 127.0.0.7 for UPF).`
+  );
+}

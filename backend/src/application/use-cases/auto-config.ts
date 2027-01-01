@@ -5,7 +5,7 @@ import {
   planUeNatRules, ueNatRuleArgs, UeNatPool,
 } from './host-tuning';
 import {
-  parseHostAddresses, findUnbindableAddresses, unbindableAddressMessage,
+  parseHostAddresses, findUnbindableAddresses, unbindableAddressMessage, gtpuPortConflictMessage,
 } from './auto-config-preflight';
 import { IHostExecutor } from '../../domain/interfaces/host-executor';
 import { IConfigRepository, AllConfigs } from '../../domain/interfaces/config-repository';
@@ -706,6 +706,21 @@ export class AutoConfigUseCase {
       const addrProbe = await this.hostExecutor.executeCommand('ip', ['-o', 'addr', 'show']);
       if (addrProbe.exitCode === 0) {
         const hostAddresses = parseHostAddresses(addrProbe.stdout);
+        const gtpuConflict = gtpuPortConflictMessage(input, hostAddresses);
+        if (gtpuConflict) {
+          this.logger.warn({ sgwuGtpIP: input.sgwuGtpIP, upfGtpIP: input.upfGtpIP }, 'Auto-config refused: GTP-U port conflict');
+          await this.auditLogger.log({
+            user, action: 'config_apply', target: 'auto_config',
+            details: `Auto-configuration refused — SGW-U and UPF GTP-U share ${input.sgwuGtpIP}:2152`,
+            success: false,
+          });
+          return {
+            success: false,
+            message: gtpuConflict,
+            updatedFiles: [],
+            errors: [`SGW-U GTP-U and UPF GTP-U cannot share ${input.sgwuGtpIP}: both bind UDP 2152`],
+          };
+        }
         const unbindable = findUnbindableAddresses(input, hostAddresses);
         if (unbindable.length > 0) {
           const message = unbindableAddressMessage(unbindable, hostAddresses);
