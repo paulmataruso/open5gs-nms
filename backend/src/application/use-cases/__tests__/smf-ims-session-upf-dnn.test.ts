@@ -69,7 +69,7 @@ smf:
 `;
 
 describe('updateSmfImsSession with a per-UPF dnn route', () => {
-  const out = () => updateSmfImsSession(USER_CONFIG, '10.46.0.1');
+  const out = (): string => updateSmfImsSession(USER_CONFIG, '10.46.0.1');
 
   it('produces valid YAML', () => {
     expect(() => yaml.load(out())).not.toThrow();
@@ -130,7 +130,7 @@ describe('updateSmfImsSession with a per-UPF dnn route', () => {
   // splice-delete rather than a replace — so the same cascade deleted almost the
   // whole file. IMS Remove would have emptied smf.yaml on this config.
   describe('removeSmfImsSession on the same config', () => {
-    const out = () => removeSmfImsSession(USER_CONFIG);
+    const out = (): string => removeSmfImsSession(USER_CONFIG);
 
     it('produces valid YAML', () => {
       expect(() => yaml.load(out())).not.toThrow();

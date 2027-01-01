@@ -14,7 +14,7 @@ import * as path from 'path';
 
 const repoRoot = path.resolve(__dirname, '../../..');
 const script = path.join(repoRoot, 'monitoring/monitoring-init.sh');
-const read = (rel: string) => fs.readFileSync(path.join(repoRoot, rel), 'utf-8');
+const read = (rel: string): string => fs.readFileSync(path.join(repoRoot, rel), 'utf-8');
 
 function run(dir: string, env: Record<string, string> = {}): string {
   return execFileSync('sh', [script], {
@@ -29,7 +29,7 @@ function run(dir: string, env: Record<string, string> = {}): string {
   });
 }
 
-const pwFile = (dir: string) => path.join(dir, 'grafana_data', '.nms-admin-password');
+const pwFile = (dir: string): string => path.join(dir, 'grafana_data', '.nms-admin-password');
 
 describe('monitoring-init: Grafana admin password', () => {
   let dir: string;

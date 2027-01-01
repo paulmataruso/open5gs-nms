@@ -101,7 +101,7 @@ describe('startSmsServices', () => {
 });
 
 describe('Configure wiring', () => {
-  const src = (rel: string) => fs.readFileSync(path.resolve(__dirname, rel), 'utf-8');
+  const src = (rel: string): string => fs.readFileSync(path.resolve(__dirname, rel), 'utf-8');
 
   it('POST /configure starts the services after writing config and fails on a dead unit', () => {
     const controller = src('../sms-controller.ts');

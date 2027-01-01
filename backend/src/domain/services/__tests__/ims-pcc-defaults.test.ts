@@ -9,7 +9,7 @@ import type { SubscriberDto } from '../../../application/dto';
 // (video). Without them PCRF has nothing to build a dedicated voice bearer
 // from, so the handset registers to IMS and then cannot complete a call.
 
-const session = (name: string, pcc_rule?: unknown[]) => ({
+const session = (name: string, pcc_rule?: unknown[]): { name: string; type: number; ambr: unknown; qos: unknown; pcc_rule?: unknown[] } => ({
   name,
   type: 1,
   ambr: { uplink: { value: 1, unit: 3 }, downlink: { value: 1, unit: 3 } },
@@ -26,7 +26,7 @@ const CUSTOM_RULE = {
   },
 };
 
-const qcis = (rules: unknown[] | undefined) =>
+const qcis = (rules: unknown[] | undefined): number[] =>
   (rules ?? []).map((r) => (r as { qos: { index: number } }).qos.index);
 
 describe('imsDefaultPccRules', () => {
@@ -130,8 +130,8 @@ function makeUseCase(existing: Record<string, unknown> | null) {
   const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
   const audit = { log: jest.fn(() => Promise.resolve()) };
   const configRepo = {
-    loadSmf: () => Promise.resolve({ session: [] }),
-    loadUpf: () => Promise.resolve({ session: [] }),
+    loadSmf: (): Promise<{ session: unknown[] }> => Promise.resolve({ session: [] }),
+    loadUpf: (): Promise<{ session: unknown[] }> => Promise.resolve({ session: [] }),
   };
   const uc = new SubscriberManagementUseCase(
     repo as never, audit as never, logger as never, {} as never, configRepo as never, {} as never,

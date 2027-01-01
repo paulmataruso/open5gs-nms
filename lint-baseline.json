@@ -161,16 +161,16 @@
   ],
   "measuredAt": "2027-01-01",
   "backend": {
-    "errors": 1861,
-    "warnings": 359,
-    "files": 582,
-    "filesWithFindings": 195,
+    "errors": 1842,
+    "warnings": 357,
+    "files": 611,
+    "filesWithFindings": 199,
     "fatals": 0
   },
   "frontend": {
-    "errors": 504,
+    "errors": 503,
     "warnings": 0,
-    "files": 308,
+    "files": 310,
     "filesWithFindings": 87,
     "fatals": 0
   }

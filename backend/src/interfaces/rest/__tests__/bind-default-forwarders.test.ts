@@ -20,7 +20,7 @@ jest.mock('fs', (): typeof import('fs') => {
 });
 jest.mock('os', () => ({
   ...jest.requireActual<typeof import('os')>('os'),
-  networkInterfaces: () => ({
+  networkInterfaces: (): Record<string, Array<{ family: string; address: string }>> => ({
     lo: [{ family: 'IPv4', address: '127.0.0.1' }],
     ens18: [{ family: 'IPv4', address: '172.16.0.60' }, { family: 'IPv6', address: 'fe80::1' }],
   }),
@@ -63,7 +63,7 @@ describe('defaultForwarders', () => {
 });
 
 describe('no hardcoded forwarders default is left', () => {
-  const src = (rel: string) => fs.readFileSync(path.resolve(__dirname, rel), 'utf-8')
+  const src = (rel: string): string => fs.readFileSync(path.resolve(__dirname, rel), 'utf-8')
     // comments may mention the old value; code may not
     .split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
 

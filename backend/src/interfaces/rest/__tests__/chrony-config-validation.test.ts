@@ -35,8 +35,8 @@ const VALID = {
   logdir: '/var/log/chrony',
 };
 
-const withField = (k: string, v: unknown) => ({ ...VALID, [k]: v });
-const without = (k: string) => {
+const withField = (k: string, v: unknown): Record<string, unknown> => ({ ...VALID, [k]: v });
+const without = (k: string): Record<string, unknown> => {
   const c: Record<string, unknown> = { ...VALID };
   delete c[k];
   return c;
@@ -118,7 +118,7 @@ describe('PUT /api/chrony/config with a bad body', () => {
   const hostExec = childProcess.execFile as unknown as jest.Mock;
   beforeEach(() => { write.mockClear(); hostExec.mockClear(); });
 
-  const put = (body: unknown) => fetch(`${origin}/chrony/config`, {
+  const put = (body: unknown): Promise<Response> => fetch(`${origin}/chrony/config`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

@@ -21,7 +21,7 @@ import {
 // Hence the ownedTopLevelKeys argument.
 const OWNED_SMF_TOP = ['parameter'];
 
-function fixtures() {
+function fixtures(): { smf: string; upf: string } {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'imscycle-'));
   const smf = path.join(tmp, 'smf.yaml');
   const upf = path.join(tmp, 'upf.yaml');
@@ -30,15 +30,15 @@ function fixtures() {
   return { smf, upf };
 }
 const load = (f: string) => yaml.load(fs.readFileSync(f, 'utf-8')) as any;
-const dnns = (f: string, nf: string) => (load(f)[nf].session ?? []).map((s: any) => s.dnn).sort();
+const dnns = (f: string, nf: string): string[] => (load(f)[nf].session ?? []).map((s: any) => s.dnn).sort();
 
-const disable = (smf: string, upf: string) => {
+const disable = (smf: string, upf: string): void => {
   writeYamlGuarded(smf, removeSmfImsSession, 'disable', OWNED_SMF_TOP);
   writeYamlGuarded(upf, removeUpfImsSession, 'disable');
 };
 // Configure passes BIND's listen address as the DNS, which on the live host is
 // the smf.dns entry already there -- so enabling must not change smf.dns.
-const enable = (smf: string, upf: string, pcscf: string, dns = '10.0.1.180') => {
+const enable = (smf: string, upf: string, pcscf: string, dns = '10.0.1.180'): void => {
   writeYamlGuarded(smf, raw => updateSmfImsSession(raw, pcscf, dns), 'enable', OWNED_SMF_TOP);
   writeYamlGuarded(upf, updateUpfImsSession, 'enable');
 };
@@ -101,7 +101,7 @@ describe('IMS disable/enable against the real config files', () => {
   it('both files parse at every step of the cycle', () => {
     const { smf, upf } = fixtures();
     const pcscf = load(smf).smf['p-cscf'][0];
-    const ok = () => {
+    const ok = (): void => {
       for (const f of [smf, upf]) {
         const d = yaml.load(fs.readFileSync(f, 'utf-8'));
         expect(d && typeof d === 'object' && !Array.isArray(d)).toBe(true);
