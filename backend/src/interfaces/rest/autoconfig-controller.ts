@@ -21,7 +21,7 @@ import {
   modulesToInstall, unknownModuleNames, ipPlanEntriesFor, allocateWithLazyProbe,
   excludeKnownAddresses,
 } from '../../domain/services/autoconfig-apply';
-import { HostLivenessRunner, listBoundAddresses } from '../../infrastructure/network/secondary-address';
+import { HostLivenessRunner, ensureHostArping, listBoundAddresses } from '../../infrastructure/network/secondary-address';
 import { detectMainInterface } from '../../infrastructure/network/main-interface';
 import { asyncRoute } from './middleware/async-route';
 
@@ -92,6 +92,7 @@ export function createAutoconfigRouter(
         await listBoundAddresses(iface).catch(() => [] as string[]),
       );
 
+      if (!env.skipIpCheck) await ensureHostArping();
       const runner = new HostLivenessRunner(iface);
       const merged = new Map<string, LivenessProbeResult>();
       let probed = 0;

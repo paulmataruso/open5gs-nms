@@ -53,6 +53,35 @@ export function arpingSawReply(stdout: string): boolean {
 }
 
 /**
+ * True when the probe tool itself was not there to run.
+ *
+ * The tools run through `nsenter`, which exists, so a missing binary is NOT an
+ * ENOENT from spawn: nsenter exits 127 with "failed to execute arping: No such
+ * file or directory". Checking only for ENOENT (as this file did) meant a host
+ * without iputils-arping silently fell back to the neighbour table and never
+ * reported the ARP probe as unavailable.
+ */
+export function probeToolMissing(f: { code?: string | number; stderr?: string }): boolean {
+  return f.code === 'ENOENT' || f.code === 127 || /failed to execute \S+: No such file or directory/.test(f.stderr ?? '');
+}
+
+/**
+ * Make sure the host has `arping`, installing iputils-arping when it does not.
+ *
+ * The probe runs on the HOST (nsenter), so the package must be on the host.
+ * bootstrap-fresh-host.sh installs it, but a host built any other way -- or
+ * one that predates that line -- never got it, and `git pull && docker compose
+ * build && up -d` changes nothing on the host by itself. Called at backend start
+ * and right before Auto-Configuration probes. Never throws.
+ */
+export async function ensureHostArping(): Promise<'present' | 'installed' | 'unavailable'> {
+  const has = async () => nsenter('sh', ['-c', 'command -v arping'], 5000).then(() => true).catch(() => false);
+  if (await has()) return 'present';
+  await nsenter('sh', ['-c', 'DEBIAN_FRONTEND=noninteractive apt-get install -y -q iputils-arping'], 300000).catch(() => undefined);
+  return (await has()) ? 'installed' : 'unavailable';
+}
+
+/**
  * The real probe pair, run in the HOST network namespace.
  *
  * Neither method throws for a missing tool. That matters: `probeAddress()`
@@ -75,7 +104,7 @@ export class HostLivenessRunner implements LivenessRunner {
       return true;
     } catch (err: unknown) {
       // A non-zero exit is the normal "no answer" case, not a failure to look.
-      if (nsenterFailure(err).code === 'ENOENT') { this.unavailable.add('ping'); return false; }
+      if (probeToolMissing(nsenterFailure(err))) { this.unavailable.add('ping'); return false; }
       return false;
     }
   }
@@ -89,7 +118,7 @@ export class HostLivenessRunner implements LivenessRunner {
       return arpingSawReply(stdout);
     } catch (err: unknown) {
       const failure = nsenterFailure(err);
-      if (failure.code !== 'ENOENT') {
+      if (!probeToolMissing(failure)) {
         // arping exits non-zero when the address IS a duplicate, and also on
         // some permission errors. Its stdout still carries the verdict.
         if (failure.stdout) return arpingSawReply(failure.stdout);

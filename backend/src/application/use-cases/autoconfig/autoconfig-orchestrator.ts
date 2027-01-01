@@ -40,7 +40,7 @@ import {
   AUTOCONFIG_MANIFEST_PATH, AutoconfigManifest,
 } from '../../../domain/services/autoconfig-apply';
 import {
-  HostLivenessRunner, listBoundAddresses, bindSecondaryAddress, unbindAddress, persistNetplan,
+  HostLivenessRunner, ensureHostArping, listBoundAddresses, bindSecondaryAddress, unbindAddress, persistNetplan,
   readNetplanDropInAddresses,
 } from '../../../infrastructure/network/secondary-address';
 import { detectMainInterface } from '../../../infrastructure/network/main-interface';
@@ -343,6 +343,8 @@ export class AutoconfigOrchestrator {
         `${plan.services.length} services + ${articleForNumber(plan.secgwPool.length)} ${plan.secgwPool.length}-address SecGW pool, ` +
         `allocated consecutively WITHOUT collision checking (AUTOCONFIG_SKIP_IP_CHECK=true)`);
     } else {
+      // The ARP half of duplicate detection needs arping ON THE HOST.
+      await ensureHostArping();
       const runner = new HostLivenessRunner(iface);
       const outcome = await allocateWithLazyProbe(
         ctx.candidates,

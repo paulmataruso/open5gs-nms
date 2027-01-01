@@ -93,6 +93,7 @@ import {
   applyGtpuSocketBuffers, applyUeDataPlaneTuning, applyNfMemoryPolicy,
 } from './application/use-cases/host-tuning';
 import { ensureUePoolReturnPath } from './application/use-cases/ue-return-path';
+import { ensureHostArping } from './infrastructure/network/secondary-address';
 import { checkMongoBootGate, installMongoBootGate } from './application/use-cases/mongo-boot-gate';
 import { OcsReservationGuard } from './application/use-cases/ocs/ocs-reservation-guard';
 import { EigrpHealthGuard } from './application/use-cases/frr/eigrp-health-guard';
@@ -373,6 +374,12 @@ async function main() {
   // attach and no reply ever comes back. A fresh install had neither unless
   // the wizard's (default-off) NAT box was ticked. Pools the live routing
   // process advertises are left alone. See ue-return-path.ts.
+  // Auto-Configuration's ARP probe runs on the host; a host not built by
+  // bootstrap-fresh-host.sh may lack arping. Installing it here is what makes
+  // a plain git pull + compose up leave the probe whole.
+  ensureHostArping()
+    .then(r => { if (r !== 'present') logger.info({ arping: r }, 'Host arping for Auto-Configuration duplicate detection'); })
+    .catch(() => undefined);
   ensureUePoolReturnPath(hostExecutor, logger)
     .catch(err => logger.warn({ err: String(err) }, 'UE pool return path failed'));
 
