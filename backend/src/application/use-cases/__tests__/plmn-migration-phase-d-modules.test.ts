@@ -234,3 +234,76 @@ describe('Phase E — checks the modules Phase D now moves', () => {
     expect(r.success).toBe(false);
   });
 });
+
+describe('Phase A — SEPP serving PLMNs', () => {
+  function phaseA(serving: Array<{ plmn_id: { mcc: string; mnc: string } }> | undefined): {
+    run: () => Promise<{ success: boolean; details: string[] }>; saveSepp1: jest.Mock; sepp: { rawYaml: { sepp: { serving?: unknown[] } } };
+  } {
+    const sepp = { rawYaml: { sepp: serving ? { serving } : {} } };
+    const saveSepp1 = jest.fn().mockResolvedValue(undefined);
+    const repo = {
+      loadMme: jest.fn().mockResolvedValue({ rawYaml: {} }),
+      loadAmf: jest.fn().mockResolvedValue({ rawYaml: {} }),
+      loadSmf: jest.fn().mockResolvedValue({ rawYaml: {} }),
+      loadNrf: jest.fn().mockResolvedValue({ rawYaml: {} }),
+      loadSepp1: jest.fn().mockResolvedValue(sepp),
+      saveSepp1,
+    };
+    const dns = {
+      computeMigrationPlan: jest.fn().mockResolvedValue({}),
+      applyPhaseA: jest.fn().mockResolvedValue({ success: true, details: [] }),
+    };
+    const host = {
+      readFile: jest.fn().mockResolvedValue(JSON.stringify({ oldMcc: '999', oldMnc: '70', newMcc: '001', newMnc: '01' })),
+    };
+    const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
+    const uc = new PlmnMigrationUseCase(
+      host as never, repo as never, dns as never, { log: jest.fn().mockResolvedValue(undefined) } as never, logger as never,
+    );
+    return { run: () => uc.applyPhaseA({ ...PLAN, oldMcc: '999', oldMnc: '70' }), saveSepp1, sepp };
+  }
+
+  it('moves only the entries on the OLD PLMN, keeping any other home PLMN', async () => {
+    const t = phaseA([
+      { plmn_id: { mcc: '999', mnc: '70' } },
+      { plmn_id: { mcc: '310', mnc: '410' } },
+    ]);
+    const r = await t.run();
+    expect(r.success).toBe(true);
+    expect(t.saveSepp1).toHaveBeenCalledTimes(1);
+    expect(t.sepp.rawYaml.sepp.serving).toEqual([
+      { plmn_id: { mcc: '001', mnc: '01' } },
+      { plmn_id: { mcc: '310', mnc: '410' } },
+    ]);
+  });
+
+  it('writes nothing when SEPP has no serving list (the stock sepp1.yaml)', async () => {
+    const t = phaseA(undefined);
+    await t.run();
+    expect(t.saveSepp1).not.toHaveBeenCalled();
+  });
+});
+
+describe('Phase E — SEPP serving', () => {
+  it('fails while sepp1.yaml still lists the old PLMN, and passes once it does not', async () => {
+    const run = (serving: unknown[]): Promise<{ success: boolean; details: string[] }> => {
+      const host = {
+        readFile: jest.fn((p: string) => p.endsWith('state.json')
+          ? Promise.resolve(JSON.stringify({ oldMcc: '999', oldMnc: '70', newMcc: '001', newMnc: '01' }))
+          : Promise.reject(new Error('absent'))),
+        isServiceActive: jest.fn().mockResolvedValue(true),
+      };
+      const repo = { loadAll: jest.fn().mockResolvedValue({ sepp1: { rawYaml: { sepp: { serving } } } }) };
+      const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
+      return new PlmnMigrationUseCase(
+        host as never, repo as never, {} as never, { log: jest.fn().mockResolvedValue(undefined) } as never, logger as never,
+      ).applyPhaseE(PLAN);
+    };
+    const stale = await run([{ plmn_id: { mcc: '999', mnc: '70' } }]);
+    expect(stale.success).toBe(false);
+    expect(stale.details).toContain('sepp1.yaml serving plmn_id: MISMATCH (still lists the old PLMN)');
+    const moved = await run([{ plmn_id: { mcc: '001', mnc: '01' } }, { plmn_id: { mcc: '310', mnc: '410' } }]);
+    expect(moved.details).toContain('sepp1.yaml serving plmn_id: OK');
+    expect(moved.success).toBe(true);
+  });
+});

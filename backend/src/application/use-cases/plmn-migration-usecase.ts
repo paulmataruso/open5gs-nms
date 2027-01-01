@@ -307,6 +307,30 @@ export class PlmnMigrationUseCase {
         details.push(`Rewrote nrf.yaml: serving plmn_id -> ${plan.newMcc}/${plan.newMnc}`);
       }
 
+      // SEPP's `serving` list names the home PLMN(s) it relays inbound N32
+      // requests for; an entry left on the old PLMN drops every request from
+      // the roaming peer. Unlike the lists above it can legitimately carry
+      // several home PLMNs, so only entries equal to the OLD PLMN are moved —
+      // collapsing the list to one entry would drop the others. Usually
+      // absent (the stock sepp1.yaml has none), in which case nothing is
+      // written.
+      const migrationState = await this.readMigrationState();
+      const fromMcc = migrationState?.oldMcc ?? plan.oldMcc;
+      const fromMnc = migrationState?.oldMnc ?? plan.oldMnc;
+      const seppConfig = await this.configRepo.loadSepp1().catch(() => null);
+      let seppMoved = 0;
+      for (const entry of (seppConfig?.rawYaml?.sepp?.serving ?? [])) {
+        if (entry?.plmn_id && entry.plmn_id.mcc === fromMcc && entry.plmn_id.mnc === fromMnc) {
+          entry.plmn_id.mcc = plan.newMcc;
+          entry.plmn_id.mnc = plan.newMnc;
+          seppMoved++;
+        }
+      }
+      if (seppConfig && seppMoved > 0 && (fromMcc !== plan.newMcc || fromMnc !== plan.newMnc)) {
+        await this.configRepo.saveSepp1(seppConfig);
+        details.push(`Rewrote sepp1.yaml: ${seppMoved} serving plmn_id entr${seppMoved === 1 ? 'y' : 'ies'} ${fromMcc}/${fromMnc} -> ${plan.newMcc}/${plan.newMnc}`);
+      }
+
       const dnsPlan = await this.dnsMigrationUseCase.computeMigrationPlan();
       const dnsResult = await this.dnsMigrationUseCase.applyPhaseA(dnsPlan);
       details.push(...dnsResult.details);
@@ -625,6 +649,17 @@ export class PlmnMigrationUseCase {
         const ok = list.entries.every(e => e.plmn_id?.mcc === plan.newMcc && e.plmn_id?.mnc === plan.newMnc);
         details.push(`${list.label}: ${ok ? 'OK' : 'MISMATCH'}`);
         if (!ok) consistent = false;
+      }
+
+      // SEPP serving: may hold several home PLMNs, so the check is "none left
+      // on the old PLMN" rather than "all equal the new one".
+      const migState = await this.readMigrationState();
+      const seppServing = allConfigs.sepp1?.rawYaml?.sepp?.serving ?? [];
+      if (migState?.oldMcc && migState.oldMnc && seppServing.length > 0 &&
+          (migState.oldMcc !== plan.newMcc || migState.oldMnc !== plan.newMnc)) {
+        const stale = seppServing.some(e => e.plmn_id?.mcc === migState.oldMcc && e.plmn_id?.mnc === migState.oldMnc);
+        details.push(`sepp1.yaml serving plmn_id: ${stale ? 'MISMATCH (still lists the old PLMN)' : 'OK'}`);
+        if (stale) consistent = false;
       }
 
       // freeDiameter Identity for the EPC mesh — the real source of truth for
