@@ -1,4 +1,4 @@
-import { preservableZoneLines, upsertZoneRecordLine, zoneARecordLine } from '../bind-zone-records';
+import { preservableZoneLines, upsertZoneRecordLine, zoneARecordLine, upsertImsHssHostsLine } from '../bind-zone-records';
 
 /**
  * The epc.mnc<mnc>.mcc<mcc>.3gppnetwork.org zone file is shared. The DNS/FQDN
@@ -282,5 +282,40 @@ describe('what happens at the zone apex', () => {
   it('still drops the apex SOA, including its wrapped form', () => {
     const soa = '@   IN SOA   ns1 hostmaster (1785697304 3600 1800 604800 300)\n';
     expect(preservableZoneLines(soa, OWNED)).toEqual([]);
+  });
+});
+
+describe('upsertImsHssHostsLine', () => {
+  const OLD = 'hss.ims.mnc070.mcc999.3gppnetwork.org';
+  const NEW = 'hss.ims.mnc001.mcc001.3gppnetwork.org';
+  const BASE = '127.0.0.1 localhost\n::1 localhost ip6-localhost\n';
+
+  it('replaces the previous domain\'s line in place after an IMS domain change, instead of appending', () => {
+    // Observed on a fresh host after a PLMN migration: both lines present.
+    const before = `${BASE}127.0.1.3  ${OLD}\n10.0.0.5 other\n`;
+    const after = upsertImsHssHostsLine(before, '127.0.1.3', NEW);
+    expect(after).toBe(`${BASE}127.0.1.3  ${NEW}\n10.0.0.5 other\n`);
+    expect(after).not.toContain(OLD);
+  });
+
+  it('collapses duplicates an earlier append left behind into one line', () => {
+    const before = `${BASE}127.0.1.3  ${OLD}\n127.0.1.3  ${NEW}\n`;
+    const after = upsertImsHssHostsLine(before, '127.0.1.3', NEW);
+    expect(after.match(/hss\.ims\./g)).toHaveLength(1);
+    expect(after).toContain(`127.0.1.3  ${NEW}`);
+  });
+
+  it('appends on first configure and is idempotent after', () => {
+    const first = upsertImsHssHostsLine(BASE, '127.0.1.3', NEW);
+    expect(first).toBe(`${BASE}127.0.1.3  ${NEW}\n`);
+    expect(upsertImsHssHostsLine(first, '127.0.1.3', NEW)).toBe(first);
+  });
+
+  it('keeps lines it did not write: another address, or extra aliases', () => {
+    const before = `${BASE}10.9.9.9  ${OLD}\n127.0.1.3  ${OLD} hss\n`;
+    const after = upsertImsHssHostsLine(before, '127.0.1.3', NEW);
+    expect(after).toContain(`10.9.9.9  ${OLD}`);
+    expect(after).toContain(`127.0.1.3  ${OLD} hss`);
+    expect(after).toContain(`127.0.1.3  ${NEW}\n`);
   });
 });

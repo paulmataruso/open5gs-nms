@@ -176,3 +176,33 @@ export function upsertMarkedHostsLine(raw: string, ip: string, fqdn: string, mar
   while (kept.length && kept[kept.length - 1] === '') kept.pop();
   return `${kept.join('\n')}\n${line}\n`;
 }
+
+/**
+ * The HSS line IMS Configure keeps in /etc/hosts for cdp (which resolves its
+ * `<Peer FQDN>` with a synchronous getaddrinfo()).
+ *
+ * The old inline code appended a new line whenever the file did not already
+ * contain the new FQDN, so an IMS domain change — the PLMN Migration Wizard,
+ * say — left `127.0.1.3 hss.ims.mnc070.mcc999...` behind beside the new one.
+ * This replaces any line that is exactly `<ip> hss.ims.mnc<3>.mcc<3>.3gppnetwork.org`
+ * (the shape only this writer produces) with the new one, in place, and
+ * appends only when there was none. A line with a different address or extra
+ * aliases was written by someone else and is kept.
+ */
+export function upsertImsHssHostsLine(raw: string, ip: string, fqdn: string): string {
+  const line = `${ip}  ${fqdn}`;
+  const ipRe = ip.replace(/\./g, '\\.');
+  const ours = new RegExp(`^\\s*${ipRe}\\s+hss\\.ims\\.mnc\\d{3}\\.mcc\\d{3}\\.3gppnetwork\\.org\\s*$`);
+  const out: string[] = [];
+  let placed = false;
+  for (const l of raw.split('\n')) {
+    if (ours.test(l)) {
+      if (!placed) { out.push(line); placed = true; }
+      continue;
+    }
+    out.push(l);
+  }
+  if (placed) return out.join('\n');
+  while (out.length && out[out.length - 1] === '') out.pop();
+  return `${out.join('\n')}\n${line}\n`;
+}
