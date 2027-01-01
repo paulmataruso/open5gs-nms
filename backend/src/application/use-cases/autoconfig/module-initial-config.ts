@@ -36,7 +36,8 @@ import type { AutoconfigPlan } from '../../../domain/services/autoconfig-plan';
 import { planAddress } from '../../../domain/services/autoconfig-plan';
 
 import { configureIms, IMS_CONFIGURE_DEFAULTS, readCurrentImsConfig } from '../../../interfaces/rest/ims-controller';
-import { configureSms } from '../../../interfaces/rest/sms-controller';
+import { configureSms, startSmsServices } from '../../../interfaces/rest/sms-controller';
+import { describeFailedUnits } from '../../../domain/services/systemd-dependents';
 import { configureGsm } from '../../../interfaces/rest/gsm-controller';
 import { configureAsterisk2g } from '../../../interfaces/rest/asterisk-2g-controller';
 import { configureHnbgw } from '../../../interfaces/rest/hnbgw-controller';
@@ -111,7 +112,10 @@ const CONFIGURATORS: Array<{
     // binds are loopback by design, so the plan contributes nothing here.
     run: async () => {
       await configureSms({ mscBindIp: '127.0.0.2', hlrBindIp: '127.0.0.1', mmeLocalIp: '' });
-      return 'osmo-stp/hlr/msc on loopback';
+      // A fresh host has never started these; 2G and 3G layer on them next.
+      const { failed } = await startSmsServices();
+      if (failed.length > 0) throw new Error(describeFailedUnits(failed));
+      return 'osmo-stp/hlr/msc on loopback, running';
     },
   },
   {

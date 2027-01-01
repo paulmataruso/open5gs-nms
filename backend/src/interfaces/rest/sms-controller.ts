@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { startStoppedDependents } from '../../domain/services/systemd-dependents';
+import { startStoppedDependents, restartUnitsAndVerify, describeFailedUnits, UnitsUpResult } from '../../domain/services/systemd-dependents';
 import { exec, execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
@@ -611,6 +611,21 @@ export async function syncHlrSubscribers(
   }
 }
 
+/** The Osmocom core SMS over SGs owns, in start order. */
+export const SMS_SERVICES = ['osmo-stp', 'osmo-hlr', 'osmo-msc'] as const;
+
+/**
+ * Leaves SMS over SGs running after a Configure, the way the other modules'
+ * Configure does: enable each unit for boot, restart it so the config just
+ * written takes effect (or start it, on a fresh host where nothing had), and
+ * then check it is really active. configureSms() itself does not do this
+ * because the 2G module and PLMN migration call it as a step of their own
+ * flows, which manage these units' restarts themselves.
+ */
+export async function startSmsServices(): Promise<UnitsUpResult> {
+  return restartUnitsAndVerify([...SMS_SERVICES], (a) => nsenter('systemctl', a));
+}
+
 export async function configureSms(input: SmsConfigureInput): Promise<{ mcc: string; mnc: string; tac: number }> {
   const { mscBindIp, hlrBindIp, mmeLocalIp, previousMcc, previousMnc } = input;
 
@@ -1066,13 +1081,19 @@ export function createSmsRouter(
       const mmeLocalIp = (req.body.mmeLocalIp as string) || '';
 
       const { mcc, mnc, tac } = await configureSms({ mscBindIp, hlrBindIp, mmeLocalIp });
+      const { failed, dependentsStarted } = await startSmsServices();
+      if (failed.length > 0) {
+        const error = `Osmocom configs written, but not every service is running: ${describeFailedUnits(failed)}`;
+        await auditLogger.log({ action: 'sms_configure', user, details: error, success: false });
+        return res.status(500).json({ success: false, error, mcc, mnc, tac });
+      }
 
       await auditLogger.log({
         action: 'sms_configure', user,
-        details: `mcc=${mcc} mnc=${mnc} tac=${tac} mscBindIp=${mscBindIp} hlrBindIp=${hlrBindIp}`,
+        details: `mcc=${mcc} mnc=${mnc} tac=${tac} mscBindIp=${mscBindIp} hlrBindIp=${hlrBindIp}; ${SMS_SERVICES.join('/')} running`,
         success: true,
       });
-      res.json({ success: true, message: 'Osmocom configs written and MME restarted.', mcc, mnc, tac });
+      res.json({ success: true, message: 'Osmocom configs written and services running.', mcc, mnc, tac, dependentsStarted });
     } catch (err) {
       await auditLogger.log({ action: 'sms_configure', user, details: String(err), success: false });
       logger.error({ err: String(err) }, 'sms configure error');
