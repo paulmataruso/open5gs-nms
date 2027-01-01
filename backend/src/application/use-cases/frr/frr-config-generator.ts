@@ -48,7 +48,18 @@ export const DEFAULT_FRR_LOG_LEVEL: FrrLogLevel = 'informational';
 
 export type Protocol = 'eigrp' | 'ospf' | 'bgp';
 
-export interface ServiceMapping { service: string; ip: string; dummyName: string; }
+/**
+ * One advertised service address. `prefix` is absent for the normal /32; it is
+ * set only for a block an interface carries whole — Auto-Configuration's L3
+ * SecGW pool (`dummy-secgwpool`, e.g. a /29), which has to be advertised as one
+ * prefix without a `redistribute`.
+ */
+export interface ServiceMapping { service: string; ip: string; dummyName: string; prefix?: number; }
+
+/** `ip/prefix` for a mapping; /32 unless the mapping says otherwise. */
+export function mappingCidr(m: ServiceMapping): string {
+  return `${m.ip}/${m.prefix ?? 32}`;
+}
 
 export interface RouteFilter {
   id: string;
@@ -132,7 +143,7 @@ export function generateEigrpConfig(cfg: Record<string, any>, services: ServiceM
     // No invented fallback: 192.168.253.0/30 was one deployment's transit link,
     // and advertising it on any other network is wrong. No CIDR, no statement.
     ...(cfg.transitCidr ? [`  network ${cfg.transitCidr}`] : []),
-    ...services.map(s => `  network ${s.ip}/32`),
+    ...services.map(s => `  network ${mappingCidr(s)}`),
     ...ueSubnets.map(u => `  network ${u.subnet}`),
     ...passiveIfaces.map(i => `  passive-interface ${i}`),
   ];
@@ -202,7 +213,17 @@ export function generateOspfConfig(cfg: Record<string, any>, services: ServiceMa
   const ueDev = [...new Set(ueSubnets.map(u => u.dev || 'ogstun'))];
   // De-duplicated: a tun device can be both an operator-set passive interface
   // and a UE pool device, which otherwise emits the same line twice.
-  const allPassive = [...new Set([...(cfg.passiveInterfaces ?? []), ...ueDev])];
+  //
+  // Every service dummy is passive too, whether or not the wizard's own list
+  // names it: a dummy is a service endpoint with no neighbour behind it, and
+  // one added later (the FRR page's Dummy Interfaces card, or a module
+  // advertising its own address) used to get a `network` statement with no
+  // passive flag, so ospfd sent hellos out of it forever. Operator-listed
+  // interfaces keep their order first, so a config that already lists every
+  // dummy renders byte-identically.
+  const allPassive = [...new Set([
+    ...(cfg.passiveInterfaces ?? []), ...services.map(s => s.dummyName).filter(Boolean), ...ueDev,
+  ])];
   const lines = [
     ...frrHeader(version, hostname, logLevel),
     // NMS fix (2026-08-03): this used to be `router ospf ${cfg.processId}`.
@@ -226,7 +247,7 @@ export function generateOspfConfig(cfg: Record<string, any>, services: ServiceMa
     lines.push('  redistribute connected route-map OPEN5GS_SERVICES');
   } else {
     lines.push(`  network ${transitCidr} area ${cfg.area}`);
-    for (const svc of services) lines.push(`  network ${svc.ip}/32 area ${cfg.area}`);
+    for (const svc of services) lines.push(`  network ${mappingCidr(svc)} area ${cfg.area}`);
   }
   for (const u of ueSubnets) lines.push(`  network ${u.subnet} area ${cfg.area}`);
   lines.push('exit', '!');
@@ -315,7 +336,7 @@ export function generateBgpConfig(cfg: Record<string, any>, services: ServiceMap
     ...(cfg.ebgpMultihop > 1 ? [`  neighbor ${cfg.peerIp} ebgp-multihop ${cfg.ebgpMultihop}`] : []),
     '  !',
     '  address-family ipv4 unicast',
-    ...services.map(svc => `    network ${svc.ip}/32`),
+    ...services.map(svc => `    network ${mappingCidr(svc)}`),
     ...ueSubnets.map(u => `    network ${u.subnet}`),
     ...(cfg.nextHopSelf ? [`    neighbor ${cfg.peerIp} next-hop-self`] : []),
     `    neighbor ${cfg.peerIp} activate`,
@@ -427,7 +448,7 @@ export function generateDummyNetplan(services: ServiceMapping[]): string {
     'network:', '  version: 2', '  dummy-devices:',
   ];
   for (const svc of services) {
-    lines.push(`    ${svc.dummyName}:`, `      addresses: [${svc.ip}/32]`);
+    lines.push(`    ${svc.dummyName}:`, `      addresses: [${mappingCidr(svc)}]`);
   }
   lines.push('');
   return lines.join('\n');

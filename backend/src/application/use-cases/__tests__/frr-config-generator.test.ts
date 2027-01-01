@@ -321,3 +321,19 @@ describe('stripFrrGitSuffix — the version line must match running-config exact
     expect(stripFrrGitSuffix('8.4.4')).toBe('8.4.4');
   });
 });
+
+describe('every service dummy is passive, however it was added', () => {
+  const stanzas = (out: string): string[] =>
+    [...out.matchAll(/^interface (\S+)\n\s+ip ospf passive$/gm)].map(m => m[1]);
+
+  test('a dummy added after the wizard (absent from passiveInterfaces) still gets ip ospf passive', () => {
+    const added: ServiceMapping[] = [...SERVICES, { service: 'dummy-dns', ip: '10.0.1.180', dummyName: 'dummy-dns' }];
+    const out = generateOspfConfig(OSPF_CFG, added, 'ens20', '192.168.253.0/24', '10.6.1', 'h', [], [], 'informational');
+    expect(out).toContain('network 10.0.1.180/32 area 0');
+    expect(stanzas(out)).toContain('dummy-dns');
+  });
+
+  test('a config whose list already names every dummy renders the same stanzas in the same order', () => {
+    expect(stanzas(ospf())).toEqual(['dummy-amf', 'dummy-upf', 'ens18', 'ogstun']);
+  });
+});
