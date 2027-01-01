@@ -37,6 +37,8 @@ export interface MigrationFailure {
   at: string;
   /** The host was put back on its legacy core. */
   rolledBack?: boolean;
+  /** Put back by an operator running migrate-host.sh rollback, not by the migration. */
+  manual?: boolean;
 }
 
 export interface MigrationComponents {
@@ -192,6 +194,9 @@ export function decideNextStep(i: DecisionInput): Decision {
 
   if (job?.phase === 'failed' && job.pinsKey === i.pinsKey && !i.force) {
     const f = job.failure;
+    if (f?.manual) {
+      return { kind: 'none', reason: 'this host was rolled back to the stock core by hand and is not migrated again automatically for this release; start the migration from the API to retry, or set CORE_STACK=legacy to stay on stock' };
+    }
     if (f && (f.phase === 'cutover' || f.phase === 'deploy' || f.phase === 'rollback')) {
       return { kind: 'none', reason: 'the last migration attempt failed during the cutover and is not retried automatically; start it again from the API once the cause is fixed' };
     }

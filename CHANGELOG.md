@@ -39,8 +39,9 @@ the stock packages install, under the same systemd units.
   and libraries outside dpkg, and the `*.pre-*-backup` copies the legacy
   patchers left, are swept too. Everything removed is archived in the
   migration's backup directory, and `migrate-host.sh rollback` restores it
-  (offline, no package scripts). A host migrated by hand gets the same
-  cleanup on its next backend start.
+  (offline, no package scripts). A host rolled back that way is not migrated
+  again automatically for the same release. A host migrated by hand gets the
+  same cleanup on its next backend start.
 - **`build-epdg.sh` installs its pinned Go toolchain** when `/opt/go1.26.9` is
   absent (checked against go.dev's published sha256). It used to stop with
   "no Go toolchain", so the EasyCore ePDG could not be built on any host that

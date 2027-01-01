@@ -574,6 +574,11 @@ rollback)
 	for u in pyhss-hss pyhss-diameter pyhss-api pyhss-metrics vowifi-vectorcore-aaa vowifi-vectorcore-epdg kamailio-icscf kamailio-scscf kamailio-pcscf kamailio-smsc; do
 		unit_exists "$u" && systemctl start "$u" || true
 	done
+	# Tell the NMS a rollback happened. Without this a host rolled back by hand
+	# (job record still "done", stack.json gone) looks never-migrated, and the
+	# next backend start would migrate it again.
+	install -d -m 0755 "${EC_STATE_DIR:-/var/lib/open5gs-nms/easycore-migrate}"
+	date -u +%FT%TZ >"${EC_STATE_DIR:-/var/lib/open5gs-nms/easycore-migrate}/rolled-back"
 	echo "rolled back to the legacy stack; verify with: $0 verify-core"
 	;;
 

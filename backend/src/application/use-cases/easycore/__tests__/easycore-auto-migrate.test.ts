@@ -1,5 +1,5 @@
 import pino from 'pino';
-import { AutoMigrateDeps, EasycoreAutoMigrator, MIGRATION_JOB_FILE, MIGRATION_STATE_DIR, MIGRATION_UNIT } from '../easycore-auto-migrate';
+import { AutoMigrateDeps, EasycoreAutoMigrator, MIGRATION_JOB_FILE, MIGRATION_ROLLBACK_MARKER, MIGRATION_STATE_DIR, MIGRATION_UNIT } from '../easycore-auto-migrate';
 import type { StackName } from '../../../../domain/services/easycore-stack';
 import type { MigrationJob } from '../../../../domain/services/easycore-auto-migrate';
 
@@ -15,6 +15,7 @@ type Script = 'stage' | 'cutover' | 'rollback' | 'remove-stock';
  */
 interface FakeHost {
   deps: AutoMigrateDeps;
+  files: Map<string, string>;
   launched: string[];
   calls: string[];
   job: () => MigrationJob | null;
@@ -70,7 +71,8 @@ function fakeHost(opts: {
         files.set(`${args[i + 4]}/baseline.txt`, `## units\n${(opts.baselineUnits ?? []).map(u => `${u} active`).join('\n')}\n`);
         if (rc === 0) stack = 'easycore';
       }
-      if (script === 'rollback' && rc === 0) stack = 'legacy';
+      // migrate-host.sh rollback leaves its marker, as the real script does.
+      if (script === 'rollback' && rc === 0) { stack = 'legacy'; files.set(MIGRATION_ROLLBACK_MARKER, 't\n'); }
       files.set(`${MIGRATION_STATE_DIR}/${script}.exit`, `${rc}\n`);
       return { stdout: '', stderr: '', exitCode: 0 };
     }
@@ -103,7 +105,7 @@ function fakeHost(opts: {
     return t ? JSON.parse(t) as MigrationJob : null;
   };
   return {
-    deps, launched, calls, job,
+    deps, launched, calls, job, files,
     get stack(): StackName { return stack; },
     get deployedIms(): number { return deployedIms; },
     get deployedVowifi(): number { return deployedVowifi; },
@@ -210,6 +212,44 @@ describe('EasycoreAutoMigrator', () => {
     await new EasycoreAutoMigrator(h.deps, logger).run(false);
     expect(h.launched).toEqual(['rollback']);
     expect(h.calls.find(c => c.startsWith('systemd-run'))).toMatch(/rollback \/var\/backups\/x$/);
+  });
+
+  it('does not migrate again a host rolled back by hand, until started from the API', async () => {
+    const done: MigrationJob = { phase: 'done', pinsKey: 'p1', trigger: 'auto', startedAt: 't', updatedAt: 't', stagingAttempts: 1, backupDir: '/var/backups/x' };
+    const h = fakeHost({ job: done });
+    h.files.set(MIGRATION_ROLLBACK_MARKER, 't\n');
+    const m = new EasycoreAutoMigrator(h.deps, logger);
+    await m.run(false);
+    expect(h.launched).toEqual([]);
+    expect(h.job()).toMatchObject({ phase: 'failed', pinsKey: 'p1', failure: { phase: 'rollback', manual: true, rolledBack: true } });
+    expect(h.files.has(MIGRATION_ROLLBACK_MARKER)).toBe(false);
+    // Later starts (an up -d, a reboot) leave it alone too...
+    await m.run(false);
+    expect(h.launched).toEqual([]);
+    expect((await m.status()).reason).toContain('rolled back to the stock core by hand');
+    // ...and an operator's explicit start migrates it.
+    await m.run(true);
+    expect(h.launched).toEqual(['stage', 'cutover', 'remove-stock']);
+    expect(h.job()?.phase).toBe('done');
+  });
+
+  it('treats a by-hand rollback with no job record (a hand migration) the same way', async () => {
+    const h = fakeHost({});
+    h.files.set(MIGRATION_ROLLBACK_MARKER, 't\n');
+    await new EasycoreAutoMigrator(h.deps, logger).run(false);
+    expect(h.launched).toEqual([]);
+    expect(h.job()?.failure?.manual).toBe(true);
+  });
+
+  it('keeps an automatic rollback\'s own failure, and clears the marker it left', async () => {
+    const h = fakeHost({ deployImsThrows: true });
+    const m = new EasycoreAutoMigrator(h.deps, logger);
+    await m.run(false);
+    await m.run(false);
+    expect(h.launched).toEqual(['stage', 'cutover', 'rollback']);
+    expect(h.job()?.failure).toMatchObject({ phase: 'deploy', rolledBack: true });
+    expect(h.job()?.failure?.manual).toBeUndefined();
+    expect(h.files.has(MIGRATION_ROLLBACK_MARKER)).toBe(false);
   });
 
   it('skips the IMS deploy, with a warning, when IMS has no saved configuration', async () => {

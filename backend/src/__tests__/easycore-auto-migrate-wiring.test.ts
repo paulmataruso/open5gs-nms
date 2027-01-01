@@ -71,6 +71,16 @@ describe('EasyCore auto-migration wiring', () => {
     // apt-mark fails on a package remove-stock removed: that must not abort the rollback.
     expect(rollback).toMatch(/apt-mark unhold \$\(cat "\$dir\/held-packages"\) >\/dev\/null 2>&1 \|\| true/);
   });
+
+  it('leaves the rollback marker the backend reads, as its last step', () => {
+    const mh = read('backup-restore/easycore/migrate-host.sh');
+    const rollback = mh.slice(mh.indexOf('\nrollback)'), mh.indexOf('\n*)', mh.indexOf('\nrollback)')));
+    const marker = rollback.indexOf('/var/lib/open5gs-nms/easycore-migrate}/rolled-back');
+    expect(marker).toBeGreaterThan(rollback.indexOf('tar -xzPf "$dir/etc.tgz"'));
+    const ts = read('backend/src/application/use-cases/easycore/easycore-auto-migrate.ts');
+    expect(ts).toContain("export const MIGRATION_ROLLBACK_MARKER = `${MIGRATION_STATE_DIR}/rolled-back`;");
+    expect(ts).toContain("export const MIGRATION_STATE_DIR = '/var/lib/open5gs-nms/easycore-migrate';");
+  });
 });
 
 describe('migrate-host.sh sweep-stock (run against a scratch root)', () => {

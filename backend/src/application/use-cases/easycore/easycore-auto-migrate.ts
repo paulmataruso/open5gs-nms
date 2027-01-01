@@ -30,6 +30,14 @@ export const MIGRATION_STATE_DIR = '/var/lib/open5gs-nms/easycore-migrate';
 export const MIGRATION_JOB_FILE = `${MIGRATION_STATE_DIR}/job.json`;
 export const MIGRATION_LOG = '/var/log/open5gs-nms/easycore-migrate.log';
 export const MIGRATION_BACKUP_ROOT = '/var/backups/open5gs-nms';
+/**
+ * Left by `migrate-host.sh rollback` (by hand or from auto-migrate.sh). A
+ * rollback done by hand puts the host back on stock but leaves the job record
+ * saying done, and stack.json gone reads exactly like a host that was never
+ * migrated, so without this the next backend start (an `up -d`, a reboot)
+ * would quietly migrate the host again.
+ */
+export const MIGRATION_ROLLBACK_MARKER = `${MIGRATION_STATE_DIR}/rolled-back`;
 
 export interface AutoMigrateDeps {
   /** Run a short command on the host (nsenter, safe timeouts). */
@@ -121,9 +129,9 @@ export class EasycoreAutoMigrator {
       return;
     }
     for (let n = 0; n < MAX_STEPS; n++) {
-      const job = this.readJob();
       const stack = this.deps.readStack();
       const unitActive = await this.unitActive();
+      const job = unitActive ? this.readJob() : await this.absorbRollbackMarker(this.readJob(), stack.stack);
       const script = job ? PHASE_SCRIPT[job.phase] : undefined;
       const decision = decideNextStep({
         setting: parseCoreStackSetting(this.deps.coreStackEnv),
@@ -191,6 +199,35 @@ export class EasycoreAutoMigrator {
       }
     }
     this.logger.error('EasyCore auto-migration: step budget exhausted');
+  }
+
+  /**
+   * A rollback marker on a host no migration phase is resolving: record a
+   * by-hand rollback as a failed job for the pins it ran, so the same release
+   * does not migrate it again by itself. The automatic rollbacks (cutover
+   * exit 20, a failed deploy) resolve their own job; for those the marker is
+   * only cleared.
+   */
+  private async absorbRollbackMarker(job: MigrationJob | null, stack: StackState['stack']): Promise<MigrationJob | null> {
+    if (!this.deps.hostExists(MIGRATION_ROLLBACK_MARKER)) return job;
+    if (job && ['staging', 'cutover', 'rolling-back'].includes(job.phase)) return job;
+    let out = job;
+    if (stack === 'legacy' && job?.phase !== 'failed') {
+      const at = new Date().toISOString();
+      out = {
+        ...(job ?? this.newJob('manual')),
+        phase: 'failed',
+        finishedAt: at,
+        failure: {
+          phase: 'rollback', rolledBack: true, manual: true, at,
+          message: 'rolled back to the stock core by hand (migrate-host.sh rollback)',
+        },
+      };
+      this.save(out);
+      this.logger.warn('EasyCore auto-migration: the host was rolled back by hand; not migrating it again automatically for this release');
+    }
+    await this.deps.exec('rm', ['-f', MIGRATION_ROLLBACK_MARKER]);
+    return out;
   }
 
   // ── steps ───────────────────────────────────────────────────────────────
