@@ -238,20 +238,31 @@ describe('IMS session pool ordering (dnn-specific before default)', () => {
   });
 });
 
-describe('IMS APN DNS handed to UEs (imsUeDnsIp)', () => {
-  type S = { dnn?: string; dns?: string[] };
-  const imsDns = (smf: string): string[] | undefined =>
-    (yaml.load(smf) as { smf: { session: S[] } }).smf.session.find(x => x.dnn === 'ims')?.dns;
-  it('is the BIND address when BIND has its own UE-reachable address', () => {
-    expect(imsDns(updateSmfImsSession(STOCK_SMF, '192.0.2.10', '192.0.2.53'))).toEqual(['192.0.2.53']);
+describe('DNS handed to UEs (imsUeDnsIp + withPrimaryDns)', () => {
+  type Doc = { smf: { session: Array<{ dnn?: string; dns?: unknown }>; dns?: string[] } };
+  const doc = (smf: string): Doc => yaml.load(smf) as Doc;
+  it('puts the BIND address first in the GLOBAL smf.dns, keeping the first public server second', () => {
+    const d = doc(updateSmfImsSession(STOCK_SMF, '192.0.2.10', '192.0.2.53'));
+    expect(d.smf.dns?.[0]).toBe('192.0.2.53');
+    expect(d.smf.dns?.filter(a => !a.includes(':'))).toEqual(['192.0.2.53', '8.8.8.8']);
+    expect(d.smf.dns?.some(a => a.includes(':'))).toBe(true);
+  });
+  it('never writes a per-session dns: key, which Open5GS ignores ("unknown key `dns`")', () => {
+    const d = doc(updateSmfImsSession(STOCK_SMF, '192.0.2.10', '192.0.2.53'));
+    expect(d.smf.session.every(x => x.dns === undefined)).toBe(true);
+    const legacy = STOCK_SMF.replace(/(\n(\s*)- subnet: 10\.45\.0\.0\/16)/, '\n$2- subnet: 10.46.0.0/24\n$2  gateway: 10.46.0.1\n$2  dnn: ims\n$2  dns:\n$2    - 192.0.2.10$1');
+    expect(doc(legacy).smf.session.some(x => x.dns !== undefined)).toBe(true);
+    expect(doc(updateSmfImsSession(legacy, '192.0.2.10', '192.0.2.53')).smf.session.every(x => x.dns === undefined)).toBe(true);
   });
   it('falls back to the P-CSCF address when BIND is loopback-only (the fresh host)', () => {
-    expect(imsDns(updateSmfImsSession(STOCK_SMF, '192.0.2.10', '127.0.0.1'))).toEqual(['192.0.2.10']);
+    expect(doc(updateSmfImsSession(STOCK_SMF, '192.0.2.10', '127.0.0.1')).smf.dns?.[0]).toBe('192.0.2.10');
     expect(imsUeDnsIp('192.0.2.10')).toBe('192.0.2.10');
   });
-  it('re-points an existing IMS session when the DNS address changes', () => {
+  it('is idempotent and re-points when the DNS address changes', () => {
     const once = updateSmfImsSession(STOCK_SMF, '192.0.2.10', '127.0.0.1');
-    expect(imsDns(updateSmfImsSession(once, '192.0.2.10', '192.0.2.53'))).toEqual(['192.0.2.53']);
+    expect(updateSmfImsSession(once, '192.0.2.10', '127.0.0.1')).toBe(once);
+    const moved = doc(updateSmfImsSession(once, '192.0.2.10', '192.0.2.53')).smf.dns!;
+    expect(moved.filter(a => !a.includes(':'))).toEqual(['192.0.2.53', '192.0.2.10']);
   });
   it('configureIms makes BIND listen on whatever address it hands out', () => {
     const src = fs.readFileSync(path.resolve(__dirname, '../../../interfaces/rest/ims-controller.ts'), 'utf-8');

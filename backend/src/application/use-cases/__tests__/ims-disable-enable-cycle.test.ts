@@ -36,8 +36,10 @@ const disable = (smf: string, upf: string) => {
   writeYamlGuarded(smf, removeSmfImsSession, 'disable', OWNED_SMF_TOP);
   writeYamlGuarded(upf, removeUpfImsSession, 'disable');
 };
-const enable = (smf: string, upf: string, pcscf: string) => {
-  writeYamlGuarded(smf, raw => updateSmfImsSession(raw, pcscf, pcscf), 'enable', OWNED_SMF_TOP);
+// Configure passes BIND's listen address as the DNS, which on the live host is
+// the smf.dns entry already there -- so enabling must not change smf.dns.
+const enable = (smf: string, upf: string, pcscf: string, dns = '10.0.1.180') => {
+  writeYamlGuarded(smf, raw => updateSmfImsSession(raw, pcscf, dns), 'enable', OWNED_SMF_TOP);
   writeYamlGuarded(upf, updateUpfImsSession, 'enable');
 };
 
@@ -73,7 +75,12 @@ describe('IMS disable/enable against the real config files', () => {
     // Parsed content must match exactly. (The file gains one cosmetic blank
     // line from re-inserting the `parameter:` block; that is why this compares
     // parsed documents rather than text.)
-    expect(load(smf)).toEqual(before.smf);
+    // The one intended difference: the per-session `dns:` key is gone (Open5GS
+    // ignores it -- "unknown key `dns`"; the DNS UEs get is smf.dns, unchanged).
+    const expected = JSON.parse(JSON.stringify(before.smf));
+    for (const x of expected.smf.session) if (x.dnn === 'ims') delete x.dns;
+    expect(load(smf)).toEqual(expected);
+    expect(load(smf).smf.dns).toEqual(before.smf.smf.dns);
     expect(load(upf)).toEqual(before.upf);
   });
 

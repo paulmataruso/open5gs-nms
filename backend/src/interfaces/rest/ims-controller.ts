@@ -2222,16 +2222,57 @@ export function orderSessionListDnnFirst(
 }
 
 /**
- * The DNS server the IMS APN hands to UEs: the BIND address when it is one a
- * UE can reach, else the P-CSCF address (which configureIms() then adds to
- * BIND's listen-on, so the address handed out always answers). This used to
- * be the P-CSCF address unconditionally, on the assumption that "pcscfIp
- * hosts BIND" -- false on a fresh host (BIND listens on 127.0.0.1 only) and
- * false wherever DNS has its own address, so UEs were given a resolver with
- * nothing on :53.
+ * The DNS server UEs are handed: the BIND address when it is one a UE can
+ * reach, else the P-CSCF address (which configureIms() then adds to BIND's
+ * listen-on, so the address handed out always answers).
+ *
+ * Open5GS has NO per-DNN DNS. The SMF answers every PCO/APCO DNS request --
+ * 4G, 5G, and the ePDG's S2b sessions for VoWiFi alike -- from the global
+ * `smf.dns` list (smf_self()->dns[], src/smf/context.c, stock and EasyCore).
+ * A `dns:` key inside a session entry is not a thing: lib/pfcp/context.c logs
+ * "unknown key `dns`" and drops it. This file wrote exactly that key for
+ * years, so every UE on every APN -- and every VoWiFi UE, whose ePDG only
+ * relays what the SMF sends -- got the stock 8.8.8.8 and no way to resolve
+ * an IMS name. The address therefore goes first in `smf.dns` (see
+ * withPrimaryDns), keeping the operator's first existing IPv4 server second.
  */
 export function imsUeDnsIp(pcscfIp: string, dnsIp?: string): string {
   return dnsIp && !dnsIp.startsWith('127.') && dnsIp !== '0.0.0.0' ? dnsIp : pcscfIp;
+}
+
+/**
+ * `smf.dns` with `ip` first: the operator's first other IPv4 server stays as
+ * the second (Open5GS offers at most two), IPv6 entries are kept as they were.
+ * Inserted before `mtu:`/`freeDiameter:` when the block is absent.
+ */
+export function withPrimaryDns(lines: string[], ip: string): string[] {
+  const out = [...lines];
+  const idx = out.findIndex(l => /^ {2}dns:\s*$/.test(l));
+  let end = idx + 1;
+  const existing: string[] = [];
+  if (idx >= 0) {
+    while (end < out.length) {
+      const l = out[end];
+      if (l.trim().length > 0 && (l.match(/^(\s*)/) ?? ['', ''])[1].length <= 2) break;
+      const m = /^\s*-\s*(\S+)/.exec(l);
+      if (m) existing.push(m[1]);
+      end++;
+    }
+  }
+  const v4 = existing.filter(a => !a.includes(':') && a !== ip);
+  const v6 = existing.filter(a => a.includes(':'));
+  const block = ['  dns:', ...[ip, ...v4.slice(0, 1), ...v6].map(a => `    - ${a}`)];
+  if (idx >= 0) {
+    // Keep trailing blank lines where they were.
+    let tail = end;
+    while (tail > idx + 1 && out[tail - 1].trim() === '') tail--;
+    out.splice(idx, tail - idx, ...block);
+  } else {
+    const mtuIdx = out.findIndex(l => /^ {2}(mtu|p-cscf):/.test(l));
+    const fdIdx = out.findIndex(l => /^ {2}freeDiameter:/.test(l));
+    out.splice(mtuIdx >= 0 ? mtuIdx : (fdIdx >= 0 ? fdIdx : out.length), 0, ...block);
+  }
+  return out;
 }
 
 export function updateSmfImsSession(raw: string, pcscfIp: string, dnsIp?: string): string {
@@ -2291,13 +2332,13 @@ export function updateSmfImsSession(raw: string, pcscfIp: string, dnsIp?: string
         endIdx++;
       }
       // Keep only the list-item lines that belong to subnet/gateway/dnn
-      // Re-insert dns: pointing to our BIND9 server (see imsUeDnsIp)
+      // No per-session dns: Open5GS ignores it (see imsUeDnsIp); the DNS
+      // goes into smf.dns in step 2a. Dropping it here also cleans the key
+      // older versions of this function wrote.
       const kept = lines.slice(startIdx, endIdx)
         .filter(l => l.trim() === '' || /^\s*[-\s]*(subnet|gateway|dnn):\s/.test(l));
       // Match the entry's own indentation rather than assuming 6 spaces, so a
       // file indented differently doesn't get a misaligned dns block.
-      const fieldIndent = ' '.repeat(blockIndent + 2);
-      kept.push(`${fieldIndent}dns:`, `${fieldIndent}  - ${ueDns}`);
       lines.splice(startIdx, endIdx - startIdx, ...kept);
     }
   } else {
@@ -2323,7 +2364,7 @@ export function updateSmfImsSession(raw: string, pcscfIp: string, dnsIp?: string
         insertIdx++;
       }
       const indent = ' '.repeat(sessionIndent + 2);
-      const imsEntry = `${indent}- subnet: 10.46.0.0/24\n${indent}  gateway: 10.46.0.1\n${indent}  dnn: ims\n${indent}  dns:\n${indent}    - ${ueDns}`;
+      const imsEntry = `${indent}- subnet: 10.46.0.0/24\n${indent}  gateway: 10.46.0.1\n${indent}  dnn: ims`;
       lines.splice(insertIdx, 0, ...imsEntry.split('\n'));
     }
   }
@@ -2355,6 +2396,9 @@ export function updateSmfImsSession(raw: string, pcscfIp: string, dnsIp?: string
     const insertAt = mtuIdx >= 0 ? mtuIdx : (fdIdx >= 0 ? fdIdx : lines.length);
     lines.splice(insertAt, 0, ...pCscfEntry.split('\n'));
   }
+
+  // Step 2a: the DNS UEs are handed (global: see imsUeDnsIp).
+  lines = withPrimaryDns(lines, ueDns);
 
   // Step 3: Add parameter.no_ipv4v6_local_addr_in_packet_filter — required for
   // VoLTE UEs that self-assign IPv6 local addresses.

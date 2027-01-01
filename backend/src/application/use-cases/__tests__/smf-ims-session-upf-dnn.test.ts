@@ -102,16 +102,18 @@ describe('updateSmfImsSession with a per-UPF dnn route', () => {
     expect(d.smf.metrics?.server?.[0]?.port).toBe(9090);
     expect(d.smf.mtu).toBe(1360);
     expect(d.smf.freeDiameter).toBe('/etc/freeDiameter/smf.conf');
-    expect(d.smf.dns).toEqual(['10.45.0.1', '2001:4860:4860::8888', '2001:4860:4860::8844']);
+    // The P-CSCF address goes first (BIND is loopback-only here), the operator's own server second.
+    expect(d.smf.dns).toEqual(['10.46.0.1', '10.45.0.1', '2001:4860:4860::8888', '2001:4860:4860::8844']);
   });
 
-  it('still does its actual job: the ims session gets dns, and p-cscf is set', () => {
+  it('still does its actual job: UEs get a DNS that answers, and p-cscf is set', () => {
     const d = yaml.load(out()) as any;
     const ims = d.smf.session.find((s: any) => s.dnn === 'ims');
     expect(ims).toBeDefined();
     expect(ims.subnet).toBe('10.46.0.0/16');   // the operator's own value, preserved
     expect(ims.gateway).toBe('10.46.0.1');
-    expect(ims.dns).toEqual(['10.46.0.1']);
+    expect(ims.dns).toBeUndefined();   // per-session dns is ignored by Open5GS
+    expect(d.smf.dns[0]).toBe('10.46.0.1');
     expect(d.smf['p-cscf']).toEqual(['10.46.0.1']);
   });
 
