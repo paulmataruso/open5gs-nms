@@ -16,6 +16,8 @@ import {
   withStubListenerDisabled,
 } from '../../domain/services/resolver-conf';
 import { asyncRoute } from './middleware/async-route';
+import * as os from 'os';
+import { discoverUpstreamResolvers } from '../../infrastructure/network/host-resolvers';
 
 // Generic BIND9 management — install, service control, and a raw file editor over
 // /etc/bind. Deliberately NOT a structured zone-generation UI (that's IMS's own
@@ -356,8 +358,7 @@ export async function ensureHostResolverUsesBind(
   }
   let optionsChanged = false;
   if (readForwarders().length === 0) {
-    const { discoverUpstreamResolvers } = await import('../../infrastructure/network/host-resolvers');
-    writeForwarders(discoverUpstreamResolvers(readListenOn()).resolvers);
+    writeForwarders(defaultForwarders().resolvers);
     optionsChanged = true;
   }
   if (ensureRecursionAndAllowQuery()) optionsChanged = true;
@@ -640,7 +641,33 @@ export async function installDnsBootGate(): Promise<{ units: string[]; skipped: 
   return { units, skipped };
 }
 
-function repairZonesAndOptions(): { zonesRepaired: string[] } {
+/** Every IPv4 address on this host's own interfaces (the backend runs host-network). */
+function hostOwnIpv4(): string[] {
+  return Object.values(os.networkInterfaces())
+    .flat()
+    .filter((a): a is os.NetworkInterfaceInfo => !!a && a.family === 'IPv4')
+    .map(a => a.address);
+}
+
+/**
+ * The forwarders BIND gets when it has none: the resolvers the host itself was
+ * using (systemd-resolved's upstream list and the DHCP leases, read through
+ * /proc/1/root), falling back to public resolvers only when none can be found.
+ *
+ * A fixed 8.8.8.8/8.8.4.4 used to be written here, which sent every external
+ * lookup off-site even on a network with its own DNS -- and broke resolution
+ * outright on one that blocks outbound DNS or serves internal-only zones.
+ * Loopback (127.0.0.53 included) and this host's own addresses, BIND's
+ * listen-on among them, are excluded: forwarding BIND to itself stops
+ * resolution entirely.
+ */
+export function defaultForwarders(
+  discover: typeof discoverUpstreamResolvers = discoverUpstreamResolvers,
+): { resolvers: string[]; source: 'host' | 'fallback' } {
+  return discover(Array.from(new Set([...readListenOn(), ...hostOwnIpv4()])));
+}
+
+function repairZonesAndOptions(): { zonesRepaired: string[]; forwarders?: { resolvers: string[]; source: 'host' | 'fallback' } } {
   const namedLocalPath = `${HOST_BIND_DIR}/named.conf.local`;
   const health = checkBindHealth();
 
@@ -654,14 +681,20 @@ function repairZonesAndOptions(): { zonesRepaired: string[] } {
     fs.writeFileSync(namedLocalPath, raw.trimStart(), 'utf-8');
   }
 
+  let forwarders: { resolvers: string[]; source: 'host' | 'fallback' } | undefined;
   if (health.optionsNeedsRepair) {
     const existingForwarders = readForwarders();
-    writeForwarders(existingForwarders.length > 0 ? existingForwarders : ['8.8.8.8', '8.8.4.4']);
+    if (existingForwarders.length > 0) {
+      writeForwarders(existingForwarders);
+    } else {
+      forwarders = defaultForwarders();
+      writeForwarders(forwarders.resolvers);
+    }
     writeListenOn(readListenOn());
     ensureRecursionAndAllowQuery();
   }
 
-  return { zonesRepaired: health.undeclaredZones };
+  return { zonesRepaired: health.undeclaredZones, ...(forwarders ? { forwarders } : {}) };
 }
 
 export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger): Router {
@@ -809,9 +842,12 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
       // by hand. If the user (or an old install) already actively configured this file,
       // checkBindHealth().optionsNeedsRepair is false and this is a no-op, same as before.
       if (checkBindHealth().optionsNeedsRepair) {
-        repairZonesAndOptions();
+        const { forwarders } = repairZonesAndOptions();
         await nsenter('systemctl', ['restart', 'bind9']).catch(() => {});
-        write('Seeded default named.conf.options (recursion on, forwarders 8.8.8.8/8.8.4.4, listen-on 127.0.0.1).');
+        const fwd = forwarders
+          ? `forwarders ${forwarders.resolvers.join(', ')} (${forwarders.source === 'host' ? "the host's own resolvers" : 'public fallback, none found on the host'})`
+          : 'existing forwarders kept';
+        write(`Seeded default named.conf.options (recursion on, ${fwd}, listen-on 127.0.0.1).`);
       }
       await auditLogger.log({ action: 'bind_install', user, success: true });
       write('\n✅ BIND9 installed.');

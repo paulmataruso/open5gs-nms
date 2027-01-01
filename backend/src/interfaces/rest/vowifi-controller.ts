@@ -24,7 +24,7 @@ import {
 } from '../../application/use-cases/vowifi-build';
 import { isEasycore } from '../../domain/services/easycore-stack';
 import { EASYCORE_PINS } from '../../config/easycore-pins';
-import { enableAndStartBind } from './bind-controller';
+import { enableAndStartBind, defaultForwarders } from './bind-controller';
 
 // Bumped whenever configureVowifi()'s generated output changes (epdg.yaml/
 // aaa.config templates, systemd unit templates, DNS zone handling, cert
@@ -299,7 +299,7 @@ function bindNamedOptionsDefault(): string {
 \tlisten-on-v6 { ::1; };
 \tallow-query { any; };
 \trecursion yes;
-\tforwarders { 8.8.8.8; 8.8.4.4; };
+\tforwarders { ${defaultForwarders().resolvers.map(ip => `${ip};`).join(' ')} };
 \tdnssec-validation no;
 };
 `;
