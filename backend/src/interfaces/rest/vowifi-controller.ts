@@ -21,6 +21,7 @@ import {
 } from '../../application/use-cases/vowifi-build';
 import { isEasycore } from '../../domain/services/easycore-stack';
 import { EASYCORE_PINS } from '../../config/easycore-pins';
+import { enableAndStartBind } from './bind-controller';
 
 // Bumped whenever configureVowifi()'s generated output changes (epdg.yaml/
 // aaa.config templates, systemd unit templates, DNS zone handling, cert
@@ -955,7 +956,7 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
       fs.writeFileSync(epcZonePath, upsertZoneRecordLine(epcZoneRaw, 'aaa', aaaListenIp), 'utf-8');
     }
 
-    await nsenter('systemctl', ['enable', '--now', 'bind9']).catch(() => {});
+    await enableAndStartBind().catch(() => {});
     await nsenter('systemctl', ['restart', 'bind9']);
     dnsConfigured = true;
   } catch { /* non-fatal — configure otherwise succeeded, logged by caller if desired */ }

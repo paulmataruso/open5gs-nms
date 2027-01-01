@@ -97,6 +97,27 @@ function stripStockForwardersComment(raw: string): string {
  * throw the count off. Returns null if there is no parseable options block, so
  * the caller can fall back rather than writing something malformed.
  */
+
+/**
+ * `systemctl enable --now` for BIND9, by its real unit name.
+ *
+ * Ubuntu 24.04 (BIND 9.18) ships `named.service` with `bind9.service` as an
+ * alias, and systemd refuses to enable an alias ("Refusing to operate on alias
+ * name or linked unit file: bind9.service") -- so the DNS page's Start button
+ * failed with a 500 and left BIND stopped. stop/restart/is-active still accept
+ * the alias; only enable does not. `named` is tried first, `bind9` after it for
+ * older releases where that is the real unit.
+ */
+export async function enableAndStartBind(
+  run: (args: string[]) => Promise<unknown> = (args) => nsenter('systemctl', args),
+): Promise<void> {
+  try {
+    await run(['enable', '--now', 'named']);
+  } catch {
+    await run(['enable', '--now', 'bind9']);
+  }
+}
+
 export function insertIntoOptionsBlock(raw: string, line: string): string | null {
   const m = raw.match(/(^|\n)[ \t]*options[ \t]*\{/);
   if (!m || m.index === undefined) return null;
@@ -732,7 +753,7 @@ export function createBindRouter(logger: pino.Logger, auditLogger: IAuditLogger)
   router.post('/start', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
     try {
-      await nsenter('systemctl', ['enable', '--now', 'bind9']);
+      await enableAndStartBind();
       await auditLogger.log({ action: 'bind_start', user, success: true });
       res.json({ ok: true });
     } catch (err) {

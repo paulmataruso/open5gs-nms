@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { startStoppedDependents } from '../../domain/services/systemd-dependents';
 import { exec, execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
@@ -1157,8 +1158,10 @@ export function createSmsRouter(
       for (const svc of ['osmo-stp', 'osmo-hlr', 'osmo-msc']) {
         await nsenter('systemctl', ['enable', '--now', svc]);
       }
-      await auditLogger.log({ action: 'sms_start', user, details: 'osmocom services started + enabled at boot', success: true });
-      res.json({ success: true, message: 'Osmocom services started.' });
+      // Stop took osmo-hnbgw / osmo-sip-connector down with them (Requires=).
+      const dependents = await startStoppedDependents(['osmo-stp', 'osmo-hlr', 'osmo-msc'], (a) => nsenter('systemctl', a));
+      await auditLogger.log({ action: 'sms_start', user, details: `osmocom services started + enabled at boot${dependents.length ? `; restarted ${dependents.join(', ')}` : ''}`, success: true });
+      res.json({ success: true, message: 'Osmocom services started.', dependentsStarted: dependents });
     } catch (err) {
       res.status(500).json({ success: false, error: String(err) });
     }
