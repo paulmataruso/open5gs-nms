@@ -108,6 +108,29 @@ interface MigrationState {
   sgcDomain: string;
   epcDomain: string;
   peerIps: Partial<Record<EpcConfService, string>>;
+  // Zones a previous run served that the current plan supersedes. Phase A
+  // keeps them serving (see applyPhaseA) and removeSupersededZones() deletes
+  // them once nothing references them any more.
+  supersededZones?: string[];
+}
+
+/**
+ * Which previously-served zones a run supersedes. Pure, so the bookkeeping
+ * is testable on its own: carries forward anything still pending, adds the
+ * prior domains the plan replaces, and never lists a domain the plan itself
+ * serves (migrating BACK to an earlier PLMN must not delete its live zone).
+ */
+export function supersededZonesAfter(
+  prior: { sgcDomain: string; epcDomain: string; supersededZones?: string[] } | null,
+  plan: { sgcDomain: string; epcDomain: string },
+): string[] {
+  if (!prior) return [];
+  const out = new Set(prior.supersededZones ?? []);
+  if (prior.sgcDomain && prior.sgcDomain !== plan.sgcDomain) out.add(prior.sgcDomain);
+  if (prior.epcDomain && prior.epcDomain !== plan.epcDomain) out.add(prior.epcDomain);
+  out.delete(plan.sgcDomain);
+  out.delete(plan.epcDomain);
+  return [...out].sort();
 }
 
 /**
@@ -344,6 +367,22 @@ export class DnsMigrationUseCase {
       bindFiles.push('named.conf.local');
     }
 
+    // The wizard's own zone FILES, not just the named.conf.local stanzas that
+    // name them. The backup never held them, so a rollback after the zones
+    // were removed restored stanzas pointing at files that no longer existed,
+    // and BIND refused to load those zones.
+    const stateForZones = await this.readMigrationState();
+    const zoneNames = stateForZones
+      ? [...new Set([stateForZones.sgcDomain, stateForZones.epcDomain, ...(stateForZones.supersededZones ?? [])])].filter(Boolean)
+      : [];
+    for (const zone of zoneNames) {
+      const src = `${BIND_ZONES_DIR}/${zone}.zone`;
+      if (await this.hostExecutor.fileExists(src)) {
+        await this.hostExecutor.copyFile(src, `${bindDir}/zones/${zone}.zone`);
+        bindFiles.push(`zones/${zone}.zone`);
+      }
+    }
+
     // Snapshot the migration state file too — otherwise a rollback restores the old
     // named.conf.local/confs but leaves state.json pointing at the (rolled-back-from)
     // domains, confusing the next plan computation.
@@ -407,6 +446,23 @@ export class DnsMigrationUseCase {
       // #4), so a whole-file copy silently deleted an IMS or VoWiFi zone
       // stanza added after the backup. Newer zone FILES are left in place as
       // before: harmless, they are simply no longer referenced.
+      // Put back any wizard zone file that is gone (removed as superseded
+      // after the backup). A file that still exists is left as it is: it may
+      // carry records other modules have added since.
+      const zoneBackupDir = `${backupDir}/bind/zones`;
+      let backedUpZones: string[] = [];
+      if (await this.hostExecutor.fileExists(zoneBackupDir)) {
+        backedUpZones = (await this.hostExecutor.listDirectory(zoneBackupDir).catch(() => [] as string[]))
+          .filter(f => f.endsWith('.zone'));
+      }
+      for (const file of backedUpZones) {
+        const dest = `${BIND_ZONES_DIR}/${file}`;
+        if (!(await this.hostExecutor.fileExists(dest))) {
+          await this.hostExecutor.copyFile(`${zoneBackupDir}/${file}`, dest);
+          details.push(`Restored zone file ${file}`);
+        }
+      }
+
       const namedLocalBackup = `${backupDir}/bind/named.conf.local`;
       if (await this.hostExecutor.fileExists(namedLocalBackup)) {
         const backupRaw = await this.hostExecutor.readFile(namedLocalBackup);
@@ -456,6 +512,41 @@ export class DnsMigrationUseCase {
     }
   }
 
+  /**
+   * Deletes the zones Phase A kept serving for a superseded PLMN, once the
+   * caller knows nothing references them any more. Idempotent: with nothing
+   * pending it does nothing and touches nothing. Returns detail lines.
+   */
+  async removeSupersededZones(): Promise<string[]> {
+    const details: string[] = [];
+    const state = await this.readMigrationState();
+    const pending = (state?.supersededZones ?? [])
+      .filter(z => z !== state?.sgcDomain && z !== state?.epcDomain);
+    if (!state || pending.length === 0) return details;
+
+    let namedLocal = '';
+    try { namedLocal = await this.hostExecutor.readFile(`${BIND_DIR}/named.conf.local`); } catch { /* no stanzas to drop */ }
+    let updated = namedLocal;
+    for (const zone of pending) {
+      updated = removeNamedZone(updated, zone);
+      await this.hostExecutor.executeLocalCommand('rm', ['-f', `${BIND_ZONES_DIR}/${zone}.zone`]).catch(() => {});
+      details.push(`Removed superseded zone ${zone} (nothing references it any more)`);
+    }
+    if (namedLocal && updated !== namedLocal) {
+      await this.hostExecutor.writeFile(`${BIND_DIR}/named.conf.local`, updated);
+      const r = await this.hostExecutor.restartService('bind9');
+      if (r.exitCode !== 0) details.push(`WARNING: bind9 restart after zone cleanup failed: ${r.stderr.trim() || `exit ${r.exitCode}`}`);
+    }
+    await this.writeMigrationState({ ...state, supersededZones: [] });
+    return details;
+  }
+
+  /** Zones Phase A is still serving for a superseded PLMN. */
+  async pendingSupersededZones(): Promise<string[]> {
+    const state = await this.readMigrationState();
+    return state?.supersededZones ?? [];
+  }
+
   // ── Phase A — DNS only. Zero risk, touches no NF config. ─────────────────
 
   async applyPhaseA(plan: DnsMigrationPlan): Promise<PhaseResult> {
@@ -463,26 +554,18 @@ export class DnsMigrationUseCase {
     try {
       await this.hostExecutor.createDirectory(BIND_ZONES_DIR);
 
-      // If a previous migration left different zones behind (e.g. the PLMN changed
-      // since the last run), remove the stale ones — otherwise they linger orphaned
-      // in named.conf.local/BIND_ZONES_DIR forever, referenced by nothing.
+      // Zones a previous run served that this plan supersedes (the PLMN
+      // changed) are KEPT here, serving alongside the new ones. Phase A used
+      // to delete them on the spot, but every NF still holds the old FQDNs
+      // until Phase B (Diameter peers) and Phase C (SBI URIs) rewrite and
+      // restart it — found live on a PLMN migration: UDR logged `Could not
+      // resolve host: scp.5gc.mnc070.mcc999.3gppnetwork.org` and
+      // `ogs_sbi_parse_uri() failed` straight after Phase A. They are removed
+      // by removeSupersededZones() once nothing references them.
       const priorState = await this.readMigrationState();
-      let namedLocalForCleanup = '';
-      if (priorState && (priorState.sgcDomain !== plan.sgcDomain || priorState.epcDomain !== plan.epcDomain)) {
-        try { namedLocalForCleanup = await this.hostExecutor.readFile(`${BIND_DIR}/named.conf.local`); } catch { /* nothing to clean */ }
-        if (namedLocalForCleanup) {
-          if (priorState.sgcDomain !== plan.sgcDomain) {
-            namedLocalForCleanup = removeNamedZone(namedLocalForCleanup, priorState.sgcDomain);
-            await this.hostExecutor.executeLocalCommand('rm', ['-f', `${BIND_ZONES_DIR}/${priorState.sgcDomain}.zone`]).catch(() => {});
-            details.push(`Removed stale zone ${priorState.sgcDomain} (superseded by ${plan.sgcDomain})`);
-          }
-          if (priorState.epcDomain !== plan.epcDomain) {
-            namedLocalForCleanup = removeNamedZone(namedLocalForCleanup, priorState.epcDomain);
-            await this.hostExecutor.executeLocalCommand('rm', ['-f', `${BIND_ZONES_DIR}/${priorState.epcDomain}.zone`]).catch(() => {});
-            details.push(`Removed stale zone ${priorState.epcDomain} (superseded by ${plan.epcDomain})`);
-          }
-          await this.hostExecutor.writeFile(`${BIND_DIR}/named.conf.local`, namedLocalForCleanup);
-        }
+      const supersededZones = supersededZonesAfter(priorState, plan);
+      for (const zone of supersededZones) {
+        details.push(`Kept previous zone ${zone} serving until nothing references it (removed after the NFs have moved)`);
       }
 
       // Carry forward every A record this plan does NOT own.
@@ -560,7 +643,7 @@ export class DnsMigrationUseCase {
         const peerName = rec.fqdn.split('.')[0] as EpcConfService;
         if ((EPC_CONF_SERVICES as readonly string[]).includes(peerName)) peerIps[peerName] = rec.ip;
       }
-      await this.writeMigrationState({ sgcDomain: plan.sgcDomain, epcDomain: plan.epcDomain, peerIps });
+      await this.writeMigrationState({ sgcDomain: plan.sgcDomain, epcDomain: plan.epcDomain, peerIps, supersededZones });
       details.push('Recorded migration state for future re-runs');
 
       // BIND itself answering correctly (verified above via dig) isn't sufficient —
@@ -718,7 +801,7 @@ export class DnsMigrationUseCase {
 
   // ── Phase C — 5GC SBI mesh (client.nrf/client.scp/client.nsi URIs -> FQDN). ────
 
-  async applyPhaseC(plan: DnsMigrationPlan): Promise<PhaseResult> {
+  async applyPhaseC(plan: DnsMigrationPlan, opts: { deferZoneCleanup?: boolean } = {}): Promise<PhaseResult> {
     const details: string[] = [];
     try {
       // Defense in depth: Phase A already does this at its own end, but Phase C is the
@@ -862,6 +945,12 @@ export class DnsMigrationUseCase {
       if (crashedServices.length > 0) {
         throw new Error(`${crashedServices.length} NF(s) not active after restart: ${crashedServices.join(', ')} — check journalctl -u <unit> for FQDN resolution or other startup failures`);
       }
+
+      // Every core NF now uses the new FQDNs (Diameter since Phase B, SBI as
+      // of this restart), so the superseded zones have nothing left to serve.
+      // The PLMN Migration Wizard defers this to the end of its Phase D,
+      // because its application modules only move there.
+      if (!opts.deferZoneCleanup) details.push(...await this.removeSupersededZones());
 
       await this.auditLogger.log({ action: 'dns_migration_phase_c', user: 'admin', details: details.join('; '), success: true });
       return { phase: 'C', success: true, details };

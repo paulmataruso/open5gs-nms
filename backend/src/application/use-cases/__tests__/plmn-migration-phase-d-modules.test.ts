@@ -46,6 +46,12 @@ const PLAN: PlmnMigrationPlan = {
   imsInstalled: false, smsConfigured: false, vowifiInstalled: false, warnings: [],
 };
 
+// The DNS use-case, as far as Phase D/E use it: superseded-zone cleanup.
+const DNS = {
+  removeSupersededZones: jest.fn().mockResolvedValue([]),
+  pendingSupersededZones: jest.fn().mockResolvedValue([]),
+};
+
 function secgwState(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     configured: true, gatewayIp: '10.0.75.20', interfaceMode: 'dummy', poolCidr: '10.0.75.200/29',
@@ -64,7 +70,7 @@ function makeUseCase(): { uc: PlmnMigrationUseCase; host: { [k: string]: jest.Mo
   };
   const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
   const uc = new PlmnMigrationUseCase(
-    host as unknown as IHostExecutor, {} as never, {} as never,
+    host as unknown as IHostExecutor, {} as never, DNS as never,
     { log: jest.fn().mockResolvedValue(undefined) } as never, logger as never,
   );
   return { uc, host };
@@ -204,7 +210,7 @@ describe('Phase E — checks the modules Phase D now moves', () => {
     const repo = { loadAll: jest.fn().mockResolvedValue({}) };
     const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
     const uc = new PlmnMigrationUseCase(
-      host as never, repo as never, {} as never, { log: jest.fn().mockResolvedValue(undefined) } as never, logger as never,
+      host as never, repo as never, DNS as never, { log: jest.fn().mockResolvedValue(undefined) } as never, logger as never,
     );
     return uc.applyPhaseE(PLAN);
   }
@@ -296,7 +302,7 @@ describe('Phase E — SEPP serving', () => {
       const repo = { loadAll: jest.fn().mockResolvedValue({ sepp1: { rawYaml: { sepp: { serving } } } }) };
       const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
       return new PlmnMigrationUseCase(
-        host as never, repo as never, {} as never, { log: jest.fn().mockResolvedValue(undefined) } as never, logger as never,
+        host as never, repo as never, DNS as never, { log: jest.fn().mockResolvedValue(undefined) } as never, logger as never,
       ).applyPhaseE(PLAN);
     };
     const stale = await run([{ plmn_id: { mcc: '999', mnc: '70' } }]);
@@ -305,5 +311,23 @@ describe('Phase E — SEPP serving', () => {
     const moved = await run([{ plmn_id: { mcc: '001', mnc: '01' } }, { plmn_id: { mcc: '310', mnc: '410' } }]);
     expect(moved.details).toContain('sepp1.yaml serving plmn_id: OK');
     expect(moved.success).toBe(true);
+  });
+});
+
+describe('Phase D — the superseded PLMN zones', () => {
+  it('are removed once every module has moved', async () => {
+    const r = await makeUseCase().uc.applyPhaseD(PLAN);
+    expect(r.success).toBe(true);
+    expect(DNS.removeSupersededZones).toHaveBeenCalledTimes(1);
+  });
+
+  it('are kept while a module failed to move, since it may still use an old name', async () => {
+    smsc.isVectorcoreSmscConfigured.mockReturnValue(true);
+    smsc.configureVectorcoreSmsc.mockResolvedValue({ success: false, error: 'boom' });
+    DNS.pendingSupersededZones.mockResolvedValueOnce(['epc.mnc070.mcc999.3gppnetwork.org']);
+    const r = await makeUseCase().uc.applyPhaseD(PLAN);
+    expect(r.success).toBe(false);
+    expect(DNS.removeSupersededZones).not.toHaveBeenCalled();
+    expect(r.details.join(' ')).toContain('Kept previous zone(s) epc.mnc070.mcc999.3gppnetwork.org');
   });
 });

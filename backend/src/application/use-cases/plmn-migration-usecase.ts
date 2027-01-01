@@ -377,7 +377,9 @@ export class PlmnMigrationUseCase {
     const details: string[] = [];
     try {
       const dnsPlan = await this.dnsMigrationUseCase.computeMigrationPlan();
-      const dnsResult = await this.dnsMigrationUseCase.applyPhaseC(dnsPlan);
+      // The superseded PLMN's zones stay serving past Phase C here: the
+      // application modules (IMS, VoWiFi, SecGW ...) only move in Phase D.
+      const dnsResult = await this.dnsMigrationUseCase.applyPhaseC(dnsPlan, { deferZoneCleanup: true });
       details.push(...dnsResult.details);
       if (!dnsResult.success) throw new Error(dnsResult.error ?? 'DNS phase C failed');
 
@@ -544,6 +546,17 @@ export class PlmnMigrationUseCase {
       // `secgw.<EPC realm>`, derived from the PLMN at Configure time.
       await step('SecGW', () => this.migrateSecgw(oldMcc, oldMnc, plan, details));
 
+      // Every module has now moved, so the old PLMN's 5gc/epc zones — kept
+      // serving since Phase A so nothing lost resolution mid-migration — have
+      // nothing left to serve. Kept when a module failed: it may still hold an
+      // old name, and a re-run of Phase D removes them once it succeeds.
+      if (failures.length === 0) {
+        details.push(...await this.dnsMigrationUseCase.removeSupersededZones());
+      } else {
+        const pending = await this.dnsMigrationUseCase.pendingSupersededZones();
+        if (pending.length > 0) details.push(`Kept previous zone(s) ${pending.join(', ')} serving because a module did not migrate — re-run Phase D to remove them`);
+      }
+
       const ok = failures.length === 0;
       await this.auditLogger.log({ action: 'plmn_migration_phase_d', user: 'admin', details: details.join('; '), success: ok });
       return ok
@@ -649,6 +662,14 @@ export class PlmnMigrationUseCase {
         const ok = list.entries.every(e => e.plmn_id?.mcc === plan.newMcc && e.plmn_id?.mnc === plan.newMnc);
         details.push(`${list.label}: ${ok ? 'OK' : 'MISMATCH'}`);
         if (!ok) consistent = false;
+      }
+
+      // Zones kept for the superseded PLMN: expected to be gone once Phase D
+      // has succeeded. Reported, not failed — serving an extra zone breaks
+      // nothing, and removing it is Phase D's job, not a verifier's.
+      const pendingZones = await this.dnsMigrationUseCase.pendingSupersededZones().catch(() => [] as string[]);
+      if (pendingZones.length > 0) {
+        details.push(`Previous PLMN zone(s) still served: ${pendingZones.join(', ')} — removed when Phase D completes without a failed module`);
       }
 
       // SEPP serving: may hold several home PLMNs, so the check is "none left
