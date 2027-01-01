@@ -119,7 +119,7 @@ export class DnsMigrationUseCase {
     // Run after smf.conf's realm changes (Phase B, rollback): modules that
     // must present SMF's realm -- SigScale OCS -- follow it. Injected so
     // this use-case does not import interface-layer controllers.
-    private readonly afterDiameterRealmChange: () => Promise<string[]> = async () => [],
+    private readonly afterDiameterRealmChange: () => Promise<string[]> = () => Promise.resolve([]),
   ) {}
 
   // ── Shared helpers ────────────────────────────────────────────────────────

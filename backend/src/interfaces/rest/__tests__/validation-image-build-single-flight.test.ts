@@ -5,11 +5,11 @@ const pending: Array<(err: Error | null) => void> = [];
 const execFile = jest.fn((_cmd: string, _args: string[], _opts: unknown, cb: (e: Error | null, out: string, err: string) => void) => {
   pending.push((e) => cb(e, '', ''));
 });
-jest.mock('child_process', () => ({ ...jest.requireActual('child_process'), execFile }));
+jest.mock('child_process', () => ({ ...jest.requireActual<typeof import('child_process')>('child_process'), execFile }));
 
 import { dockerBuild } from '../validation-controller';
 
-const builds = (): number => execFile.mock.calls.filter(c => c[0] === 'docker' && (c[1] as string[])[0] === 'build').length;
+const builds = (): number => execFile.mock.calls.filter(c => c[0] === 'docker' && c[1][0] === 'build').length;
 
 describe('srsRAN image build is single-flight per tag', () => {
   beforeEach(() => { execFile.mockClear(); pending.length = 0; });

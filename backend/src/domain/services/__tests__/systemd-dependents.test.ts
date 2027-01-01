@@ -15,16 +15,16 @@ describe('parseReverseDependencies', () => {
 describe('startStoppedDependents', () => {
   // SMS Stop took osmo-hnbgw and osmo-sip-connector down (Requires=), and SMS
   // Start used to leave them down.
-  function host(state: Record<string, { enabled: boolean; active: boolean }>, reverse: Record<string, string>) {
+  function host(state: Record<string, { enabled: boolean; active: boolean }>, reverse: Record<string, string>): { run: (a: string[]) => Promise<{ stdout: string }>; calls: string[][] } {
     const calls: string[][] = [];
-    const run = async (a: string[]): Promise<{ stdout: string }> => {
+    const run = (a: string[]): Promise<{ stdout: string }> => {
       calls.push(a);
-      if (a[0] === 'list-dependencies') return { stdout: reverse[a[a.length - 1]] ?? '' };
+      if (a[0] === 'list-dependencies') return Promise.resolve({ stdout: reverse[a[a.length - 1]] ?? '' });
       const s = state[a[1]];
-      if (a[0] === 'is-enabled') { if (s?.enabled) return { stdout: 'enabled\n' }; throw new Error('disabled'); }
-      if (a[0] === 'is-active') { if (s?.active) return { stdout: 'active\n' }; throw new Error('inactive'); }
-      if (a[0] === 'start') { state[a[1]].active = true; return { stdout: '' }; }
-      return { stdout: '' };
+      if (a[0] === 'is-enabled') return s?.enabled ? Promise.resolve({ stdout: 'enabled\n' }) : Promise.reject(new Error('disabled'));
+      if (a[0] === 'is-active') return s?.active ? Promise.resolve({ stdout: 'active\n' }) : Promise.reject(new Error('inactive'));
+      if (a[0] === 'start') state[a[1]].active = true;
+      return Promise.resolve({ stdout: '' });
     };
     return { run, calls };
   }
@@ -53,12 +53,12 @@ describe('enableAndStartBind', () => {
   // Ubuntu 24.04: bind9.service is an alias and systemd refuses to enable it.
   it('enables the real unit, named, first', async () => {
     const calls: string[][] = [];
-    await enableAndStartBind(async (a) => { calls.push(a); });
+    await enableAndStartBind((a) => { calls.push(a); return Promise.resolve(); });
     expect(calls).toEqual([['enable', '--now', 'named']]);
   });
   it('falls back to bind9 where that is the real unit', async () => {
     const calls: string[][] = [];
-    await enableAndStartBind(async (a) => { calls.push(a); if (a[2] === 'named') throw new Error('no such unit'); });
+    await enableAndStartBind((a) => { calls.push(a); return a[2] === 'named' ? Promise.reject(new Error('no such unit')) : Promise.resolve(); });
     expect(calls).toEqual([['enable', '--now', 'named'], ['enable', '--now', 'bind9']]);
   });
 });

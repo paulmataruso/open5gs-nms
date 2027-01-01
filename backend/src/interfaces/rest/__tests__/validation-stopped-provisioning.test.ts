@@ -18,8 +18,8 @@ describe('a provisioning task that outlives its session', () => {
     const killed: string[] = []; const ifaces: string[] = [];
     const session = { containers: ['ue-val-5g-s1'], dummyInterfaces: ['val-gnb-s1'] };
     await cleanupAfterStoppedProvisioning(session, {
-      kill: async (n) => { killed.push(n); },
-      deleteIface: async (n) => { ifaces.push(n); },
+      kill: (n) => { killed.push(n); return Promise.resolve(); },
+      deleteIface: (n) => { ifaces.push(n); return Promise.resolve(); },
     });
     expect(killed).toEqual(['ue-val-5g-s1']);
     expect(ifaces).toEqual(['val-gnb-s1']);

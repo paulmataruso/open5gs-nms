@@ -8,7 +8,7 @@ function fakeRepo(): IConfigRepository {
   const repo: Record<string, unknown> = {};
   for (const nf of OPEN5GS_DAEMON_SERVICES) {
     const method = `load${nf.charAt(0).toUpperCase()}${nf.slice(1)}`;
-    repo[method] = jest.fn(async () => ({ rawYaml: { nf } }));
+    repo[method] = jest.fn(() => Promise.resolve({ rawYaml: { nf } }));
   }
   return repo as unknown as IConfigRepository;
 }
