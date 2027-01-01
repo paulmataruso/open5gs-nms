@@ -86,7 +86,7 @@ export class CrossServiceValidator {
       });
     const sgwu = addrs('sgwu');
     const upf = new Set(addrs('upf'));
-    const wildcard = (a: string) => a === '0.0.0.0' || a === '::';
+    const wildcard = (a: string): boolean => a === '0.0.0.0' || a === '::';
     const shared = sgwu.filter(a => upf.has(a) || (wildcard(a) && upf.size > 0)
       || [...upf].some(u => wildcard(u)));
     if (shared.length === 0) return;
@@ -104,7 +104,7 @@ export class CrossServiceValidator {
   private validateSessionPoolOrder(configs: AllConfigs, errors: ValidationError[]): void {
     for (const nf of ['smf', 'upf'] as const) {
       const sessions = digArray(configs[nf]?.rawYaml, nf, 'session');
-      const family = (s: unknown) => (String(dig(s, 'subnet') ?? '').includes(':') ? 6 : 4);
+      const family = (s: unknown): 4 | 6 => { const sub = dig(s, 'subnet'); return typeof sub === 'string' && sub.includes(':') ? 6 : 4; };
       for (let i = 0; i < sessions.length; i++) {
         const dnn = dig(sessions[i], 'dnn');
         if (typeof dnn !== 'string' || !dnn) continue;

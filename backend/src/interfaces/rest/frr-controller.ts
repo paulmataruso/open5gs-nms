@@ -744,7 +744,7 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
         throw new Error('No transit CIDR is configured. Set the transit interface address on the FRR page first.');
       }
       const transitNetCidr = (() => {
-        const cidr = state.transitCidr as string;
+        const cidr = state.transitCidr;
         const [ip, prefix] = cidr.split('/');
         const prefixLen = parseInt(prefix);
         const ipParts = ip.split('.').map(Number);

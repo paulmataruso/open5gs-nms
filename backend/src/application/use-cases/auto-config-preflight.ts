@@ -155,7 +155,7 @@ export function gtpuPortConflictMessage(input: PreflightInput, hostAddresses: st
   const sgwu = (input.sgwuGtpIP ?? '').trim();
   const upf = (input.upfGtpIP ?? '').trim();
   if (!sgwu || !upf) return null;
-  const wildcard = (a: string) => a === '0.0.0.0' || a === '::';
+  const wildcard = (a: string): boolean => a === '0.0.0.0' || a === '::';
   if (sgwu !== upf && !wildcard(sgwu) && !wildcard(upf)) return null;
   const spare = hostAddresses.filter(a => a !== sgwu && a !== upf && /^\d+\.\d+\.\d+\.\d+$/.test(a)
     && !/^127\./.test(a) && !/^169\.254\./.test(a));

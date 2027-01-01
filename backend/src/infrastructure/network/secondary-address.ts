@@ -75,7 +75,7 @@ export function probeToolMissing(f: { code?: string | number; stderr?: string })
  * and right before Auto-Configuration probes. Never throws.
  */
 export async function ensureHostArping(): Promise<'present' | 'installed' | 'unavailable'> {
-  const has = async () => nsenter('sh', ['-c', 'command -v arping'], 5000).then(() => true).catch(() => false);
+  const has = (): Promise<boolean> => nsenter('sh', ['-c', 'command -v arping'], 5000).then(() => true).catch(() => false);
   if (await has()) return 'present';
   await nsenter('sh', ['-c', 'DEBIAN_FRONTEND=noninteractive apt-get install -y -q iputils-arping'], 300000).catch(() => undefined);
   return (await has()) ? 'installed' : 'unavailable';
