@@ -41,6 +41,31 @@ describe('startStoppedDependents', () => {
     const started = await startStoppedDependents(['osmo-stp', 'osmo-hlr', 'osmo-msc'], run);
     expect(started.sort()).toEqual(['osmo-hnbgw.service', 'osmo-sip-connector.service']);
   });
+  it('follows the chain: SMS Stop also took osmo-hnodeb down through osmo-hnbgw', async () => {
+    // Measured on VM140 after the fix above: Start brought osmo-hnbgw back but
+    // not osmo-hnodeb (Requires=osmo-hnbgw), because the reverse listing is
+    // direct-only.
+    const state = {
+      'osmo-hnbgw.service': { enabled: true, active: false },
+      'osmo-hnodeb.service': { enabled: true, active: false },
+      'osmo-bsc.service': { enabled: true, active: true },
+    };
+    const { run } = host(state, {
+      'osmo-stp.service': STP_REVERSE,
+      'osmo-hnbgw.service': 'osmo-hnbgw.service\n  osmo-hnodeb.service\n  multi-user.target\n',
+    });
+    const started = await startStoppedDependents(['osmo-stp'], run);
+    expect(started).toEqual(['osmo-hnbgw.service', 'osmo-hnodeb.service']);
+  });
+  it('does not descend through a disabled dependent', async () => {
+    const state = { 'osmo-hnbgw.service': { enabled: false, active: false }, 'osmo-hnodeb.service': { enabled: true, active: false } };
+    const { run, calls } = host(state, {
+      'osmo-stp.service': STP_REVERSE,
+      'osmo-hnbgw.service': 'osmo-hnbgw.service\n  osmo-hnodeb.service\n',
+    });
+    expect(await startStoppedDependents(['osmo-stp'], run)).toEqual([]);
+    expect(calls.some(c => c[0] === 'list-dependencies' && c[c.length - 1] === 'osmo-hnbgw.service')).toBe(false);
+  });
   it('leaves a dependent an operator disabled alone, and never restarts the module\'s own units', async () => {
     const state = { 'osmo-hnodeb.service': { enabled: false, active: false }, 'osmo-hnbgw.service': { enabled: true, active: false } };
     const { run, calls } = host(state, { 'osmo-hnbgw.service': 'osmo-hnbgw.service\n  osmo-hnodeb.service\n' });

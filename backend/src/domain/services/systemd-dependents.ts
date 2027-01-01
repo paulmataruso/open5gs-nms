@@ -20,18 +20,28 @@ export function parseReverseDependencies(stdout: string): string[] {
 
 export async function startStoppedDependents(units: string[], run: SystemctlRunner): Promise<string[]> {
   const own = new Set(units.map(u => (u.endsWith('.service') ? u : `${u}.service`)));
-  const candidates = new Set<string>();
-  for (const u of own) {
-    const out = await run(['list-dependencies', '--reverse', '--plain', '--no-legend', '--no-pager', u]).catch(() => ({ stdout: '' }));
-    for (const dep of parseReverseDependencies(out.stdout)) if (!own.has(dep)) candidates.add(dep);
-  }
+  // `list-dependencies --reverse` without --all lists only DIRECT dependents,
+  // and a stop propagates through the whole chain: SMS Stop takes osmo-stp ->
+  // osmo-hnbgw (Requires=osmo-stp) -> osmo-hnodeb (Requires=osmo-hnbgw). So
+  // walk breadth-first, parents before children, and descend only through an
+  // ENABLED dependent -- starting a child of a disabled unit would start that
+  // unit too through its own Requires=.
+  const seen = new Set<string>(own);
+  const queue = [...own];
   const started: string[] = [];
-  for (const dep of candidates) {
-    const enabled = (await run(['is-enabled', dep]).catch(() => ({ stdout: '' }))).stdout.trim();
-    if (enabled !== 'enabled') continue;
-    const active = (await run(['is-active', dep]).catch(() => ({ stdout: '' }))).stdout.trim();
-    if (active === 'active') continue;
-    try { await run(['start', dep]); started.push(dep); } catch { /* reported by the unit's own page */ }
+  while (queue.length > 0) {
+    const u = queue.shift() as string;
+    const out = await run(['list-dependencies', '--reverse', '--plain', '--no-legend', '--no-pager', u]).catch(() => ({ stdout: '' }));
+    for (const dep of parseReverseDependencies(out.stdout)) {
+      if (seen.has(dep)) continue;
+      seen.add(dep);
+      const enabled = (await run(['is-enabled', dep]).catch(() => ({ stdout: '' }))).stdout.trim();
+      if (enabled !== 'enabled') continue;
+      queue.push(dep);
+      const active = (await run(['is-active', dep]).catch(() => ({ stdout: '' }))).stdout.trim();
+      if (active === 'active') continue;
+      try { await run(['start', dep]); started.push(dep); } catch { /* reported by the unit's own page */ }
+    }
   }
   return started;
 }

@@ -3,6 +3,7 @@ import { createCellBroadcastRouters } from './interfaces/rest/cell-broadcast-con
 import { createImsAudioLookup } from './application/use-cases/ue-ims-audio';
 import express from 'express';
 import cors from 'cors';
+import * as path from 'path';
 import helmet from 'helmet';
 import compression from 'compression';
 import { WebSocketServer } from 'ws';
@@ -11,6 +12,7 @@ import { loadAppConfig } from './config';
 import { LocalHostExecutor } from './infrastructure/system/local-host-executor';
 import { YamlConfigRepository } from './infrastructure/yaml/yaml-config-repository';
 import { MongoSubscriberRepository } from './infrastructure/mongodb/mongo-subscriber-repository';
+import { apiErrorHandler } from './interfaces/rest/middleware/api-error-handler';
 import { FileAuditLogger } from './infrastructure/logging/file-audit-logger';
 import { WssBroadcaster } from './infrastructure/websocket/wss-broadcaster';
 import { LoadConfigUseCase } from './application/use-cases/load-config';
@@ -533,6 +535,8 @@ async function main() {
     config.prometheusUrl,
     logger,
     config.port,
+    // The tracked file older releases wrote the live config into.
+    path.join(path.dirname(path.dirname(config.prometheusConfigPath)), 'prometheus.yml'),
   );
 
   // Regenerate prometheus.yml on every startup, not just on "Apply Config".
@@ -961,33 +965,8 @@ async function main() {
     releaseContext: config.sasbenchReleaseContext,
   }, sasLogger, hostExecutor, auditLogger));
 
-  // Error handler
-  app.use(
-    (
-      err: Error,
-      _req: express.Request,
-      res: express.Response,
-      _next: express.NextFunction,
-    ) => {
-      logger.error({ err }, 'Unhandled error');
-      // A streaming endpoint has already sent its headers (CLAUDE.md pattern
-      // #5: every module's /install chunks apt-get output), and calling
-      // res.status() after that throws ERR_HTTP_HEADERS_SENT from inside this
-      // very handler. Express would then fall back to its default handler and
-      // destroy the socket, so the client's symptom would be a dropped
-      // connection and the real error would be buried under a second one.
-      // Ending the response is all that is left to do, and the error is
-      // already logged above.
-      if (res.headersSent) {
-        res.end();
-        return;
-      }
-      res.status(500).json({
-        success: false,
-        error: 'Internal server error',
-      });
-    },
-  );
+  // Error handler (see api-error-handler.ts)
+  app.use(apiErrorHandler(logger));
 
   // Start HTTP server
   const httpServer = app.listen(config.port, () => {
