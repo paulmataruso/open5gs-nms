@@ -3188,6 +3188,29 @@ export type ImsConfigureFullInput = ImsConfigureInput & { mcc: string; mnc: stri
  * default here would invite a caller to use a coincidental value — the real
  * bug this file's own comment above records.
  */
+/**
+ * How configureIms() brings each IMS unit up: `restart`, or `enable --now`.
+ *
+ * `enable --now` is a no-op on a unit that is already running, so any unit
+ * whose config file Configure REWRITES and which reads that file only at
+ * startup must be restarted, or a re-Configure leaves the old process serving
+ * the old config while the run reports success.
+ *
+ * The four CSCFs were already on this list (cdp never hot-reloads its peers).
+ * rtpengine-daemon was not, and it reads `interface`/`listen-ng` from
+ * rtpengine.conf once at startup: a re-Configure or an IP Plan apply that moved
+ * rtpEngineIp rewrote rtpengine.conf and P-CSCF's `rtpengine_sock`, then left
+ * rtpengine listening on the OLD address, so P-CSCF had no reachable media
+ * relay for any call (found on a stock host, 2027-01-01).
+ */
+const IMS_RESTART_ON_CONFIGURE: ReadonlySet<string> = new Set([
+  'kamailio-icscf', 'kamailio-scscf', 'kamailio-pcscf', 'kamailio-smsc', 'rtpengine-daemon',
+]);
+
+export function imsConfigureStartAction(unit: string): 'restart' | 'enable-now' {
+  return IMS_RESTART_ON_CONFIGURE.has(unit) ? 'restart' : 'enable-now';
+}
+
 export const IMS_CONFIGURE_DEFAULTS = {
   pcscfIp: '10.0.1.178',
   pcscfPort: 5060,
@@ -3854,7 +3877,6 @@ export async function configureIms(
   // Confirmed live: this caused kamailio-icscf to keep running without a DefaultRoute
   // entry (cdp's "Empty routing table" error) after a Configure re-run that fixed
   // icscf.xml — enable+restart for these four instead of enable --now.
-  const kamailioCscfServices = new Set(['kamailio-icscf', 'kamailio-scscf', 'kamailio-pcscf', 'kamailio-smsc']);
   const svcs = ['bind9', 'mariadb', 'redis-server', 'pyhss-hss', 'pyhss-api', 'pyhss-diameter', 'pyhss-metrics',
                 'rtpengine-daemon', 'kamailio-icscf', 'kamailio-scscf', 'kamailio-pcscf', 'kamailio-smsc'];
   // Collected rather than thrown immediately — a restart failing partway through this
@@ -3864,7 +3886,7 @@ export async function configureIms(
   // of the previous behavior of silently returning success either way.
   const serviceFailures: string[] = [];
   for (const svc of svcs) {
-    if (kamailioCscfServices.has(svc)) {
+    if (imsConfigureStartAction(svc) === 'restart') {
       await nsenter('systemctl', ['enable', svc]).catch(() => {});
       await nsenter('systemctl', ['restart', svc]).catch(() => {});
     } else {
