@@ -205,6 +205,18 @@ function buildScscfCdrFromAccRows(
   };
 }
 
+// acc logs a missed_calls row for every failed BRANCH, not only for a call
+// that finally failed. On the EasyCore S-CSCF a number the HSS does not know
+// comes back 604 from the I-CSCF and failure_route[ONNET_failure] breaks out
+// to the PSTN gateway, which answers -- so an answered PSTN call leaves a 604
+// missed_calls row AND an INVITE 200 acc row for the same Call-ID (measured
+// on VM140 after the upgrade). Both are upserted on that Call-ID, and the
+// missed row, processed second, overwrote the answered record with 'failed'.
+// A missed row only describes the call when no answered INVITE exists.
+export function missedRowIsFinal(accRowsForCallId: Array<{ method: string }>): boolean {
+  return !accRowsForCallId.some(r => r.method === 'INVITE');
+}
+
 function buildScscfCdrFromMissedRow(
   row: KamailioAccRow,
   lookup: { byImsi: Map<string, Subscriber>; byMsisdn: Map<string, Subscriber> },
@@ -457,6 +469,8 @@ export class CdrSyncMonitor {
 
     for (const row of newMissedRows) {
       if (row.method !== 'INVITE') continue; // defensive — missed_calls should only ever get INVITE rows
+      // A failed BRANCH is not a failed call: see missedRowIsFinal().
+      if (!missedRowIsFinal(await fetchAccRowsForCallId(row.callid))) continue;
       const doc = buildScscfCdrFromMissedRow(row, lookup);
       if (doc) await upsertCdr(this.db, doc);
     }
