@@ -92,6 +92,7 @@ import { CdrSyncMonitor } from './application/use-cases/cdr/cdr-sync-monitor';
 import {
   applyGtpuSocketBuffers, applyUeDataPlaneTuning, applyNfMemoryPolicy,
 } from './application/use-cases/host-tuning';
+import { ensureUePoolReturnPath } from './application/use-cases/ue-return-path';
 import { checkMongoBootGate, installMongoBootGate } from './application/use-cases/mongo-boot-gate';
 import { OcsReservationGuard } from './application/use-cases/ocs/ocs-reservation-guard';
 import { EigrpHealthGuard } from './application/use-cases/frr/eigrp-health-guard';
@@ -367,6 +368,13 @@ async function main() {
   // recreated by upfd and these are per-netdev attributes. Never restarts an NF.
   applyUeDataPlaneTuning(hostExecutor, ['ogstun', 'ogstun2'], logger)
     .catch(err => logger.warn({ err: String(err) }, 'UE data-plane tuning failed'));
+
+  // Every UE pool needs a return path, routed or host-NAT; with neither, UEs
+  // attach and no reply ever comes back. A fresh install had neither unless
+  // the wizard's (default-off) NAT box was ticked. Pools the live routing
+  // process advertises are left alone. See ue-return-path.ts.
+  ensureUePoolReturnPath(hostExecutor, logger)
+    .catch(err => logger.warn({ err: String(err) }, 'UE pool return path failed'));
 
   // Keeps the user plane out of swap. Measured on this deployment: upfd held
   // MORE memory in swap (24,096 kB) than resident (20,956 kB) under the stock

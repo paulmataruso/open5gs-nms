@@ -293,6 +293,79 @@ export async function fixResolver(): Promise<void> {
 }
 
 
+/** The first IPv4 address in `dig +short` output, or null. */
+export function firstAnswer(digShort: string): string | null {
+  return digShort.split('\n').map(l => l.trim()).find(l => /^\d+\.\d+\.\d+\.\d+$/.test(l)) ?? null;
+}
+
+export interface HostResolverResult {
+  /** The host resolver now goes through BIND (whether or not this call changed it). */
+  usesBind: boolean;
+  changed: boolean;
+  /** Why the host resolver was left alone, when it was. */
+  reason?: string;
+}
+
+/**
+ * Point the HOST resolver at BIND, but only once BIND provably answers both
+ * our own zone and the outside world.
+ *
+ * The gap this closes, found on a fresh host 2027-01-01: fixResolver() ran
+ * from the fresh-host bootstrap, a restore and DNS-migration Phase A, but not
+ * from the ordinary path a new operator takes -- install IMS from its page and
+ * press Configure. That path installs BIND and writes the IMS zone, then
+ * leaves /etc/resolv.conf on systemd-resolved's stub, which knows nothing of
+ * the IMS zone. cdp resolves its Diameter peers with getaddrinfo() (CLAUDE.md
+ * pattern #18), so the CSCFs could not reach each other or the HSS by name.
+ *
+ * Both probes are required before switching, because the switch is host-wide:
+ * a BIND that answers our zone but cannot recurse would take every external
+ * lookup on the host down with it (apt, docker pulls, NTP pools). Forwarders
+ * come from the resolvers the host was already using, the same source
+ * Auto-Configuration uses, so an internal-only network keeps its own DNS.
+ */
+export async function ensureHostResolverUsesBind(
+  localProbe: string,
+  externalProbe = 'archive.ubuntu.com',
+): Promise<HostResolverResult> {
+  if (!checkBindHealth().resolvConfBypassesBind) {
+    const real = fs.existsSync(HOST_RESOLV_CONF) ? fs.readFileSync(HOST_RESOLV_CONF, 'utf-8') : '';
+    return { usesBind: firstNameserver(real) === BIND_NAMESERVER, changed: false,
+      reason: firstNameserver(real) === BIND_NAMESERVER ? undefined : 'resolv.conf names no nameserver' };
+  }
+  let optionsChanged = false;
+  if (readForwarders().length === 0) {
+    const { discoverUpstreamResolvers } = await import('../../infrastructure/network/host-resolvers');
+    writeForwarders(discoverUpstreamResolvers(readListenOn()).resolvers);
+    optionsChanged = true;
+  }
+  if (ensureRecursionAndAllowQuery()) optionsChanged = true;
+  if (optionsChanged) {
+    await nsenter('systemctl', ['restart', 'bind9'], 30000).catch(() => undefined);
+  }
+  const ask = async (name: string): Promise<string | null> => {
+    for (let i = 0; i < 5; i++) {
+      const r = await nsenter('dig', ['@127.0.0.1', '+short', '+time=3', '+tries=1', name, 'A'], 15000)
+        .then(o => firstAnswer(o.stdout)).catch(() => null);
+      if (r) return r;
+      await new Promise(res => setTimeout(res, 2000));
+    }
+    return null;
+  };
+  if (!(await ask(localProbe))) {
+    return { usesBind: false, changed: false, reason: `BIND does not answer ${localProbe} on 127.0.0.1` };
+  }
+  if (!(await ask(externalProbe))) {
+    return { usesBind: false, changed: false,
+      reason: `BIND answers ${localProbe} but cannot resolve ${externalProbe} (no working forwarders/recursion), so the host resolver was left alone` };
+  }
+  await fixResolver();
+  // Same pairing the bootstrap makes: once NFs depend on BIND, a slow boot must
+  // not strand them (see installDnsBootGate below). Best-effort.
+  await installDnsBootGate().catch(() => undefined);
+  return { usesBind: true, changed: true };
+}
+
 // ── DNS boot-race gate (systemd) ─────────────────────────────────────────────
 //
 // Real outage, confirmed live 2026-10-06 after a power loss: 9 of the 17 core

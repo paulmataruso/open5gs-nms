@@ -12,6 +12,7 @@ import { createDummyInterface, deleteDummyInterface } from '../../infrastructure
 import { asyncRoute } from './middleware/async-route';
 import { upsertNamedZone, removeNamedZone } from '../../domain/services/named-conf-zones';
 import { upsertZoneRecordLine } from '../../domain/services/bind-zone-records';
+import { ensureHostResolverUsesBind } from './bind-controller';
 import {
   nsenter, BUILD_WORKDIR, RUNTIME_BIN_DIR, VECTORCORE_EPDG_CONFIG_DIR, VECTORCORE_AAA_CONFIG_DIR,
   VOWIFI_BUILD_STEPS, VowifiBuildStep, buildVowifiScript,
@@ -1004,6 +1005,10 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
     await nsenter('systemctl', ['enable', '--now', 'bind9']).catch(() => {});
     await nsenter('systemctl', ['restart', 'bind9']);
     dnsConfigured = true;
+    // The AAA's Diameter peers and the ePDG discovery FQDN are names in BIND's
+    // zones; the host resolver must go through BIND for them to resolve on a
+    // host where no earlier step pointed it there (ensureHostResolverUsesBind).
+    await ensureHostResolverUsesBind(`epdg.epc.${pubDomain}`).catch(() => undefined);
   } catch { /* non-fatal — configure otherwise succeeded, logged by caller if desired */ }
 
   // Real, 2026-09-23 finding: configureVowifi() wrote every config file

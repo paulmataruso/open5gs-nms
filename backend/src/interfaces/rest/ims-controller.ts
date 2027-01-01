@@ -11,7 +11,9 @@ import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { ISubscriberRepository } from '../../domain/interfaces/subscriber-repository';
 import { requireAdmin } from './middleware/auth-middleware';
 import { asyncHandler } from './middleware/async-handler';
-import { readListenOn, writeListenOn } from './bind-controller';
+import { readListenOn, writeListenOn, ensureHostResolverUsesBind } from './bind-controller';
+import { ensureUePoolReturnPath } from '../../application/use-cases/ue-return-path';
+import { LocalHostExecutor } from '../../infrastructure/system/local-host-executor';
 import { getAppVersion } from '../../infrastructure/system/app-version';
 import { parseKamcmdOutput } from '../../infrastructure/system/kamcmd-parser';
 import { ImsCallStatsMonitor } from '../../application/use-cases/ims/call-stats-monitor';
@@ -3876,6 +3878,14 @@ export async function configureIms(
     writeYamlGuarded(HOST_UPF_YAML, updateUpfImsSession, 'add the IMS session to upf.yaml', [], HOST_IMS_UPF_BAK);
   }
 
+  // 13c. A return path for the IMS pool. Step 13's MASQUERADE only ran when it
+  // also had to create ogstun2, so it never ran once upfd had made the device
+  // itself -- see ue-return-path.ts. Same reconciler the backend runs at start.
+  {
+    const rp = await ensureUePoolReturnPath(new LocalHostExecutor(imsLogger), imsLogger);
+    if (rp.error) warnings.push(`UE pool return path: ${rp.error}`);
+  }
+
   // 14. Save state. configuredWithVersion is deliberately NOT set to the current build
   // here — it's only updated once every service below is verified to have actually come
   // up (see the end of this function). Marking it "up to date" before that verification
@@ -3943,6 +3953,16 @@ export async function configureIms(
     }
     if (!(await waitForServiceActive(svc))) {
       serviceFailures.push(await serviceFailureDetail(svc));
+    } else if (svc === 'bind9') {
+      // Before any CSCF starts: cdp resolves its Diameter peers' FQDNs with
+      // getaddrinfo(), i.e. through the HOST resolver, which on a fresh host
+      // is still systemd-resolved's stub and has never heard of the IMS zone.
+      await nsenter('rndc', ['reload']).catch(() => {});
+      const resolver = await ensureHostResolverUsesBind(`pcscf.${imsDomain}`);
+      if (!resolver.usesBind) {
+        warnings.push(`The host resolver does not use BIND, so the CSCFs cannot resolve IMS names: ${resolver.reason ?? 'unknown'}. ` +
+          'Fix BIND (DNS page) and use "Fix resolver", then re-run Configure.');
+      }
     }
   }
   // Reload bind9 zone after restart — systemctl restart alone can race with zone file writes
