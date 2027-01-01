@@ -5119,7 +5119,12 @@ export async function installIms(write: (s: string) => void): Promise<{ success:
     // separately and allowed to fail. mysqlclient accepts either a working
     // `pkg-config mariadb` or `mysql_config`, so one of the two suffices.
     const basePyhssDepsExitCode = await spawnStream(
-      'DEBIAN_FRONTEND=noninteractive apt-get install -y libmariadb-dev pkg-config build-essential 2>&1',
+      // libsctp-dev: PyHSS's requirements pin pysctp, a C extension that
+      // includes <netinet/sctp.h>. Reproduced on a blank noble host
+      // (2027-01-01): without it pysctp fails to build, pip aborts the whole
+      // requirements.txt, and PyHSS has no modules at all. The EasyCore
+      // pyHSS build (build-pyhss.sh) already lists it; this legacy path did not.
+      'DEBIAN_FRONTEND=noninteractive apt-get install -y libmariadb-dev pkg-config build-essential libsctp-dev 2>&1',
     );
     write('\n=== Optional: MySQL-flavoured client dev headers ===\n');
     const mysqlDevExitCode = await spawnStream(
