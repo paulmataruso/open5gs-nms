@@ -94,6 +94,7 @@ import {
 } from './application/use-cases/host-tuning';
 import { ensureUePoolReturnPath } from './application/use-cases/ue-return-path';
 import { ensureUpfTunDevices } from './application/use-cases/ue-tun-persistence';
+import { ensureHostAptLockWait } from './infrastructure/system/host-apt-lock';
 import { ensureHostArping } from './infrastructure/network/secondary-address';
 import { checkMongoBootGate, installMongoBootGate } from './application/use-cases/mongo-boot-gate';
 import { OcsReservationGuard } from './application/use-cases/ocs/ocs-reservation-guard';
@@ -378,7 +379,12 @@ async function main() {
   // Auto-Configuration's ARP probe runs on the host; a host not built by
   // bootstrap-fresh-host.sh may lack arping. Installing it here is what makes
   // a plain git pull + compose up leave the probe whole.
-  ensureHostArping()
+  // The apt lock wait goes first, so this install (and every later one) waits
+  // for unattended-upgrades instead of failing. See host-apt-lock.ts.
+  ensureHostAptLockWait()
+    .then(r => { if (r !== 'present') logger.info({ aptLockWait: r }, 'Host apt lock-wait drop-in'); })
+    .catch(() => undefined)
+    .then(() => ensureHostArping())
     .then(r => { if (r !== 'present') logger.info({ arping: r }, 'Host arping for Auto-Configuration duplicate detection'); })
     .catch(() => undefined);
   // Each UPF session device needs an address and an UP link; EasyCore ships

@@ -865,7 +865,8 @@ export async function installOcs(write: (s: string) => void): Promise<{ success:
       const child = exec(`nsenter -t 1 -m -u -i -p -- bash -c '` +
         `cd /tmp && ` +
         `curl -sLO https://asia-east1-apt.pkg.dev/projects/sigscale-release/pool/ubuntu-noble/sigscale-release_1.4.5-1+ubuntu24.04_all_dccb359ae044de02cad8f728fb007658.deb && ` +
-        `dpkg -i sigscale-release_*.deb && apt-get update'`);
+        // apt-get, not dpkg -i: dpkg has no lock wait (host-apt-lock.ts)
+        `DEBIAN_FRONTEND=noninteractive apt-get install -y ./sigscale-release_*.deb && apt-get update'`);
       child.stdout?.on('data', (d: Buffer) => write(d.toString()));
       child.stderr?.on('data', (d: Buffer) => write(d.toString()));
       child.on('close', (code) => resolve(code ?? 1));
