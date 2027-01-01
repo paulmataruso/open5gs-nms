@@ -706,7 +706,9 @@ export class AutoConfigUseCase {
       const addrProbe = await this.hostExecutor.executeCommand('ip', ['-o', 'addr', 'show']);
       if (addrProbe.exitCode === 0) {
         const hostAddresses = parseHostAddresses(addrProbe.stdout);
-        const gtpuConflict = gtpuPortConflictMessage(input, hostAddresses);
+        // Suggest only addresses a radio could reach: not the Docker bridges'.
+        const bridgeFree = addrProbe.stdout.split('\n').filter(l => !/^\d+:\s+(docker|br-|veth)/.test(l)).join('\n');
+        const gtpuConflict = gtpuPortConflictMessage(input, parseHostAddresses(bridgeFree));
         if (gtpuConflict) {
           this.logger.warn({ sgwuGtpIP: input.sgwuGtpIP, upfGtpIP: input.upfGtpIP }, 'Auto-config refused: GTP-U port conflict');
           await this.auditLogger.log({
