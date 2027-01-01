@@ -505,11 +505,15 @@ from a form and covers the core network functions only.
 
 ### Scope
 
-A **single interface on a flat layer-2 segment** — the common case, where the upstream
-gateway already reaches every address on the subnet. Service addresses become secondary
-addresses on the one NIC that owns the default route. It deliberately does not build a
-dummy-interface or routed (layer-3) design; those remain the Auto-Configuration Wizard
-and the FRR page.
+Two designs, chosen with `AUTOCONFIG_MODE`:
+
+- **`l2` (default) — a single interface on a flat layer-2 segment**, the common case,
+  where the upstream gateway already reaches every address on the subnet. Service
+  addresses become secondary addresses on the one NIC that owns the default route.
+- **`l3` — routed.** The management subnet carries only the management address. Every
+  service address is a /32 on its own dummy interface, advertised into OSPF, and the host
+  peers with a router over a dedicated transit interface. You give it one subnet; see
+  [Routed (L3) mode](#routed-l3-mode) below.
 
 ### Settings
 
@@ -735,6 +739,112 @@ those are conflicts the host declared rather than ones that have to be discovere
   `POST /start`
 
 ---
+
+
+### Routed (L3) mode
+
+```bash
+AUTOCONFIG_ENABLED=true
+AUTOCONFIG_MODE=l3
+AUTOCONFIG_SERVICE_SUBNET=10.0.71.0/24      # every service address comes from here
+AUTOCONFIG_TRANSIT_INTERFACE=ens19           # faces the router; never the management NIC
+AUTOCONFIG_TRANSIT_ADDRESS=192.168.253.251/24  # only if ens19 has no address yet
+AUTOCONFIG_OSPF_AREA=0
+AUTOCONFIG_OSPF_PRIORITY=0                   # never the DR on a segment a router owns
+AUTOCONFIG_OSPF_ROUTER_ID=                   # empty = the transit address
+```
+
+**Allocation** is fixed, so the same subnet always gives the same plan. Service N takes
+network + N, in the service order listed above, each on its own /32 dummy interface:
+
+| Address | Interface | Service |
+|---|---|---|
+| .1 | `dummy-amf` | AMF NGAP |
+| .2 | `dummy-upf` | UPF GTP-U |
+| .3 | `dummy-s1mme` | MME S1AP |
+| .4 | `dummy-s1u` | SGW-U GTP-U |
+| .5 | `dummy-ims` | P-CSCF / rtpengine |
+| .6 | `dummy-mmsc` | MMSC |
+| .7 | `dummy-dns` | DNS (BIND) |
+| .8 | `dummy-epdg` | ePDG |
+| .9 | `dummy-secgw` | Security Gateway |
+| .10 | `dummy-pstn-ext` | PSTN external trunk |
+| .248/29 | `dummy-secgwpool` | SecGW per-radio pool |
+
+The Security Gateway's per-radio pool is the **last** aligned block of the subnet, so a
+service added later can never land in it. It sits on its own dummy at the pool's network
+address — an address the gateway never hands to a radio — and is advertised as one
+prefix, so a tunnel's return traffic from anywhere in the network comes back to this
+host. Nokia radios, which use static traffic selectors rather than the pool, are
+unaffected.
+
+The interfaces are persisted as systemd-networkd files
+(`/etc/systemd/network/20-nms-dummy-<name>.{netdev,network}`), the same way each module's
+own dummy mode does it, and VoWiFi and the Security Gateway are configured in their
+`dummy` interface mode, so each module keeps owning its own interface under the same name.
+An interface that already carries exactly its planned address is left alone rather than
+re-created, because re-creating it would withdraw a live /32 from OSPF for a moment.
+
+**The whole subnet must be unused.** The run refuses it, before creating anything, if any
+part of it appears in:
+
+- the kernel route table (the default route aside — any other covering route, such as a
+  `10.0.0.0/8` summary, refuses);
+- OSPF's own route table, when FRR is running — this also sees prefixes a route-map keeps
+  out of the kernel;
+- any local interface.
+
+A subnet that is already routed somewhere is in use, even when nothing in it answers a
+ping, which is why this mode checks routing rather than probing addresses. Its own
+interfaces, recorded in the manifest, are excluded, so a re-run is never blocked by its
+own earlier work.
+
+**The transit address.** When the transit interface already has an address, that address
+is used as it is; the run never re-addresses a transit link, since that is usually a live
+adjacency, and refuses if `AUTOCONFIG_TRANSIT_ADDRESS` names a different one. When the
+interface has no address, it checks the address is free with arping duplicate-address
+detection (the only probe that works from an interface with no address, so without arping
+installed it refuses unless `AUTOCONFIG_SKIP_IP_CHECK=true`), configures it, and persists it
+in `/etc/netplan/99-nms-autoconfig-transit.yaml`.
+
+**The OSPF configuration** is exactly this, for the subnet above:
+
+```
+interface dummy-amf
+ ip ospf passive
+exit
+... (one passive stanza per dummy)
+interface ens19
+ ip ospf priority 0
+exit
+router ospf
+ ospf router-id 192.168.253.251
+ network 10.0.71.1/32 area 0
+ ... (one per service, .1 to .10)
+ network 10.0.71.248/29 area 0
+ network 192.168.253.0/24 area 0
+exit
+```
+
+No `redistribute`, no `default-information`, and never a UE address pool: those stay
+behind this host's own NAT. Where FRR already runs, the statements are added live through
+`vtysh` and saved with `write memory`, without restarting FRR, so existing adjacencies are
+never torn down. Passive interfaces and the transit priority go in before the network
+statements that enable OSPF on them. The run refuses, rather than changes, a running
+router-id that differs, a transit interface already running OSPF at another priority, a
+prefix already in a different area, or a router running a protocol other than OSPF. On a
+host with no FRR, it builds FRR with ospfd and starts it for the first time. The result is
+recorded in the FRR page's own state, so that page shows the same configuration.
+
+**Phases** in this mode are `detect-interface`, `transit`, `allocate`, `bind-addresses` and
+`ospf`, followed by the same phases from `core-addresses` onward as flat mode.
+
+**Switching modes** releases the previous mode's addresses: l2 to l3 removes the secondary
+addresses and their netplan drop-in; l3 to l2 deletes the dummies and withdraws their OSPF
+prefixes. A changed subnet in l3 withdraws the prefixes the old plan advertised.
+
+`GET /api/autoconfig/plan` previews all of it — interfaces, /32s, the OSPF statements, any
+conflicts, and whether FRR would be changed live or set up fresh. It only reads the host.
 
 ## Real-Time Logging
 

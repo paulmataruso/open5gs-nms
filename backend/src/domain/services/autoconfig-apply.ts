@@ -9,6 +9,7 @@
  */
 
 import type { AutoconfigPlan } from './autoconfig-plan';
+import type { L3PlanDetails, L3Request } from './autoconfig-l3';
 
 /**
  * Netplan drop-in filename.
@@ -20,6 +21,14 @@ import type { AutoconfigPlan } from './autoconfig-plan';
  * DHCP and simply gains static secondary addresses.
  */
 export const AUTOCONFIG_NETPLAN_FILE = '99-nms-autoconfig.yaml';
+
+/**
+ * L3 mode's netplan drop-in for the TRANSIT interface — written only when
+ * Auto-Configuration configured that interface's address itself (it had
+ * none). Separate from the L2 file so switching modes never leaves one mode's
+ * addresses persisted by the other's file.
+ */
+export const AUTOCONFIG_TRANSIT_NETPLAN_FILE = '99-nms-autoconfig-transit.yaml';
 
 /** Where the manifest lives on the host (under /proc/1/root from the container). */
 export const AUTOCONFIG_MANIFEST_PATH = '/etc/open5gs-nms/autoconfig-manifest.json';
@@ -45,6 +54,30 @@ network:
     ${iface}:
       addresses:
 ${addrLines}
+`;
+}
+
+/**
+ * The transit interface's netplan drop-in (L3 mode).
+ *
+ * Unlike the L2 file this one DOES carry the prefix route — the transit
+ * address is the interface's primary and only address, and OSPF needs the
+ * connected transit network to find its neighbour. `dhcp4: false` because an
+ * interface Auto-Configuration addresses had no address at all, and a DHCP
+ * client arriving later on a routed link would add a second one.
+ */
+export function transitNetplanDropIn(iface: string, address: string, prefix: number): string {
+  return `# Managed by open5gs-nms Auto-Configuration (L3 mode) — do not edit manually.
+#
+# The OSPF transit interface's address. Written only because the interface had
+# no IPv4 address when Auto-Configuration ran.
+network:
+  version: 2
+  ethernets:
+    ${iface}:
+      dhcp4: false
+      addresses:
+        - "${address}/${prefix}"
 `;
 }
 
@@ -101,14 +134,25 @@ export interface AutoconfigManifest {
   interfaceName: string;
   prefix: number;
   gateway: string;
-  /** What the env asked for, so a changed request is detected. */
-  request: { startIp: string; gateway: string; prefix: number; secgwPoolSize: number };
+  /**
+   * What the env asked for, so a changed request is detected. In L3 mode
+   * `startIp`/`gateway` are empty and the routed settings live in `l3`.
+   */
+  request: {
+    startIp: string; gateway: string; prefix: number; secgwPoolSize: number;
+    /** Absent in every manifest written before L3 mode existed, which means 'l2'. */
+    mode?: 'l2' | 'l3';
+    l3?: L3Request;
+  };
   services: Array<{ key: string; label: string; fqdnLabel: string; ip: string }>;
   secgwPool: string[];
   secgwPoolCidr: string;
   allAddresses: string[];
   skipped: string[];
   phases: Array<{ name: string; ok: boolean; detail?: string }>;
+  mode?: 'l2' | 'l3';
+  /** The routed layout, so a pinned L3 allocation rebuilds the same interfaces and OSPF statements. */
+  l3?: L3PlanDetails;
 }
 
 export const AUTOCONFIG_MANIFEST_REV = 1;
@@ -132,6 +176,8 @@ export function buildManifest(
     allAddresses: [...plan.allAddresses],
     skipped: [...plan.skipped],
     phases,
+    ...(plan.mode ? { mode: plan.mode } : {}),
+    ...(plan.l3 ? { l3: JSON.parse(JSON.stringify(plan.l3)) as L3PlanDetails } : {}),
   };
 }
 
@@ -161,6 +207,19 @@ export function canReuseManifest(
     return { reuse: false, reason: `interface changed: recorded ${manifest.interfaceName || '(none)'}, now ${interfaceName}` };
   }
   const r = manifest.request;
+  // Mode first: an L2 manifest must never be reused for an L3 request or the
+  // reverse, even when every other field happens to compare equal.
+  const wasMode = r.mode ?? 'l2';
+  const nowMode = request.mode ?? 'l2';
+  if (wasMode !== nowMode) return { reuse: false, reason: `AUTOCONFIG_MODE changed: ${wasMode} -> ${nowMode}` };
+  if (nowMode === 'l3') {
+    const a = r.l3;
+    const b = request.l3;
+    if (!a || !b || !manifest.l3) return { reuse: false, reason: 'recorded L3 manifest has no routed layout' };
+    for (const k of Object.keys(b) as Array<keyof L3Request>) {
+      if (a[k] !== b[k]) return { reuse: false, reason: `L3 setting ${k} changed: ${String(a[k])} -> ${String(b[k])}` };
+    }
+  }
   if (r.startIp !== request.startIp) return { reuse: false, reason: `AUTOCONFIG_START_IP changed: ${r.startIp} -> ${request.startIp}` };
   if (r.gateway !== request.gateway) return { reuse: false, reason: `AUTOCONFIG_GW changed: ${r.gateway} -> ${request.gateway}` };
   if (r.prefix !== request.prefix) return { reuse: false, reason: `AUTOCONFIG_SUBNET changed: /${r.prefix} -> /${request.prefix}` };
@@ -183,6 +242,8 @@ export function planFromManifest(manifest: AutoconfigManifest): AutoconfigPlan {
     secgwPoolCidr: manifest.secgwPoolCidr,
     allAddresses: [...manifest.allAddresses],
     skipped: [...manifest.skipped],
+    ...(manifest.mode ? { mode: manifest.mode } : {}),
+    ...(manifest.l3 ? { l3: JSON.parse(JSON.stringify(manifest.l3)) as L3PlanDetails } : {}),
   };
 }
 

@@ -155,6 +155,13 @@ services:
       - AUTOCONFIG_SECGW_POOL_SIZE=${AUTOCONFIG_SECGW_POOL_SIZE:-8}
       - AUTOCONFIG_SKIP_IP_CHECK=${AUTOCONFIG_SKIP_IP_CHECK:-false}
       - AUTOCONFIG_MODULES=${AUTOCONFIG_MODULES:-enabled}
+      - AUTOCONFIG_MODE=${AUTOCONFIG_MODE:-l2}
+      - AUTOCONFIG_SERVICE_SUBNET=${AUTOCONFIG_SERVICE_SUBNET:-}
+      - AUTOCONFIG_TRANSIT_INTERFACE=${AUTOCONFIG_TRANSIT_INTERFACE:-}
+      - AUTOCONFIG_TRANSIT_ADDRESS=${AUTOCONFIG_TRANSIT_ADDRESS:-}
+      - AUTOCONFIG_OSPF_AREA=${AUTOCONFIG_OSPF_AREA:-0}
+      - AUTOCONFIG_OSPF_PRIORITY=${AUTOCONFIG_OSPF_PRIORITY:-0}
+      - AUTOCONFIG_OSPF_ROUTER_ID=${AUTOCONFIG_OSPF_ROUTER_ID:-}
       # The module flags must reach the BACKEND too, not just the frontend
       # build. Auto-Configuration decides what to install from these, so if
       # they are only passed as frontend build args every flag reads as absent

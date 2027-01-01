@@ -6,6 +6,50 @@ All notable changes to open5gs-nms are documented here.
 
 ## [Unreleased]
 
+### Added — routed (L3) mode for Auto-Configuration
+
+`AUTOCONFIG_MODE=l3` addresses a deployment as a routed design instead of a flat
+one. The operator gives one subnet (`AUTOCONFIG_SERVICE_SUBNET`) and a transit
+interface. Auto-Configuration puts each service address on its own /32 dummy
+interface, advertises the addresses into OSPF, and peers with the router over the
+transit link. Flat mode is unchanged and remains the default.
+
+- **Fixed allocation.** Service N takes network + N, on the interface names
+  `dummy-amf` … `dummy-pstn-ext`. The Security Gateway pool is the subnet's last
+  aligned block, advertised as one prefix from `dummy-secgwpool`. VoWiFi and the
+  Security Gateway are configured in their `dummy` interface mode.
+- **Whole-subnet safety check.** The run refuses a subnet if any part of it is in
+  the kernel route table, in OSPF's route table, or on a local interface.
+- **OSPF contents.** The OSPF configuration holds the router-id, one `network`
+  statement per service, the pool, the transit network, `ip ospf priority` on the
+  transit interface and `ip ospf passive` on each dummy. It has no
+  redistribution, no default route and no UE pools.
+- **No restart on a running router.** On a router that is already running, the
+  statements are added live through `vtysh` and `write memory`; FRR is never
+  restarted. The run refuses to change a live router-id, area or transit priority.
+  A host with no FRR gets FRR built with ospfd.
+- **Transit address.** The transit address is configured only on an interface
+  that has none. It is checked first with arping duplicate-address detection and
+  persisted to netplan.
+- **Same pinning and preview as flat mode.** The allocation is pinned in the same
+  manifest. Switching modes releases the other mode's addresses.
+  `GET /api/autoconfig/plan` previews the interfaces, addresses and OSPF
+  statements without changing anything, and `/status` reports the mode.
+
+New settings: `AUTOCONFIG_MODE`, `AUTOCONFIG_SERVICE_SUBNET`,
+`AUTOCONFIG_TRANSIT_INTERFACE`, `AUTOCONFIG_TRANSIT_ADDRESS`, `AUTOCONFIG_OSPF_AREA`,
+`AUTOCONFIG_OSPF_PRIORITY`, `AUTOCONFIG_OSPF_ROUTER_ID` (see `.env.example`).
+
+### Fixed — Security Gateway dummy interface is a /32
+
+In `dummy` interface mode, `dummy-secgw` was created as a /24. That made the
+whole surrounding /24 look connected through it, and a routing protocol would
+advertise the whole /24 instead of the gateway's one address. It is now a /32,
+like the VoWiFi and PSTN dummies. The per-radio pool is still routed explicitly.
+An Auto-Configuration run now also reports a failed Security Gateway Configure
+as a failure: the function returns its error rather than throwing, and the run
+had been ignoring that error.
+
 ### Added — the EasyCore core stack
 
 New installs now run [EasyCore-gOpen5GS](https://github.com/Easy5GCore/EasyCore-gOpen5GS)
