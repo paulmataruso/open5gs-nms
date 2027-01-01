@@ -99,7 +99,9 @@ services:
       - LOG_LEVEL=info
       - WS_PORT=3002
       - HOST_SYSTEMCTL_PATH=/usr/bin/systemctl
-      - GENIEACS_LOG_HOST_DIR=/DOCKER/open5gs-nms/genieacs/logs
+      # Host path of ./genieacs/logs, for syslog forwarding. Leave unset: the
+      # backend derives it from this compose project's own directory.
+      - GENIEACS_LOG_HOST_DIR=${GENIEACS_LOG_HOST_DIR:-}
       # Auth
       - AUTH_DB_PATH=/app/data/auth.db
       - SESSION_MAX_AGE=86400
