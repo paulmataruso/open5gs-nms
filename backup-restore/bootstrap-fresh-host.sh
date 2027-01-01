@@ -249,7 +249,7 @@ if [[ "$CORE_STACK" == "easycore" ]]; then
     else
       # A core is already here and it is not EasyCore: that is a migration,
       # not a bootstrap, and has its own backup/rollback path.
-      warn "An Open5GS core is already installed and this host is not marked EasyCore — leaving it untouched. Migrate it with backup-restore/easycore/migrate-host.sh (see docs/easycore.md), or re-run with CORE_STACK=legacy."
+      warn "An Open5GS core is already installed and this host is not marked EasyCore — leaving it untouched here. The NMS migrates it to EasyCore by itself once it starts (see docs/easycore.md); set CORE_STACK=legacy in .env to keep the stock core."
     fi
   else
     "$EC/install-default-configs.sh"
@@ -370,6 +370,17 @@ if [[ ! -f "$REPO_ROOT/.env" ]]; then
   fi
 else
   echo ".env already exists, leaving it untouched."
+fi
+# The backend migrates a stock core to EasyCore unless .env says legacy, so a
+# host bootstrapped with CORE_STACK=legacy records that choice where the
+# backend reads it. Otherwise its first start would undo the choice.
+if [[ "$CORE_STACK" == "legacy" ]]; then
+  if grep -qE '^[[:space:]]*CORE_STACK=' "$REPO_ROOT/.env"; then
+    sed -i -E 's/^[[:space:]]*CORE_STACK=.*/CORE_STACK=legacy/' "$REPO_ROOT/.env"
+  else
+    printf '\nCORE_STACK=legacy\n' >> "$REPO_ROOT/.env"
+  fi
+  echo "CORE_STACK=legacy recorded in .env (the NMS will not migrate this host to EasyCore)."
 fi
 
 # ---------------------------------------------------------------------------

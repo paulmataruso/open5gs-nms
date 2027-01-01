@@ -22,11 +22,18 @@ trap 'rm -rf "$work"' EXIT
 # The NFs resolve their own FQDNs at startup (CLAUDE.md #6), and BIND is not
 # reachable from inside the sandbox: resolve every 3GPP FQDN the configs name
 # out here, and hand the sandbox an /etc/hosts holding the answers.
+# A name that does not resolve is skipped, not fatal: the stock sepp1/sepp2
+# examples name peer PLMNs (epc.mnc002.mcc002...) that resolve nowhere, and
+# under pipefail a failing getent would otherwise end the smoke test, and the
+# whole staging, before a single NF had been started. EC_OPEN5GS_ETC exists
+# for the tests only.
+etc=${EC_OPEN5GS_ETC:-/etc/open5gs}
 cp /etc/hosts "$work/hosts"
-for h in $(grep -hoE '[A-Za-z0-9.-]+\.3gppnetwork\.org' /etc/open5gs/*.yaml | sort -u); do
-	ip=$(getent ahostsv4 "$h" | awk 'NR==1 {print $1}')
-	[ -n "$ip" ] && echo "$ip $h" >>"$work/hosts"
+for h in $(grep -hoE '[A-Za-z0-9.-]+\.3gppnetwork\.org' "$etc"/*.yaml | sort -u); do
+	ip=$(getent ahostsv4 "$h" | awk 'NR==1 {print $1}') || ip=
+	if [ -n "$ip" ]; then echo "$ip $h" >>"$work/hosts"; fi
 done
+[ -z "${EC_SMOKE_RESOLVE_ONLY:-}" ] || { cat "$work/hosts"; exit 0; }
 
 echo "==STEP:smoke_testing_stage=="
 unshare -m -n --propagation private bash -s "$stage" "$LIBDIR" "$NFS" "$secs" "$work" "$addrs" <<'INNER'

@@ -1925,22 +1925,45 @@ pcscf IN NAPTR 20 0 "s" "SIP+D2U" "" _sip._udp.pcscf
 // upf.session[]'s own line range, so edits can never wander outside it. Mirrors
 // findSmfSessionRange(); `session:` is matched at its real depth under the
 // top-level `upf:` key rather than by name alone.
+/**
+ * True for a line that carries YAML content: not blank and not a comment.
+ *
+ * A comment says nothing about block structure, and the stock Open5GS configs
+ * (the PPA packages, and EasyCore's own defaults) are full of `#` lines at
+ * column 0 INSIDE the `smf:`/`upf:` blocks — `#      smf:` under
+ * `upf.pfcp.client`, for one. Treating such a line as "the next top-level key"
+ * ended the block before `session:`, so the range finders below reported no
+ * session list at all: updateSmfImsSession() then silently skipped the IMS
+ * pool, and updateUpfImsSession() fell back to a document-wide search and
+ * appended its entry again on EVERY Configure. Two Configures on an untouched
+ * stock upf.yaml produced two identical 10.46.0.0/24 entries, which the UPF
+ * refuses to start on ("Overlapping subnets").
+ */
+function isYamlContentLine(l: string): boolean {
+  const t = l.trim();
+  return t.length > 0 && !t.startsWith('#');
+}
+
+function indentOf(l: string): number {
+  return (l.match(/^(\s*)/) ?? ['', ''])[1].length;
+}
+
 function findUpfSessionRange(lines: string[]): { start: number; end: number; indent: number } | null {
   const upfIdx = lines.findIndex(l => /^upf:\s*$/.test(l));
   if (upfIdx < 0) return null;
   let upfEnd = upfIdx + 1;
   while (upfEnd < lines.length) {
     const l = lines[upfEnd];
-    if (l.trim().length > 0 && (l.match(/^(\s*)/) ?? ['', ''])[1].length === 0) break;
+    if (isYamlContentLine(l) && indentOf(l) === 0) break;
     upfEnd++;
   }
   const sessionIdx = lines.findIndex((l, i) => i > upfIdx && i < upfEnd && /^\s+session:\s*$/.test(l));
   if (sessionIdx < 0) return null;
-  const indent = (lines[sessionIdx].match(/^(\s*)/) ?? ['', ''])[1].length;
+  const indent = indentOf(lines[sessionIdx]);
   let end = sessionIdx + 1;
   while (end < upfEnd) {
     const l = lines[end];
-    if (l.trim().length > 0 && (l.match(/^(\s*)/) ?? ['', ''])[1].length <= indent) break;
+    if (isYamlContentLine(l) && indentOf(l) <= indent) break;
     end++;
   }
   return { start: sessionIdx + 1, end, indent };
@@ -2073,16 +2096,16 @@ function findSmfSessionRange(lines: string[]): { start: number; end: number; ind
   let smfEnd = smfIdx + 1;
   while (smfEnd < lines.length) {
     const l = lines[smfEnd];
-    if (l.trim().length > 0 && (l.match(/^(\s*)/) ?? ['', ''])[1].length === 0) break;
+    if (isYamlContentLine(l) && indentOf(l) === 0) break;
     smfEnd++;
   }
   const sessionIdx = lines.findIndex((l, i) => i > smfIdx && i < smfEnd && /^\s+session:\s*$/.test(l));
   if (sessionIdx < 0) return null;
-  const indent = (lines[sessionIdx].match(/^(\s*)/) ?? ['', ''])[1].length;
+  const indent = indentOf(lines[sessionIdx]);
   let end = sessionIdx + 1;
   while (end < smfEnd) {
     const l = lines[end];
-    if (l.trim().length > 0 && (l.match(/^(\s*)/) ?? ['', ''])[1].length <= indent) break;
+    if (isYamlContentLine(l) && indentOf(l) <= indent) break;
     end++;
   }
   return { start: sessionIdx + 1, end, indent };
@@ -2216,8 +2239,8 @@ export function updateSmfImsSession(raw: string, pcscfIp: string, _dnsIp?: strin
       let insertIdx = sessionIdx + 1;
       while (insertIdx < lines.length) {
         const line = lines[insertIdx];
-        if (line.trim().length > 0) {
-          const lineIndent = (line.match(/^(\s*)/) ?? ['', ''])[1].length;
+        if (isYamlContentLine(line)) {
+          const lineIndent = indentOf(line);
           if (lineIndent <= sessionIndent && !line.trimStart().startsWith('-')) break;
         }
         insertIdx++;
@@ -2387,18 +2410,18 @@ export function updateUpfImsSession(raw: string): string {
         i >= existing.start && i < existing.end && /^\s+dnn:\s*ims\s*$/.test(l))
     : -1;
   if (imsIdx >= 0) return raw; // already present
+  // No upf.session list found: leave the file alone rather than guess. A
+  // document-wide `session:` search used to stand in here, and appended a
+  // fresh entry on every Configure whenever the scoped lookup missed.
+  if (!existing) return raw;
 
-  const sessionIdx = lines.findIndex(l => /^\s*session:\s*$/.test(l));
-  if (sessionIdx < 0) return raw;
-
-  // Find end of session list
-  const sessionIndent = (lines[sessionIdx].match(/^(\s*)/) ?? ['', ''])[1].length;
+  const sessionIdx = existing.start - 1;
+  const sessionIndent = existing.indent;
   let insertIdx = sessionIdx + 1;
   while (insertIdx < lines.length) {
     const line = lines[insertIdx];
-    if (line.trim().length > 0) {
-      const ind = (line.match(/^(\s*)/) ?? ['', ''])[1].length;
-      if (ind <= sessionIndent && !line.trimStart().startsWith('-')) break;
+    if (isYamlContentLine(line)) {
+      if (indentOf(line) <= sessionIndent && !line.trimStart().startsWith('-')) break;
     }
     insertIdx++;
   }

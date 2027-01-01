@@ -171,6 +171,7 @@ export type AuditAction =
   | 'vowifi_configure'
   | 'easycore_deploy_ims'
   | 'easycore_deploy_vowifi'
+  | 'easycore_migration_start'
   | 'vowifi_start'
   | 'vowifi_stop'
   | 'vowifi_restart'

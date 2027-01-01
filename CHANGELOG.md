@@ -16,10 +16,40 @@ the stock packages install, under the same systemd units.
 `/etc/open5gs-nms/stack.json`, and the Dashboard shows it. Full guide:
 [docs/easycore.md](docs/easycore.md).
 
-- **Existing hosts are not migrated by an update.** `git pull && docker compose
-  build && up -d` leaves the core alone. Migration is a separate, scripted
-  procedure (`backup-restore/easycore/migrate-host.sh`) with one outage window
-  and a full rollback.
+- **Existing hosts migrate themselves on update.** After `git pull && docker
+  compose build --no-cache && docker compose up -d`, the backend moves a host
+  still on stock Open5GS to EasyCore in the background: it builds and verifies
+  every component while the stock core serves, switches over in one short
+  window (core NFs down about two minutes), redeploys the IMS and VoWiFi
+  configuration, and checks that everything that ran before runs again. Any
+  failure after the stack stops rolls the host back to its stock core
+  automatically; a failed build changes nothing. It runs as the host unit
+  `open5gs-nms-easycore-migrate`, so restarting the containers mid-way does
+  not interrupt it. Progress is in `GET /api/easycore/status`, on the
+  Dashboard and in `/var/log/open5gs-nms/easycore-migrate.log`; a retry after
+  a rolled-back cutover is `POST /api/easycore/migration/start`.
+  `CORE_STACK=legacy` in `.env` switches it off (a `CORE_STACK=legacy`
+  bootstrap now writes that into `.env`). The manual procedure is still
+  documented and is what the automatic one runs.
+- **The stock Open5GS packages are removed after the migration**, and pinned
+  out of apt (priority -1), so apt can no longer reinstall or upgrade them
+  over EasyCore. They are `dpkg --remove`d,
+  never purged (configuration is kept), with their stop/mask maintainer
+  scripts neutralised so nothing restarts, and every EasyCore file is
+  diverted beforehand and checksum-compared afterwards. Stale stock binaries
+  and libraries outside dpkg, and the `*.pre-*-backup` copies the legacy
+  patchers left, are swept too. Everything removed is archived in the
+  migration's backup directory, and `migrate-host.sh rollback` restores it
+  (offline, no package scripts). A host rolled back that way is not migrated
+  again automatically for the same release. A host migrated by hand gets the
+  same cleanup on its next backend start.
+- **`build-epdg.sh` installs its pinned Go toolchain** when `/opt/go1.26.9` is
+  absent (checked against go.dev's published sha256). It used to stop with
+  "no Go toolchain", so the EasyCore ePDG could not be built on any host that
+  had not been set up by hand.
+- **`migrate-host.sh rollback` no longer stops part-way** when a held package
+  has since been removed (`apt-mark unhold` failing aborted it under
+  `set -e`).
 - **EasyCore-only settings in the editors**, shown only on an EasyCore host:
   UPF and SGW-U dataplane performance, SMF S2b peers, the TS 23.007 GTP-C
   restart counter (SMF, SGW-C, MME), PCF reservation priorities, MME combined

@@ -138,6 +138,11 @@ services:
       - SAS_ADMIN_PASSWORD=${SAS_ADMIN_PASSWORD:-admin}
       - SASBENCH_DIR=${SASBENCH_DIR:-/opt/sasbench}
       - SASBENCH_CONTEXT=${SASBENCH_CONTEXT:-https://github.com/paulmataruso/EasySASBench.git#58cdff54efc82e8c6f9ebc434d369af78ca9fa76}
+      # ── Core stack ──────────────────────────────────────────────────────
+      # easycore (default): an updated backend migrates a stock-Open5GS host
+      # to EasyCore by itself. legacy: never. The backend reads this, so it
+      # must be passed here; see .env.example and docs/easycore.md.
+      - CORE_STACK=${CORE_STACK:-easycore}
       # ── Auto-Configuration (env-driven) ─────────────────────────────────
       # Declare an address range and the whole deployment addresses and
       # configures itself on `docker compose up`. Off unless explicitly
