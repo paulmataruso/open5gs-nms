@@ -93,6 +93,7 @@ import {
   applyGtpuSocketBuffers, applyUeDataPlaneTuning, applyNfMemoryPolicy,
 } from './application/use-cases/host-tuning';
 import { ensureUePoolReturnPath } from './application/use-cases/ue-return-path';
+import { ensureUpfTunDevices } from './application/use-cases/ue-tun-persistence';
 import { ensureHostArping } from './infrastructure/network/secondary-address';
 import { checkMongoBootGate, installMongoBootGate } from './application/use-cases/mongo-boot-gate';
 import { OcsReservationGuard } from './application/use-cases/ocs/ocs-reservation-guard';
@@ -380,6 +381,10 @@ async function main() {
   ensureHostArping()
     .then(r => { if (r !== 'present') logger.info({ arping: r }, 'Host arping for Auto-Configuration duplicate detection'); })
     .catch(() => undefined);
+  // Each UPF session device needs an address and an UP link; EasyCore ships
+  // no networkd files for them. See ue-tun-persistence.ts.
+  ensureUpfTunDevices(hostExecutor, logger)
+    .catch(err => logger.warn({ err: String(err) }, 'UE tun device reconcile failed'));
   ensureUePoolReturnPath(hostExecutor, logger)
     .catch(err => logger.warn({ err: String(err) }, 'UE pool return path failed'));
 

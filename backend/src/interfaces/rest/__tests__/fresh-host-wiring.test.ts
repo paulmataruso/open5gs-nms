@@ -70,3 +70,13 @@ describe('no site-specific address defaults in Configure routes', () => {
     expect(secgw).not.toMatch(/createDummyInterface\([^)]*,\s*24\s*,/);
   });
 });
+
+describe('UE tun devices are persisted and brought up (ue-tun-persistence.ts)', () => {
+  const autoConfig = read('../../../application/use-cases/auto-config.ts');
+  it('runs at backend start, after IMS adds its pool, and after Auto-Config writes upf.yaml', () => {
+    expect(index).toContain('ensureUpfTunDevices(hostExecutor, logger)');
+    expect(ims.indexOf('const tun = await ensureUpfTunDevices(')).toBeGreaterThan(ims.indexOf('function updateUpfImsSession'));
+    expect(ims.indexOf('const tun = await ensureUpfTunDevices(')).toBeGreaterThan(ims.indexOf("writeYamlGuarded(HOST_UPF_YAML, updateUpfImsSession"));
+    expect(autoConfig).toContain("if (dedupedFiles.includes('upf.yaml')) await ensureUpfTunDevices(this.hostExecutor, this.logger);");
+  });
+});

@@ -12,6 +12,7 @@ import { ISubscriberRepository } from '../../domain/interfaces/subscriber-reposi
 import { requireAdmin } from './middleware/auth-middleware';
 import { asyncHandler } from './middleware/async-handler';
 import { readListenOn, writeListenOn, ensureHostResolverUsesBind } from './bind-controller';
+import { ensureUpfTunDevices } from '../../application/use-cases/ue-tun-persistence';
 import { ensureUePoolReturnPath } from '../../application/use-cases/ue-return-path';
 import { LocalHostExecutor } from '../../infrastructure/system/local-host-executor';
 import { getAppVersion } from '../../infrastructure/system/app-version';
@@ -3898,6 +3899,10 @@ export async function configureIms(
   // also had to create ogstun2, so it never ran once upfd had made the device
   // itself -- see ue-return-path.ts. Same reconciler the backend runs at start.
   {
+    // Step 13's ogstun2 is a one-off `ip tuntap`; persist it (and its
+    // address) so a reboot does not leave upfd recreating it bare.
+    const tun = await ensureUpfTunDevices(new LocalHostExecutor(imsLogger), imsLogger);
+    if (tun.error) warnings.push(`UE tun devices: ${tun.error}`);
     const rp = await ensureUePoolReturnPath(new LocalHostExecutor(imsLogger), imsLogger);
     if (rp.error) warnings.push(`UE pool return path: ${rp.error}`);
   }

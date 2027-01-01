@@ -1,4 +1,5 @@
 import pino from 'pino';
+import { ensureUpfTunDevices } from './ue-tun-persistence';
 import {
   applyGtpuSocketBuffers, applyUeMssClamp, applyUeDataPlaneTuning, applyNfMemoryPolicy,
   DEFAULT_UE_MTU,
@@ -1318,6 +1319,10 @@ export class AutoConfigUseCase {
           errors: failedServices.map(f => `${f.service}: ${f.error}`),
         };
       }
+
+      // A changed or new session pool needs its tun device addressed and
+      // persisted; upfd never does that itself. See ue-tun-persistence.ts.
+      if (dedupedFiles.includes('upf.yaml')) await ensureUpfTunDevices(this.hostExecutor, this.logger);
 
       this.logger.info({ backupDir, updatedFiles: dedupedFiles }, 'Auto-configuration completed successfully');
 
