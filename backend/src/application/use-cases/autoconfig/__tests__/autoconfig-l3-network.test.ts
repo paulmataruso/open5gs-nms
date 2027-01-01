@@ -360,6 +360,34 @@ describe('single-NIC mode — OSPF on the management interface, which is never r
     expect(released).toEqual([['172.16.0.101', '172.16.0.102']]);
   });
 
+  it('never inherits a "this run configured the transit address" record onto the management interface', async () => {
+    // A previous manifest claiming it bound this very address on this very
+    // interface (a stale two-NIC record, or a hand-edited one) must not make
+    // single-NIC mode persist a netplan file for the management NIC.
+    const first = writePort(ONE_NIC);
+    await prepareL3Network(SINGLE, first.port, mk);
+    const m0 = first.rec.manifests[0];
+    const stale: AutoconfigManifest = {
+      ...m0, request: { ...m0.request, l3: { ...m0.request.l3!, serviceSubnet: '10.0.99.0/24' } },
+      l3: { ...m0.l3!, transit: { ...m0.l3!.transit, bindAddress: true } },
+    };
+    const { port, rec } = writePort(ONE_NIC, stale);
+    const out = await prepareL3Network(SINGLE, port, mk);
+    expect(out.plan).not.toBeNull();
+    expect(out.plan?.l3.transit.bindAddress).toBe(false);
+    expect(touchesMgmt(rec)).toEqual([]);
+  });
+
+  it('switching single-NIC to two-NIC (or back) is a change of plan, even if nothing else differs', async () => {
+    const first = writePort(ONE_NIC);
+    await prepareL3Network(SINGLE, first.port, mk);
+    const m = first.rec.manifests[0];
+    const twoNic = { ...m.request.l3! };
+    delete twoNic.singleNic;
+    expect(canReuseManifest(m, { ...m.request, l3: twoNic }, 'ens18')).toEqual(
+      { reuse: false, reason: 'L3 setting singleNic changed: true -> undefined' });
+  });
+
   it('two-NIC mode still refuses the management interface as the transit', async () => {
     const r = await resolveL3({ ...ENV, AUTOCONFIG_TRANSIT_INTERFACE: 'ens18', AUTOCONFIG_TRANSIT_ADDRESS: '' }, readPort(FRESH_FACTS).port);
     expect(r.ok).toBe(false);
