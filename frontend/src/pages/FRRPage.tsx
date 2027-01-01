@@ -3,11 +3,22 @@ import {
   RefreshCw, AlertTriangle, CheckCircle, XCircle,
   ChevronRight, RotateCcw, Eye, Shield, Play, Settings, BookOpen, ChevronDown,
   Filter, Plus, Trash2, ArrowDown, ArrowUp, Activity, Radio, GitBranch, Terminal,
-  Globe, Layers, Wrench,
+  Globe, Layers, Wrench, Route,
 } from 'lucide-react';
 import { frrApi, UeSubnet, DummyInterface, FRR_LOG_LEVELS, FrrLogLevel } from '../api/frr';
 import { TunInterfacePage } from './TunInterfacePage';
 import { FrrSourceBuildTab } from '../components/frr/FrrSourceBuildTab';
+import { RoutedDeploymentTab } from '../components/frr/RoutedDeploymentTab';
+import { FRR_INITIAL_TAB_KEY } from '../components/frr/routed-deployment-form';
+type FrrPageTab = 'routed' | 'routing' | 'tun' | 'dummy' | 'build';
+function initialFrrTab(): FrrPageTab {
+  try {
+    const t = sessionStorage.getItem(FRR_INITIAL_TAB_KEY);
+    sessionStorage.removeItem(FRR_INITIAL_TAB_KEY);
+    if (t === 'routed' || t === 'routing' || t === 'tun' || t === 'dummy' || t === 'build') return t;
+  } catch { /* storage unavailable */ }
+  return 'routing';
+}
 import { clsx } from 'clsx';
 import toast from 'react-hot-toast';
 import { useEscapeKey } from '../hooks/useKeyboardA11y';
@@ -1143,7 +1154,7 @@ function DummyCreateModal({ onClose, onCreated, frrActive, frrProtocol }: {
 }
 
 export function FRRPage() {
-  const [pageTab, setPageTab] = useState<'routing' | 'tun' | 'dummy' | 'build'>('routing');
+  const [pageTab, setPageTab] = useState<FrrPageTab>(initialFrrTab);
   const [detection, setDetection]   = useState<any>(null);
   const [migState,  setMigState]    = useState<any>(null);
   const [interfaces, setInterfaces] = useState<IfaceInfo[]>([]);
@@ -1347,7 +1358,7 @@ export function FRRPage() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-2xl font-semibold font-display">L3 Routing</h1>
-          <p className="text-sm text-nms-text-dim mt-1">FRR routing migration and TUN interface management</p>
+          <p className="text-sm text-nms-text-dim mt-1">New routed deployments, flat-to-routed migration, and interface management</p>
         </div>
         {pageTab === 'routing' && (
           <div className="flex gap-2 flex-wrap items-center shrink-0">
@@ -1413,7 +1424,8 @@ export function FRRPage() {
       <div className="flex justify-center">
         <div className="flex gap-1 p-1 bg-nms-surface-2 rounded-lg border border-nms-border">
           {([
-            { id: 'routing', label: 'L3 Routing',        Icon: GitBranch },
+            { id: 'routed',  label: 'New Routed Deployment', Icon: Route },
+            { id: 'routing', label: 'Migrate Flat Deployment', Icon: GitBranch },
             { id: 'tun',     label: 'TUN Interfaces',    Icon: Layers    },
             { id: 'dummy',   label: 'Dummy Interfaces',  Icon: Radio     },
             { id: 'build',   label: 'Reinstall (Source)', Icon: Wrench   },
@@ -1431,6 +1443,7 @@ export function FRRPage() {
         </div>
       </div>
 
+      {pageTab === 'routed' && <RoutedDeploymentTab onMigrateInstead={() => setPageTab('routing')} />}
       {pageTab === 'tun'   && <TunInterfacePage />}
       {pageTab === 'dummy' && <DummyInterfacesTab />}
       {pageTab === 'build' && <FrrSourceBuildTab />}
@@ -1440,6 +1453,18 @@ export function FRRPage() {
           <RefreshCw className="w-5 h-5 animate-spin mr-2" /> Loading FRR status…
         </div>
       ) : <>
+
+      <div className="nms-card flex items-start gap-3">
+        <GitBranch className="w-5 h-5 text-nms-accent mt-0.5 shrink-0" aria-hidden="true" />
+        <p className="text-sm text-nms-text-dim">
+          <span className="text-nms-text font-medium">Migrate an existing flat deployment.</span>{' '}
+          This wizard moves service addresses that already sit on one flat interface onto routed /32s, and is where an
+          OSPF, EIGRP or BGP setup is managed afterwards. Setting up a new host?{' '}
+          <button type="button" onClick={() => setPageTab('routed')} className="text-nms-accent underline">
+            Start a new routed deployment
+          </button>{' '}— no flat stage, nothing to move.
+        </p>
+      </div>
 
       <ArchitectureCard />
 

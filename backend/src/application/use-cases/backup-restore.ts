@@ -357,6 +357,15 @@ const UI_MODULES_EXTRA_ENV_KEYS: readonly string[] = [
   'GENIEACS_UI_PORT',
 ];
 
+/** Collections in one mongodump database directory (each has one .bson file). */
+export function countDumpedCollections(dir: string): number {
+  try {
+    return fs.readdirSync(dir).filter(f => f.endsWith('.bson')).length;
+  } catch {
+    return 0;
+  }
+}
+
 export class BackupRestoreUseCase {
   constructor(
     private readonly hostExecutor: IHostExecutor,
@@ -468,6 +477,9 @@ export class BackupRestoreUseCase {
         throw new Error(`mongodump failed: ${mongoResult.stderr}`);
       }
       categories.subscribers.present = true;
+      // One item per dumped collection, the same unit genieacs reports below.
+      // Left at 0, the restore dialog showed the category with no count at all.
+      categories.subscribers.itemCount = countDumpedCollections(`${tmpDir}/subscribers/open5gs`);
       this.logger.info('MongoDB (open5gs db) dump complete');
 
       // core-configs
@@ -751,7 +763,7 @@ export class BackupRestoreUseCase {
         const genieacsResult = await this.hostExecutor.executeLocalCommand('mongodump', ['--db', 'genieacs', '-o', `${tmpDir}/genieacs`]);
         if (genieacsResult.exitCode === 0 && fs.existsSync(`${tmpDir}/genieacs/genieacs`)) {
           categories.genieacs.present = true;
-          categories.genieacs.itemCount = fs.readdirSync(`${tmpDir}/genieacs/genieacs`).length;
+          categories.genieacs.itemCount = countDumpedCollections(`${tmpDir}/genieacs/genieacs`);
         } else {
           this.logger.warn({ stderr: genieacsResult.stderr }, 'GenieACS database not found or empty, skipping');
         }

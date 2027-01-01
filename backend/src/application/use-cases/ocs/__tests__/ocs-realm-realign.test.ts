@@ -15,22 +15,32 @@ describe('realignOcsAfterRealmChange', () => {
     ocs.ocsIdentityDrift.mockReturnValue({ from: 'ocs.localdomain (localdomain)', to: 'ocs.epc.x (epc.x)' });
     ocs.configureOcs.mockResolvedValue({ success: true });
     ims.isVoiceChargingEnabled.mockReturnValue(true);
-    const notes = await realignOcsAfterRealmChange();
+    const { notes, failures } = await realignOcsAfterRealmChange();
     expect(ocs.configureOcs).toHaveBeenCalledWith({});
     expect(ims.setVoiceChargingEnabled).toHaveBeenCalledWith(true);
     expect(notes.join(' ')).toContain('ocs.epc.x');
+    expect(failures).toEqual([]);
   });
   it('does nothing when OCS already matches (or is not set up)', async () => {
     ocs.ocsIdentityDrift.mockReturnValue(null);
-    expect(await realignOcsAfterRealmChange()).toEqual([]);
+    expect(await realignOcsAfterRealmChange()).toEqual({ notes: [], failures: [] });
     expect(ocs.configureOcs).not.toHaveBeenCalled();
   });
   it('leaves voice charging alone when it is off, and reports a failed Configure without throwing', async () => {
     ocs.ocsIdentityDrift.mockReturnValue({ from: 'a', to: 'b' });
     ocs.configureOcs.mockResolvedValue({ success: false, error: 'boom' });
-    const notes = await realignOcsAfterRealmChange();
+    const { notes, failures } = await realignOcsAfterRealmChange();
     expect(notes.join(' ')).toContain('FAILED');
+    // A failure must be reported AS a failure, so the caller's phase fails —
+    // not only as a note in an otherwise-successful log.
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain('boom');
     expect(ims.setVoiceChargingEnabled).not.toHaveBeenCalled();
+  });
+  it('reports a thrown error as a failure too', async () => {
+    ocs.ocsIdentityDrift.mockImplementation(() => { throw new Error('state unreadable'); });
+    const { failures } = await realignOcsAfterRealmChange();
+    expect(failures.join(' ')).toContain('state unreadable');
   });
 });
 

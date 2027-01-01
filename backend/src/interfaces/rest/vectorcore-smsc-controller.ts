@@ -299,6 +299,21 @@ interface VectorcoreSmscState {
   configuredWithRev?: number;
 }
 
+/**
+ * Whether Configure has ever completed on this host — the PLMN Migration
+ * Wizard re-runs it only then, since an install that was never configured
+ * has no smsc.yaml carrying a domain to move.
+ */
+export function isVectorcoreSmscConfigured(): boolean {
+  const s = readState();
+  return !!s && !!s.imsDomain && (s.configuredWithRev !== undefined || !!s.configuredWithVersion);
+}
+
+/** The IMS domain the SMSC was last configured with, or null. */
+export function readVectorcoreSmscImsDomain(): string | null {
+  return readState()?.imsDomain || null;
+}
+
 function readState(): VectorcoreSmscState | null {
   if (!fs.existsSync(HOST_SMS_STATE)) return null;
   try { return JSON.parse(fs.readFileSync(HOST_SMS_STATE, 'utf-8')); } catch { return null; }
@@ -562,7 +577,12 @@ export async function configureVectorcoreSmsc(): Promise<{ success: boolean; err
       fs.mkdirSync(`${HOST_ROOT}${VC_ETC}`, { recursive: true });
       fs.writeFileSync(`${HOST_ROOT}${VC_CFG}`, cfg, 'utf-8');
 
-      await nsenter('systemctl', ['enable', '--now', SYSTEMD_UNIT]);
+      // enable + restart, not `enable --now`: --now is a no-op on a unit that
+      // is already running, so a Configure that changed smsc.yaml (an IMS
+      // domain change from the PLMN Migration Wizard, say) left the SMSC
+      // presenting the old fqdn/realm until something else restarted it.
+      await nsenter('systemctl', ['enable', SYSTEMD_UNIT]);
+      await nsenter('systemctl', ['restart', SYSTEMD_UNIT]);
 
       // Give the API a moment to come up, then wire the 2G↔4G CS bridge.
       await new Promise(r => setTimeout(r, 4000));

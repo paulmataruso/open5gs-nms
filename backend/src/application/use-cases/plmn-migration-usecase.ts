@@ -11,6 +11,17 @@ import { configureSms, readCurrentSmsConfig } from '../../interfaces/rest/sms-co
 import {
   configureVowifi, loadState as loadVowifiState, VowifiConfigureError,
 } from '../../interfaces/rest/vowifi-controller';
+import { configureGsm, getGsmStaleness, isGsmInstalled } from '../../interfaces/rest/gsm-controller';
+import {
+  configureVectorcoreSmsc, isVectorcoreSmscConfigured, readVectorcoreSmscImsDomain,
+} from '../../interfaces/rest/vectorcore-smsc-controller';
+import {
+  configureSecgw, loadState as loadSecgwState, writeRadioConfFile,
+} from '../../interfaces/rest/secgw-controller';
+import { ocsIdentityDrift } from '../../interfaces/rest/ocs-controller';
+// Written only by the 3G page's build-and-deploy route, so the wizard warns
+// about it rather than moving it.
+import { CFG_PATH as HNODEB_CFG_PATH } from './osmo-hnodeb-build';
 
 // ─── Host paths ───────────────────────────────────────────────────────────────
 const OPEN5GS_DIR   = '/etc/open5gs';
@@ -24,6 +35,7 @@ const VOWIFI_STATE_FILE = '/proc/1/root/etc/open5gs-nms/.vowifi-state.json';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
+import { ensureSeppServesHomePlmn } from '../../domain/services/sepp-serving';
 export interface PlmnMigrationPlan {
   oldMcc: string; oldMnc: string;
   newMcc: string; newMnc: string;
@@ -155,6 +167,22 @@ export class PlmnMigrationUseCase {
 
   // ── Phase "plan" — dry-run diff, writes nothing ──────────────────────────
 
+  /**
+   * Auto-Configuration's fix for a fresh SEPP that would drop every request
+   * from its peer (see ensureSeppServesHomePlmn). Uses the live PLMN, writes
+   * only when something changed, and restarts SEPP so it takes effect.
+   * Returns a line for the run's details, or null when nothing was needed.
+   */
+  async ensureSeppServesLivePlmn(): Promise<string | null> {
+    const { mcc, mnc } = await this.readCurrentMccMnc();
+    const seppConfig = await this.configRepo.loadSepp1().catch(() => null);
+    if (!seppConfig || !ensureSeppServesHomePlmn(seppConfig.rawYaml?.sepp, mcc, mnc)) return null;
+    await this.configRepo.saveSepp1(seppConfig);
+    const r = await this.hostExecutor.restartService('open5gs-seppd');
+    if (r.exitCode !== 0) throw new Error(`sepp1.yaml now serves ${mcc}/${mnc}, but open5gs-seppd did not restart: ${r.stderr || r.exitCode}`);
+    return `SEPP had a roaming peer but no serving PLMN: added ${mcc}/${mnc}`;
+  }
+
   async computeMigrationPlan(newMcc: string, newMnc: string): Promise<PlmnMigrationPlan> {
     if (!PLMN_RE.test(newMcc)) throw new Error(`Invalid MCC "${newMcc}" — must be exactly 3 digits`);
     if (!MNC_RE.test(newMnc)) throw new Error(`Invalid MNC "${newMnc}" — must be 2 or 3 digits`);
@@ -178,6 +206,12 @@ export class PlmnMigrationUseCase {
     if (!smsConfig) warnings.push('SMS (SGs) is not configured on this host — Phase D will skip it.');
     if (vowifiState.installStatus !== 'complete') warnings.push('VoWiFi is not installed on this host — Phase D will skip it.');
     else if (!vowifiState.configured) warnings.push('VoWiFi is installed but not yet configured — Phase D will skip it.');
+    if (loadSecgwState().configured) {
+      warnings.push('SecGW: Phase D moves the gateway identity to secgw.<new EPC realm> and re-issues its server certificate (the CA and per-radio certificates are kept). Radios that pin the gateway identity — every Nokia radio does — must be updated to the new name.');
+    }
+    if (await this.hostExecutor.fileExists(`/proc/1/root${HNODEB_CFG_PATH}`).catch(() => false)) {
+      warnings.push('The 3G virtual HNB (osmo-hnodeb) is not migrated by this wizard — it keeps the old PLMN in osmo-hnodeb.cfg until it is redeployed from the 3G page.');
+    }
 
     return {
       oldMcc, oldMnc, newMcc, newMnc,
@@ -290,6 +324,32 @@ export class PlmnMigrationUseCase {
         details.push(`Rewrote nrf.yaml: serving plmn_id -> ${plan.newMcc}/${plan.newMnc}`);
       }
 
+      // SEPP's `serving` list names the home PLMN(s) it relays inbound N32
+      // requests for; an entry left on the old PLMN drops every request from
+      // the roaming peer. Unlike the lists above it can legitimately carry
+      // several home PLMNs, so only entries equal to the OLD PLMN are moved —
+      // collapsing the list to one entry would drop the others. Usually
+      // absent (the stock sepp1.yaml has none), in which case nothing is
+      // written.
+      const migrationState = await this.readMigrationState();
+      const fromMcc = migrationState?.oldMcc ?? plan.oldMcc;
+      const fromMnc = migrationState?.oldMnc ?? plan.oldMnc;
+      const seppConfig = await this.configRepo.loadSepp1().catch(() => null);
+      let seppMoved = 0;
+      for (const entry of (seppConfig?.rawYaml?.sepp?.serving ?? [])) {
+        if (entry?.plmn_id && entry.plmn_id.mcc === fromMcc && entry.plmn_id.mnc === fromMnc) {
+          entry.plmn_id.mcc = plan.newMcc;
+          entry.plmn_id.mnc = plan.newMnc;
+          seppMoved++;
+        }
+      }
+      const seppAdded = ensureSeppServesHomePlmn(seppConfig?.rawYaml?.sepp, plan.newMcc, plan.newMnc);
+      if (seppConfig && (seppAdded || (seppMoved > 0 && (fromMcc !== plan.newMcc || fromMnc !== plan.newMnc)))) {
+        await this.configRepo.saveSepp1(seppConfig);
+        if (seppMoved > 0) details.push(`Rewrote sepp1.yaml: ${seppMoved} serving plmn_id entr${seppMoved === 1 ? 'y' : 'ies'} ${fromMcc}/${fromMnc} -> ${plan.newMcc}/${plan.newMnc}`);
+        if (seppAdded) details.push(`sepp1.yaml had a roaming peer but no serving PLMN: added ${plan.newMcc}/${plan.newMnc}`);
+      }
+
       const dnsPlan = await this.dnsMigrationUseCase.computeMigrationPlan();
       const dnsResult = await this.dnsMigrationUseCase.applyPhaseA(dnsPlan);
       details.push(...dnsResult.details);
@@ -336,7 +396,9 @@ export class PlmnMigrationUseCase {
     const details: string[] = [];
     try {
       const dnsPlan = await this.dnsMigrationUseCase.computeMigrationPlan();
-      const dnsResult = await this.dnsMigrationUseCase.applyPhaseC(dnsPlan);
+      // The superseded PLMN's zones stay serving past Phase C here: the
+      // application modules (IMS, VoWiFi, SecGW ...) only move in Phase D.
+      const dnsResult = await this.dnsMigrationUseCase.applyPhaseC(dnsPlan, { deferZoneCleanup: true });
       details.push(...dnsResult.details);
       if (!dnsResult.success) throw new Error(dnsResult.error ?? 'DNS phase C failed');
 
@@ -350,13 +412,45 @@ export class PlmnMigrationUseCase {
     }
   }
 
-  // ── Phase D — Application layer, strict order: IMS -> SMS -> VoWiFi. Each
-  // module is independently skippable-with-a-note if not installed, not an
-  // error that blocks the rest. Reads the OLD PLMN from the state file written
-  // at backup time, since mme.yaml no longer has it by this point. ───────────
+  // ── Phase D — Application layer, strict order: IMS -> SMS -> 2G GSM ->
+  // VectorCore SMSC -> VoWiFi -> SecGW. Each module is independently
+  // skippable-with-a-note if not installed, not an error that blocks the rest.
+  // Reads the OLD PLMN from the state file written at backup time, since
+  // mme.yaml no longer has it by this point.
+  //
+  // A module that FAILS no longer stops the modules after it, and no longer
+  // hides either: every failure is collected, the remaining modules still
+  // run (they do not depend on each other's success, only on Phases A-C),
+  // and the phase reports success:false naming each one. ───────────────────
 
   async applyPhaseD(plan: PlmnMigrationPlan): Promise<PhaseResult> {
     const details: string[] = [];
+    const failures: string[] = [];
+    // One module's step. A throw is recorded against that module and the
+    // phase carries on to the next.
+    const step = async (label: string, fn: () => Promise<void>): Promise<void> => {
+      try {
+        await fn();
+      } catch (err) {
+        const msg = `${label} FAILED: ${err instanceof Error ? err.message : String(err)}`;
+        details.push(msg);
+        failures.push(msg);
+      }
+    };
+    // configureSms()/configureVowifi() write config but leave their daemons
+    // running on the old identity, so Phase D restarts them itself. A failed
+    // restart used to be swallowed (`.catch(() => {})`) — the daemon then
+    // kept presenting the OLD PLMN while the phase reported success.
+    const restartAll = async (units: string[]): Promise<void> => {
+      const failed: string[] = [];
+      for (const unit of units) {
+        const r = await this.hostExecutor.restartService(unit)
+          .catch((err: unknown) => ({ exitCode: 1, stderr: String(err), stdout: '' }));
+        if (r.exitCode !== 0) failed.push(`${unit} (${r.stderr.trim() || `exit ${r.exitCode}`})`);
+      }
+      if (failed.length > 0) throw new Error(`restart failed: ${failed.join(', ')}`);
+    };
+
     try {
       const migrationState = await this.readMigrationState();
       const oldMcc = migrationState?.oldMcc ?? plan.oldMcc;
@@ -368,8 +462,10 @@ export class PlmnMigrationUseCase {
       // primary-domain change, not just additionalPlmns removal).
       const imsConfig = readCurrentImsConfig();
       if (imsConfig) {
-        const { imsDomain } = await configureIms({ ...imsConfig, mcc: plan.newMcc, mnc: plan.newMnc });
-        details.push(`IMS reconfigured: ${imsDomain}`);
+        await step('IMS', async () => {
+          const { imsDomain } = await configureIms({ ...imsConfig, mcc: plan.newMcc, mnc: plan.newMnc });
+          details.push(`IMS reconfigured: ${imsDomain}`);
+        });
       } else {
         details.push('IMS not configured on this host — skipped');
       }
@@ -388,61 +484,163 @@ export class PlmnMigrationUseCase {
       // effect, not just writes new files that nothing reads until later.
       const smsConfig = readCurrentSmsConfig();
       if (smsConfig) {
-        const { mcc, mnc, tac } = await configureSms({ ...smsConfig, previousMcc: oldMcc, previousMnc: oldMnc });
-        for (const svc of ['osmo-stp', 'osmo-hlr', 'osmo-msc']) {
-          await this.hostExecutor.restartService(svc).catch(() => {});
-        }
-        details.push(`SMS reconfigured: mcc=${mcc} mnc=${mnc} tac=${tac} (osmo-stp/hlr/msc restarted)`);
+        await step('SMS', async () => {
+          const { mcc, mnc, tac } = await configureSms({ ...smsConfig, previousMcc: oldMcc, previousMnc: oldMnc });
+          await restartAll(['osmo-stp', 'osmo-hlr', 'osmo-msc']);
+          details.push(`SMS reconfigured: mcc=${mcc} mnc=${mnc} tac=${tac} (osmo-stp/hlr/msc restarted)`);
+        });
       } else {
         details.push('SMS not configured on this host — skipped');
       }
 
-      // 3. VoWiFi — derives its S6b realm from smf.conf's freeDiameter Identity
+      // 3. 2G GSM — osmo-bsc.cfg carries `network country code` / `mobile
+      // network code`, which every BTS broadcasts. Found live on a fresh host:
+      // the SMS step above moved osmo-msc to the new PLMN and osmo-bsc kept the
+      // old one, so a real BTS would have broadcast a PLMN the MSC no longer
+      // serves. configureGsm() re-reads mme.yaml (new by now), regenerates its
+      // own configs and restarts osmo-mgw/osmo-bsc (re-applying BTS locks).
+      if (isGsmInstalled() && (await getGsmStaleness()).configured) {
+        await step('2G GSM', async () => {
+          await configureGsm({});
+          details.push(`2G GSM reconfigured: osmo-bsc.cfg network code -> ${plan.newMcc}/${plan.newMnc} (osmo-mgw/osmo-bsc restarted)`);
+        });
+      } else {
+        details.push('2G GSM not configured on this host — skipped');
+      }
+
+      // 4. VectorCore SMSC — smsc.yaml's fqdn/local_fqdn/local_realm are built
+      // from the IMS domain, which step 1 just moved; configureVectorcoreSmsc()
+      // reads it back from IMS's own state. Found live: without this the SMSC
+      // kept `smsc.ims.mnc070.mcc999...` after IMS was on the new domain.
+      if (isVectorcoreSmscConfigured()) {
+        await step('VectorCore SMSC', async () => {
+          const r = await configureVectorcoreSmsc();
+          if (!r.success) throw new Error(r.error ?? 'Configure failed');
+          details.push(`VectorCore SMSC reconfigured: realm ${r.imsDomain ?? '(unknown)'}`);
+        });
+      } else {
+        details.push('VectorCore SMSC not configured on this host — skipped');
+      }
+
+      // 5. VoWiFi — derives its S6b realm from smf.conf's freeDiameter Identity
       // (already updated by Phase B) and its pub-zone domain from mme.yaml
       // (already updated by Phase A) — both internally, no override needed.
       // previousPubDomain cleans up the stale mnc/mcc.pub BIND zone.
       const vowifiState = loadVowifiState();
       if (vowifiState.installStatus === 'complete' && vowifiState.configured &&
           vowifiState.epdgIp && vowifiState.epdgInterfaceMode && vowifiState.aaaListenIp) {
-        try {
-          const result = await configureVowifi({
-            epdgIp: vowifiState.epdgIp,
-            aaaListenIp: vowifiState.aaaListenIp,
-            interfaceMode: vowifiState.epdgInterfaceMode,
-            // Derived from the PERSISTED old mcc/mnc (migrationState), not
-            // plan.oldPubDomain — computeMigrationPlan() always re-reads
-            // mme.yaml fresh, which by Phase D already has the NEW plmn_id
-            // (written back in Phase A), so a freshly-recomputed plan's own
-            // oldMcc/oldMnc would already equal newMcc/newMnc and silently
-            // skip this cleanup (found live during 2026-07-19 verification —
-            // the stale zone was left behind on the very first test run).
-            previousPubDomain: (oldMcc !== plan.newMcc || oldMnc !== plan.newMnc)
-              ? derivePubEpdgDomain(oldMcc, oldMnc) : undefined,
-          });
-          // configureVowifi() writes fresh epdg.yaml/aaa.config but never restarts
-          // vowifi-vectorcore-epdg/vowifi-vectorcore-aaa themselves (same gap as SMS
-          // above, and the same bug class the manual /start route already fixed for
-          // itself) — without this, the running ePDG/AAA processes keep presenting
-          // the OLD PLMN's identity to SMF/HSS, which their Diameter peers reject.
-          for (const svc of ['vowifi-vectorcore-aaa', 'vowifi-vectorcore-epdg']) {
-            await this.hostExecutor.restartService(svc).catch(() => {});
+        const { epdgIp, aaaListenIp, epdgInterfaceMode } = vowifiState;
+        await step('VoWiFi', async () => {
+          try {
+            const result = await configureVowifi({
+              epdgIp,
+              aaaListenIp,
+              interfaceMode: epdgInterfaceMode,
+              // Derived from the PERSISTED old mcc/mnc (migrationState), not
+              // plan.oldPubDomain — computeMigrationPlan() always re-reads
+              // mme.yaml fresh, which by Phase D already has the NEW plmn_id
+              // (written back in Phase A), so a freshly-recomputed plan's own
+              // oldMcc/oldMnc would already equal newMcc/newMnc and silently
+              // skip this cleanup (found live during 2026-07-19 verification —
+              // the stale zone was left behind on the very first test run).
+              previousPubDomain: (oldMcc !== plan.newMcc || oldMnc !== plan.newMnc)
+                ? derivePubEpdgDomain(oldMcc, oldMnc) : undefined,
+            });
+            // configureVowifi() writes fresh epdg.yaml/aaa.config but never restarts
+            // vowifi-vectorcore-epdg/vowifi-vectorcore-aaa themselves (same gap as SMS
+            // above, and the same bug class the manual /start route already fixed for
+            // itself) — without this, the running ePDG/AAA processes keep presenting
+            // the OLD PLMN's identity to SMF/HSS, which their Diameter peers reject.
+            await restartAll(['vowifi-vectorcore-aaa', 'vowifi-vectorcore-epdg']);
+            details.push(`VoWiFi reconfigured: aaaFqdn=${result.aaaFqdn} dnsConfigured=${result.dnsConfigured} (vowifi-vectorcore-epdg/aaa restarted)`);
+          } catch (err) {
+            throw new Error(err instanceof VowifiConfigureError ? err.message : String(err instanceof Error ? err.message : err));
           }
-          details.push(`VoWiFi reconfigured: aaaFqdn=${result.aaaFqdn} dnsConfigured=${result.dnsConfigured} (vowifi-vectorcore-epdg/aaa restarted)`);
-        } catch (err) {
-          const msg = err instanceof VowifiConfigureError ? err.message : String(err);
-          throw new Error(`VoWiFi reconfigure failed: ${msg}`);
-        }
+        });
       } else {
         details.push('VoWiFi not installed/configured on this host — skipped');
       }
 
-      await this.auditLogger.log({ action: 'plmn_migration_phase_d', user: 'admin', details: details.join('; '), success: true });
-      return { phase: 'D', success: true, details };
+      // 6. SecGW — its IKE identity and server certificate name are
+      // `secgw.<EPC realm>`, derived from the PLMN at Configure time.
+      await step('SecGW', () => this.migrateSecgw(oldMcc, oldMnc, plan, details));
+
+      // Every module has now moved, so the old PLMN's 5gc/epc zones — kept
+      // serving since Phase A so nothing lost resolution mid-migration — have
+      // nothing left to serve. Kept when a module failed: it may still hold an
+      // old name, and a re-run of Phase D removes them once it succeeds.
+      if (failures.length === 0) {
+        details.push(...await this.dnsMigrationUseCase.removeSupersededZones());
+      } else {
+        const pending = await this.dnsMigrationUseCase.pendingSupersededZones();
+        if (pending.length > 0) details.push(`Kept previous zone(s) ${pending.join(', ')} serving because a module did not migrate — re-run Phase D to remove them`);
+      }
+
+      const ok = failures.length === 0;
+      await this.auditLogger.log({ action: 'plmn_migration_phase_d', user: 'admin', details: details.join('; '), success: ok });
+      return ok
+        ? { phase: 'D', success: true, details }
+        : { phase: 'D', success: false, details, error: `${failures.length} module(s) did not migrate: ${failures.join('; ')}` };
     } catch (err) {
       const error = String(err);
       this.logger.error({ err: error }, 'plmn-migration: Phase D failed');
       await this.auditLogger.log({ action: 'plmn_migration_phase_d', user: 'admin', details: error, success: false });
       return { phase: 'D', success: false, details, error };
+    }
+  }
+
+  /**
+   * Moves the SecGW identity with the PLMN, but only when it is the one
+   * Configure derived from the OLD PLMN.
+   *
+   * configureSecgw() names the gateway `secgw.<EPC realm>` and issues the
+   * server certificate for that name, so after a migration it would otherwise
+   * keep presenting `secgw.epc.<old plmn>` (found live on a fresh host). A
+   * value that is neither the old nor the new default was not produced by
+   * this NMS, so it is left alone with a warning rather than overwritten.
+   *
+   * What is regenerated, and what deliberately is not: configureSecgw()
+   * re-issues only the SERVER certificate (its script re-issues exactly when
+   * the certificate no longer covers the name) and creates the CA only if it
+   * is missing, so the CA and every per-radio client certificate survive —
+   * those are installed on radios and cannot be recreated from here. The
+   * per-radio swanctl files carry the gateway identity (`id = ...`), so they
+   * are rewritten from state and reloaded, as a restore does.
+   */
+  private async migrateSecgw(oldMcc: string, oldMnc: string, plan: PlmnMigrationPlan, details: string[]): Promise<void> {
+    const state = loadSecgwState();
+    if (!state.configured || !state.gatewayIp || !state.poolCidr) {
+      details.push('SecGW not configured on this host — skipped');
+      return;
+    }
+    const oldDefault = `secgw.${deriveEpcDomain(oldMcc, oldMnc)}`;
+    const newDefault = `secgw.${deriveEpcDomain(plan.newMcc, plan.newMnc)}`;
+    if (state.gatewayFqdn === newDefault) {
+      details.push(`SecGW identity already ${newDefault} — nothing to move`);
+      return;
+    }
+    if (state.gatewayFqdn !== oldDefault) {
+      details.push(`WARNING: SecGW identity ${state.gatewayFqdn ?? '(none)'} is not the default derived from the old PLMN (${oldDefault}) — left unchanged; re-run Configure on the Security Gateway page if it should follow the new PLMN`);
+      return;
+    }
+
+    const r = await configureSecgw({
+      gatewayIp: state.gatewayIp,
+      interfaceMode: state.interfaceMode ?? 'dummy',
+      poolCidr: state.poolCidr,
+    });
+    if (!r.success) throw new Error(r.error ?? 'Configure failed');
+
+    const after = loadSecgwState();
+    const radios = after.radios.filter(radio => radio.status !== 'revoked');
+    for (const radio of radios) writeRadioConfFile(radio, after);
+    if (radios.length > 0) {
+      const load = await this.hostExecutor.executeCommand('swanctl', ['--load-all'], 15000);
+      if (load.exitCode !== 0) throw new Error(`swanctl --load-all failed: ${load.stderr.trim() || `exit ${load.exitCode}`}`);
+    }
+    details.push(`SecGW identity moved: ${oldDefault} -> ${r.gatewayFqdn ?? newDefault}; server certificate re-issued for the new name (CA and per-radio certificates unchanged); ${radios.length} radio tunnel config(s) rewritten`);
+    if (radios.length > 0) {
+      details.push(`WARNING: ${radios.length} SecGW radio(s) may pin the old gateway identity ${oldDefault} (a Nokia radio always does, as its peer IKE identity) — update each radio to ${r.gatewayFqdn ?? newDefault}`);
     }
   }
 
@@ -485,6 +683,25 @@ export class PlmnMigrationUseCase {
         if (!ok) consistent = false;
       }
 
+      // Zones kept for the superseded PLMN: expected to be gone once Phase D
+      // has succeeded. Reported, not failed — serving an extra zone breaks
+      // nothing, and removing it is Phase D's job, not a verifier's.
+      const pendingZones = await this.dnsMigrationUseCase.pendingSupersededZones().catch(() => [] as string[]);
+      if (pendingZones.length > 0) {
+        details.push(`Previous PLMN zone(s) still served: ${pendingZones.join(', ')} — removed when Phase D completes without a failed module`);
+      }
+
+      // SEPP serving: may hold several home PLMNs, so the check is "none left
+      // on the old PLMN" rather than "all equal the new one".
+      const migState = await this.readMigrationState();
+      const seppServing = allConfigs.sepp1?.rawYaml?.sepp?.serving ?? [];
+      if (migState?.oldMcc && migState.oldMnc && seppServing.length > 0 &&
+          (migState.oldMcc !== plan.newMcc || migState.oldMnc !== plan.newMnc)) {
+        const stale = seppServing.some(e => e.plmn_id?.mcc === migState.oldMcc && e.plmn_id?.mnc === migState.oldMnc);
+        details.push(`sepp1.yaml serving plmn_id: ${stale ? 'MISMATCH (still lists the old PLMN)' : 'OK'}`);
+        if (stale) consistent = false;
+      }
+
       // freeDiameter Identity for the EPC mesh — the real source of truth for
       // mme/hss/pcrf/smf's PLMN, since none of their yaml schemas carry it directly.
       for (const svc of ['mme', 'hss', 'pcrf', 'smf'] as const) {
@@ -515,6 +732,13 @@ export class PlmnMigrationUseCase {
         if (!vowifiOk) consistent = false;
       }
 
+      // The modules Phase D moves beyond IMS/VoWiFi. Each is checked only when
+      // it is configured on this host, against what it actually runs with.
+      for (const check of await this.optionalModuleChecks(plan)) {
+        details.push(`${check.label}: ${check.value} ${check.ok ? '[OK]' : '[MISMATCH]'}`);
+        if (!check.ok) consistent = false;
+      }
+
       for (const svc of ['mme', 'hss', 'pcrf', 'amf', 'smf'] as const) {
         const unit = SERVICE_UNIT_MAP[svc];
         const active = await this.hostExecutor.isServiceActive(unit);
@@ -530,6 +754,54 @@ export class PlmnMigrationUseCase {
       await this.auditLogger.log({ action: 'plmn_migration_verify', user: 'admin', details: error, success: false });
       return { phase: 'E', success: false, details, error };
     }
+  }
+
+  /**
+   * Phase E's checks for 2G GSM, VectorCore SMSC, SecGW and SigScale OCS —
+   * every module found still on 999/70 after a "successful" migration of a
+   * fresh host. A module that is not configured yields no check at all.
+   */
+  private async optionalModuleChecks(plan: PlmnMigrationPlan): Promise<Array<{ label: string; value: string; ok: boolean }>> {
+    const checks: Array<{ label: string; value: string; ok: boolean }> = [];
+
+    if (isGsmInstalled()) {
+      try {
+        const raw = await this.hostExecutor.readFile('/proc/1/root/etc/osmocom/osmo-bsc.cfg');
+        const mcc = raw.match(/^\s*network country code\s+(\d+)/m)?.[1] ?? '';
+        const mnc = raw.match(/^\s*mobile network code\s+(\d+)/m)?.[1] ?? '';
+        checks.push({
+          label: 'osmo-bsc.cfg network code', value: `${mcc || '?'}/${mnc || '?'}`,
+          ok: mcc === plan.newMcc && mnc === plan.newMnc,
+        });
+      } catch {
+        // Installed but never configured: no osmo-bsc.cfg, nothing broadcast.
+      }
+    }
+
+    if (isVectorcoreSmscConfigured()) {
+      const domain = readVectorcoreSmscImsDomain() ?? '';
+      checks.push({ label: 'VectorCore SMSC realm', value: domain || '(none)', ok: domain === deriveImsDomain(plan.newMcc, plan.newMnc) });
+    }
+
+    const secgw = loadSecgwState();
+    if (secgw.configured && secgw.gatewayFqdn) {
+      // Only an NMS-derived identity is expected to follow the PLMN; Phase D
+      // leaves anything else alone, so Phase E does not fail it either.
+      const derived = /^secgw\.epc\.mnc\d{3}\.mcc\d{3}\.3gppnetwork\.org$/.test(secgw.gatewayFqdn);
+      if (derived) {
+        checks.push({
+          label: 'SecGW identity', value: secgw.gatewayFqdn,
+          ok: secgw.gatewayFqdn === `secgw.${deriveEpcDomain(plan.newMcc, plan.newMnc)}`,
+        });
+      }
+    }
+
+    // OCS follows SMF's Diameter realm, not the PLMN directly (Phase B's
+    // re-align); a drift means its running identity and SMF disagree.
+    const drift = ocsIdentityDrift();
+    if (drift) checks.push({ label: 'SigScale OCS identity', value: `${drift.from}, SMF expects ${drift.to}`, ok: false });
+
+    return checks;
   }
 
   // ── Rollback — mirrors DnsMigrationUseCase.rollbackMigration, plus restoring

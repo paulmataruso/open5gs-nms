@@ -46,8 +46,8 @@ OCS, MMS/SMSC, TWAMP:
 
 > **Swap matters on an 8 GB host.** This script creates none, and several
 > modules compile on the host: the Kamailio 6.0.8 rebuild, FRR, rtpengine's
-> kernel module, strongSwan for SecGW, the Osmocom builds, and Open5GS itself
-> on a CPU without AVX. A compile wants about 2.5 GB free while it runs; with
+> kernel module, strongSwan for SecGW, the Osmocom builds, and Open5GS itself.
+> A compile wants about 2.5 GB free while it runs; with
 > every module up there is less than that, and the OOM killer stops the
 > compiler without writing anything to the build log — the build just ends
 > mid-file. The NMS refuses to start a from-source build below that threshold
@@ -312,8 +312,7 @@ AUTOCONFIG_SUBNET=255.255.255.0
 > **⚠ This takes 1.5–4 hours on a first install. Plan for it.**
 >
 > Enabling this means the first start installs and compiles a complete mobile
-> core. Measured end to end on 8 cores / 12 GB, on a CPU without AVX (so
-> Open5GS and MongoDB take the source-build path described below):
+> core. Measured end to end on 8 cores / 12 GB:
 >
 > | Stage | Time | What dominates it |
 > |---|---|---|
@@ -323,8 +322,9 @@ AUTOCONFIG_SUBNET=255.255.255.0
 > | A later re-run | ~13 min | everything cached |
 >
 > On fewer cores, a slower disk, or a slow link to the package mirrors, budget
-> **2–4 hours**. A CPU **with** AVX installs Open5GS from apt instead of
-> compiling it, which removes a large part of the bootstrap.
+> **2–4 hours**. The bootstrap runs MongoDB as the `mongo:4.4` container on
+> every host and compiles Open5GS on every host, so the CPU model does not
+> change any of this.
 >
 > The run does **not** block the NMS — it happens in the background, so the web
 > interface answers within seconds of `docker compose up` and reports which

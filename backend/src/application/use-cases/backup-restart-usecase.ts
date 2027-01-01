@@ -14,7 +14,7 @@ import { configureAsterisk2g } from '../../interfaces/rest/asterisk-2g-controlle
 import { loadHnbgwState, configureHnbgw } from '../../interfaces/rest/hnbgw-controller';
 import { loadState as loadVowifiState, configureVowifi, VowifiConfigureError } from '../../interfaces/rest/vowifi-controller';
 import { loadState as loadSecgwState, configureSecgw, writeRadioConfFile } from '../../interfaces/rest/secgw-controller';
-import { configureOcs, syncOcsSubscribersIfConfigured } from '../../interfaces/rest/ocs-controller';
+import { configureOcs, syncOcsSubscribersIfConfigured, readState as readOcsState } from '../../interfaces/rest/ocs-controller';
 import { resyncChargingPlanAssignments } from '../../interfaces/rest/charging-plans-controller';
 import { readMmsState, configureMms, syncMmsSubscribers } from '../../interfaces/rest/mms-controller';
 import { readPstnState, configurePstn, applyExternalTrunkChange } from '../../interfaces/rest/pstn-controller';
@@ -163,6 +163,16 @@ export class BackupRestartUseCase {
 
     if (has('optional-modules')) {
       for (const step of await this.reapplyOptionalModules()) push(step);
+    } else if (has('subscribers')) {
+      // A subscribers-only restore (the usual way to move a subscriber base to
+      // a freshly built host) used to stop at MongoDB: the module reapply above
+      // is what pushes subscribers into PyHSS, OsmoHLR, VectorCore MMSC and OCS,
+      // so each of those stayed empty until someone clicked Sync Subscribers on
+      // its page, and the restored charging plans pointed at OCS offers this
+      // host had never created -- every 4G PDN then failed Gy with 5030.
+      // Found restoring a production backup onto a fresh VM.
+      this.runState.currentStep = 'subscriber-sync';
+      for (const step of await this.syncRestoredSubscribers()) push(step);
     }
 
     if (has('dns')) {
@@ -901,6 +911,38 @@ export class BackupRestartUseCase {
       results.push(await this.restartUnit('chrony', 'Time Server (chrony)'));
     }
 
+    return results;
+  }
+
+  // The downstream half of the module reapply, without reconfiguring
+  // anything: each configured module gets the restored subscribers, and OCS
+  // gets its charging-plan offers re-provisioned and re-linked. A module that
+  // is not configured on this host is skipped, not failed.
+  private async syncRestoredSubscribers(): Promise<RestartStepResult[]> {
+    const exists = (p: string): boolean => fs.existsSync(PROC(p));
+    const results: RestartStepResult[] = [];
+    results.push(await this.step('ims-subscribers', 'IMS subscribers (PyHSS)', !exists('/etc/open5gs/.ims-config.json'), async () => {
+      const sync = await syncImsSubscribers(this.subscriberRepo, this.logger);
+      this.logger.info({ sync }, 'subscriber restore: synced to PyHSS');
+    }));
+    results.push(await this.step('sms-subscribers', 'SMS/2G subscribers (OsmoHLR)', !readCurrentSmsConfig(), async () => {
+      const sync = await syncHlrSubscribers(this.subscriberRepo, this.logger);
+      this.logger.info({ sync }, 'subscriber restore: synced to OsmoHLR');
+    }));
+    results.push(await this.step('mms-subscribers', 'MMS subscribers (VectorCore)', !exists('/etc/open5gs/.mms-config.json'), async () => {
+      const sync = await syncMmsSubscribers(this.subscriberRepo, this.logger);
+      this.logger.info({ sync }, 'subscriber restore: synced to VectorCore MMSC');
+    }));
+    results.push(await this.step('ocs-subscribers', 'Charging (SigScale OCS)', !exists('/etc/open5gs/.ocs-config.json'), async () => {
+      const { subscriberSync, subscriberSyncWarning } = await syncOcsSubscribersIfConfigured(this.subscriberRepo, readOcsState()?.defaultOfferId);
+      if (subscriberSync) this.logger.info({ subscriberSync }, 'subscriber restore: synced to OCS default offer');
+      else if (subscriberSyncWarning) this.logger.info({ subscriberSyncWarning }, 'subscriber restore: no OCS default offer; charging plans only');
+      const planResync = await resyncChargingPlanAssignments(this.db, this.subscriberRepo);
+      this.logger.info({ planResync }, 'subscriber restore: charging plans re-provisioned');
+      if (planResync.provisionFailed > 0 || planResync.failed > 0) {
+        throw new Error(`charging plans: ${planResync.provisionFailed} offer(s) could not be provisioned, ${planResync.failed} subscriber link(s) failed`);
+      }
+    }));
     return results;
   }
 

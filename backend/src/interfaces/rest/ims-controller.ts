@@ -32,7 +32,7 @@ import { safeNsenter } from '../../infrastructure/system/safe-nsenter';
 import { asyncRoute } from './middleware/async-route';
 import { asRecord } from '../../domain/services/json-shape';
 import { upsertNamedZone, removeNamedZone, removeNamedZonesByPrefix } from '../../domain/services/named-conf-zones';
-import { upsertZoneRecordLine, zoneForFqdn, upsertMarkedHostsLine } from '../../domain/services/bind-zone-records';
+import { upsertZoneRecordLine, zoneForFqdn, upsertMarkedHostsLine, upsertImsHssHostsLine } from '../../domain/services/bind-zone-records';
 import { readStack, type StackName } from '../../domain/services/easycore-stack';
 import {
   easycorePcscfIncludeCfg, easycoreIcscfIncludeCfg, easycoreScscfIncludeCfg,
@@ -3895,12 +3895,11 @@ export async function configureIms(
   const hostsPath = '/proc/1/root/etc/hosts';
   const hssFqdn   = `hss.${imsDomain}`;
   const hssIp     = '127.0.1.3';
-  let hostsContent = fs.existsSync(hostsPath) ? fs.readFileSync(hostsPath, 'utf-8') : '';
-  const hostsHssLine = `${hssIp}  ${hssFqdn}`;
-  hostsContent = hostsContent.includes(hssFqdn)
-    ? hostsContent.replace(/^[^\n]*hss\.ims\.[^\n]*/m, hostsHssLine)
-    : `${hostsContent.trimEnd()}\n${hostsHssLine}\n`;
-  fs.writeFileSync(hostsPath, hostsContent, 'utf-8');
+  // Replaces the previous domain's line rather than appending beside it
+  // (see upsertImsHssHostsLine()).
+  const hostsContent = fs.existsSync(hostsPath) ? fs.readFileSync(hostsPath, 'utf-8') : '';
+  const updatedHosts = upsertImsHssHostsLine(hostsContent, hssIp, hssFqdn);
+  if (updatedHosts !== hostsContent) fs.writeFileSync(hostsPath, updatedHosts, 'utf-8');
 
   // 10. BIND9 zones — primary + one zone per additional PLMN
   fs.mkdirSync(HOST_BIND_ZONES_DIR, { recursive: true });

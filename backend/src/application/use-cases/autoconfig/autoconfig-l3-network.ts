@@ -10,7 +10,7 @@
  */
 
 import {
-  readAutoconfigL3Env, resolveTransit, planL3, l3Conflicts, l3RequestOf, describeL3Plan,
+  readAutoconfigL3Env, resolveTransit, effectiveTransitInterface, parseCidr, planL3, l3Conflicts, l3RequestOf, describeL3Plan,
   l3OspfStanza, isL3Plan, type L3Plan, type L3HostFacts, type HostAddressFact, type AutoconfigL3Env,
 } from '../../../domain/services/autoconfig-l3';
 import type { AutoconfigManifest } from '../../../domain/services/autoconfig-apply';
@@ -81,11 +81,13 @@ export async function resolveL3(
   envRaw: Record<string, string | undefined>,
   port: L3ReadPort,
 ): Promise<{ ok: true; r: L3Resolved } | { ok: false; phase: string; errors: string[] }> {
-  const env = readAutoconfigL3Env(envRaw);
+  const env0 = readAutoconfigL3Env(envRaw);
   const mgmt = envRaw.AUTOCONFIG_INTERFACE?.trim() || await port.managementInterface();
   if (!mgmt) {
     return { ok: false, phase: 'detect-interface', errors: ['No interface owns the default IPv4 route, and AUTOCONFIG_INTERFACE was not set'] };
   }
+  // Single-NIC mode: an empty transit interface means the management one.
+  const env: AutoconfigL3Env = { ...env0, transitInterface: effectiveTransitInterface(env0, mgmt) };
   if (!env.serviceSubnet) return { ok: false, phase: 'allocate', errors: ['AUTOCONFIG_SERVICE_SUBNET: required when AUTOCONFIG_MODE=l3'] };
   if (!env.transitInterface) return { ok: false, phase: 'transit', errors: ['AUTOCONFIG_TRANSIT_INTERFACE: required when AUTOCONFIG_MODE=l3'] };
   if (!await port.interfaceExists(env.transitInterface)) {
@@ -93,8 +95,17 @@ export async function resolveL3(
   }
 
   const facts = await port.facts();
+  const previous = port.manifest();
+  // In single-NIC mode the management interface may still carry an earlier
+  // flat-mode run's secondary addresses. Those are ours (the manifest says so)
+  // and are released below, so they are never candidates to peer from.
+  const ownedL2 = new Set<string>(env.singleNic && (previous?.mode ?? 'l2') === 'l2' && previous?.interfaceName === env.transitInterface
+    ? previous.allAddresses : []);
+  // An address the operator named explicitly is always a candidate.
+  const named = env.transitAddress ? parseCidr(env.transitAddress)?.ip : undefined;
+  if (named) ownedL2.delete(named);
   const onTransit = facts.addresses
-    .filter((a: HostAddressFact) => a.iface === env.transitInterface)
+    .filter((a: HostAddressFact) => a.iface === env.transitInterface && !ownedL2.has(a.ip))
     .map(a => ({ ip: a.ip, prefix: a.prefix }));
   const tr = resolveTransit(env, onTransit);
   if (!tr.ok) return { ok: false, phase: 'transit', errors: [errText(tr.errors)] };
@@ -103,7 +114,6 @@ export async function resolveL3(
   if (!planned.ok) return { ok: false, phase: 'allocate', errors: [errText(planned.errors)] };
   let plan = planned.plan;
 
-  const previous = port.manifest();
   const request = l3Request(env, plan);
   let reused = false;
   if (previous && canReuseManifest(previous, request, mgmt).reuse) {
@@ -120,7 +130,7 @@ export async function resolveL3(
   // Keep the record that this feature configured the transit address, so a
   // re-plan (a changed subnet, say) still keeps its netplan drop-in current.
   const prevTransit = previous?.l3?.transit;
-  if (!plan.l3.transit.bindAddress && prevTransit?.bindAddress &&
+  if (!env.singleNic && !plan.l3.transit.bindAddress && prevTransit?.bindAddress &&
       prevTransit.address === plan.l3.transit.address && prevTransit.interfaceName === plan.l3.transit.interfaceName) {
     plan = { ...plan, l3: { ...plan.l3, transit: { ...plan.l3.transit, bindAddress: true } } };
   }
@@ -201,6 +211,15 @@ export async function prepareL3Network(
   const l3 = plan.l3;
   phases.push({ name: 'detect-interface', ok: true, detail: `Management interface ${r.mgmt} (left as it is)` });
 
+  // The management interface is the operator's way in. Whatever the plan
+  // says, this run never binds, persists or releases an address on it in L3
+  // mode — single-NIC mode peers from its address exactly as it is.
+  const transitIsMgmt = l3.transit.interfaceName === r.mgmt;
+  if (transitIsMgmt && (r.transitNeedsBind || l3.transit.bindAddress)) {
+    phases.push({ name: 'transit', ok: false, detail: `refusing to configure an address on the management interface ${r.mgmt}` });
+    return { phases, plan: null, request: null };
+  }
+
   // ── transit ──
   if (r.transitNeedsBind) {
     if (!r.env.skipIpCheck) {
@@ -224,8 +243,10 @@ export async function prepareL3Network(
   }
   phases.push({
     name: 'transit', ok: true,
-    detail: `${l3.transit.interfaceName} ${l3.transit.address}/${l3.transit.prefix}` +
-      `${r.transitNeedsBind ? ' configured by this run' : ' (already configured)'}${transitNote}`,
+    detail: transitIsMgmt
+      ? `single NIC: OSPF peers from the management interface's own ${l3.transit.address}/${l3.transit.prefix} on ${l3.transit.interfaceName} (left as it is)`
+      : `${l3.transit.interfaceName} ${l3.transit.address}/${l3.transit.prefix}` +
+        `${r.transitNeedsBind ? ' configured by this run' : ' (already configured)'}${transitNote}`,
   });
 
   // ── allocate ──
@@ -249,7 +270,11 @@ export async function prepareL3Network(
   const prev = r.previous;
   let released = 0;
   if (prev && (prev.mode ?? 'l2') === 'l2' && prev.allAddresses.length > 0) {
-    released = await port.releaseL2(prev);
+    // Never the address OSPF peers from: on a single NIC that is the
+    // management address, which no manifest should list — but if one ever
+    // did, releasing it would cut the operator off.
+    const keepIp = l3.transit.address;
+    released = await port.releaseL2({ ...prev, allAddresses: prev.allAddresses.filter(ip => ip !== keepIp) });
   } else if (prev?.mode === 'l3' && prev.l3 && !r.reused) {
     const keep = new Set(l3.interfaces.map(i => i.name));
     for (const i of prev.l3.interfaces) {

@@ -125,6 +125,11 @@ export function planIncrementalOspf(
   const transitLive = live.networks.some(n => ipv4CidrOverlaps(n.cidr, `${transitAddr}/32`));
   const liveIf = live.interfaces.get(desired.transitInterface);
   const livePriority = liveIf?.priority ?? FRR_DEFAULT_PRIORITY;
+  if (liveIf?.passive) {
+    refusals.push(
+      `${desired.transitInterface} is passive in the running OSPF config, so no adjacency can form over it. ` +
+      'Auto-Configuration only adds statements; remove `ip ospf passive` from it yourself if that is intended.');
+  }
   if (transitLive && livePriority !== desired.priority) {
     refusals.push(
       `${desired.transitInterface} already runs OSPF at priority ${livePriority}, not ${desired.priority}. ` +
@@ -207,6 +212,14 @@ export function l3MigrationState(
     passiveInterfaces: desired.passive,
     priority: desired.priority,
   });
+  // The transit interface is where the adjacency forms, so it can never be
+  // passive — whatever a stored list merged in. This matters most on a single
+  // NIC: the FRR page's EIGRP flow lists the management interface as passive,
+  // and in single-NIC mode the management interface IS the transit.
+  const merged = state.protocolConfig as Record<string, unknown> | null;
+  if (merged && Array.isArray(merged.passiveInterfaces)) {
+    merged.passiveInterfaces = (merged.passiveInterfaces as unknown[]).filter(n => n !== desired.transitInterface);
+  }
   state.transitInterface = desired.transitInterface;
   state.transitCidr = desired.transitCidr;
   if (!state.mgmtInterface) state.mgmtInterface = mgmtInterface;

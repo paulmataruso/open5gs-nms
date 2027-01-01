@@ -256,3 +256,36 @@ describe('incremental path on an ospfd with nothing configured yet', () => {
     expect(all).not.toMatch(/redistribute|default-information|10\.4[56]\./);
   });
 });
+
+describe('single-NIC mode: the management interface is the transit', () => {
+  function singlePlan(): L3Plan {
+    const r = planL3(readAutoconfigL3Env({
+      AUTOCONFIG_SERVICE_SUBNET: '10.0.75.0/24', AUTOCONFIG_L3_SINGLE_NIC: 'true',
+    }), { interfaceName: 'ens18', address: '172.16.0.50', prefix: 24, bindAddress: false }, 'ens18');
+    if (!r.ok) throw new Error(JSON.stringify(r.errors));
+    return r.plan;
+  }
+  const desired = desiredOspfFromPlan(singlePlan());
+
+  it('renders OSPF on the management interface at priority 0, never passive — even when the stored state lists it passive', () => {
+    const prev: MigrationState = {
+      ...INIT, protocol: 'ospf',
+      protocolConfig: { protocol: 'ospf', passiveInterfaces: ['ens18', 'apn-gprs'] },
+    };
+    const s = l3MigrationState(prev, desired, 'ens18', NOW);
+    expect(s.protocolConfig?.passiveInterfaces).not.toContain('ens18');
+    expect(s.protocolConfig?.passiveInterfaces).toContain('apn-gprs');
+    const out = buildFrrConfig(s, FACTS);
+    expect(out).toMatch(/interface ens18\n\s+ip ospf priority 0\n/);
+    expect(out).not.toMatch(/interface ens18\n\s+ip ospf passive/);
+    expect(out).toContain('network 172.16.0.0/24 area 0');
+    expect(out).toContain('ospf router-id 172.16.0.50');
+  });
+
+  it('refuses, changing nothing, when the live router has the management interface passive', () => {
+    const live = parseLiveOspf('interface ens18\n ip ospf passive\nexit\n!\nrouter ospf\n ospf router-id 172.16.0.50\nexit\n');
+    const p = planIncrementalOspf(desired, live, '172.16.0.50');
+    expect(p.commands).toEqual([]);
+    expect(p.refusals.join()).toMatch(/ens18 is passive/);
+  });
+});

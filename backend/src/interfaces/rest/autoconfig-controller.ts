@@ -27,12 +27,50 @@ import { asyncRoute } from './middleware/async-route';
 import { readAutoconfigMode, readAutoconfigL3Env } from '../../domain/services/autoconfig-l3';
 import { previewL3 } from '../../application/use-cases/autoconfig/autoconfig-l3-network';
 import { hostL3ReadPort } from '../../application/use-cases/autoconfig/autoconfig-l3-host-port';
+import { parseAutoconfigOverrides, mergeOverrides } from '../../domain/services/autoconfig-overrides';
+import type { L3ReadPort } from '../../application/use-cases/autoconfig/autoconfig-l3-network';
+
+/** A body with at least one field means "use these settings"; none means ".env". */
+function hasBody(body: unknown): boolean {
+  return !!body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length > 0;
+}
+
+export interface AutoconfigRouterDeps {
+  /** The env `.env` provides. Injected for tests; never written. */
+  env?: Record<string, string | undefined>;
+  /** The host read port for the L3 preview. Injected for tests. */
+  l3ReadPort?: () => L3ReadPort;
+}
 
 export function createAutoconfigRouter(
   orchestrator: AutoconfigOrchestrator,
   logger: pino.Logger,
+  deps: AutoconfigRouterDeps = {},
 ): Router {
   const router = Router();
+  const baseEnv = (): Record<string, string | undefined> => deps.env ?? process.env;
+  const l3Port = deps.l3ReadPort ?? ((): L3ReadPort => hostL3ReadPort(readManifest));
+
+  /**
+   * The page's preview: the same read-only L3 dry run as GET /plan, with the
+   * settings from the body merged over `.env` for this request only.
+   */
+  router.post('/plan', requireAdmin, asyncRoute(async (req: Request, res: Response) => {
+    const parsed = parseAutoconfigOverrides(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: 'Invalid Auto-Configuration settings', errors: parsed.errors });
+    try {
+      const env = mergeOverrides(baseEnv(), parsed.overrides);
+      const preview = await previewL3(env, l3Port());
+      return res.status(preview.ok ? 200 : 400).json({
+        ...preview,
+        ipPlanEntries: preview.plan ? ipPlanEntriesFor(preview.plan) : undefined,
+        modules: modulesToInstall(env),
+      });
+    } catch (err) {
+      logger.error({ err: String(err) }, 'autoconfig: dry run (page settings) failed');
+      return res.status(500).json({ error: String(err) });
+    }
+  }));
 
   router.get('/status', (_req: Request, res: Response) => {
     const env = readAutoconfigEnv(process.env);
@@ -47,8 +85,9 @@ export function createAutoconfigRouter(
       ...(mode.mode === 'l3' ? {
         l3Request: {
           serviceSubnet: l3.serviceSubnet,
-          transitInterface: l3.transitInterface,
+          transitInterface: l3.transitInterface ?? (l3.singleNic ? '(the management interface)' : null),
           transitAddress: l3.transitAddress,
+          singleNic: l3.singleNic,
           ospfArea: l3.ospfArea,
           ospfPriority: l3.ospfPriority,
           ospfRouterId: l3.ospfRouterId ?? '(the transit address)',
@@ -199,7 +238,16 @@ export function createAutoconfigRouter(
   // write routes that had one.
   router.post('/start', requireAdmin, (req: Request, res: Response) => {
     const user = req.user?.username ?? 'unknown';
-    const started = orchestrator.start(user, { force: true });
+    // An optional body carries the page's settings (routed mode only). They
+    // are validated here and applied to this run alone; with no body the run
+    // uses .env exactly as before.
+    let overrides: Record<string, string> | undefined;
+    if (hasBody(req.body)) {
+      const parsed = parseAutoconfigOverrides(req.body);
+      if (!parsed.ok) return res.status(400).json({ error: 'Invalid Auto-Configuration settings', errors: parsed.errors });
+      overrides = parsed.overrides;
+    }
+    const started = orchestrator.start(user, { force: true, ...(overrides ? { overrides } : {}) });
     if (!started.started) return res.status(409).json({ error: started.reason });
     res.json({ started: true, run: orchestrator.getRunState() });
   });

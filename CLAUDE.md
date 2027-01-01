@@ -1883,6 +1883,10 @@ Full detail on any of these: `docs/features.md`.
 
 ## Where to look for more detail
 
+- `.claude/skills/open5gs-nms/` — the operator playbook as a Claude skill: deploy,
+  configure, move a host, change PLMN/addressing/routing/stack, health checks and
+  troubleshooting, with a logged-in API client (`scripts/nms-api.py`) and a
+  read-only host health check (`scripts/health-check.sh`).
 - `docs/features.md` — full feature descriptions.
 - `docs/troubleshooting.md` — diagnostic playbooks, including the DNS/BIND9 NF
   crash-loop one.

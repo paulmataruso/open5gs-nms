@@ -298,6 +298,35 @@ function deriveStockDir(key: string, fallback: string): string {
   return fallback;
 }
 
+/** This instance's own asterisk.conf, pointed at its own [directories]. */
+function instanceAsteriskConf(): string {
+  return asterisk2gConfTemplate(
+    deriveStockDir('astmoddir', '/usr/lib/x86_64-linux-gnu/asterisk/modules'),
+    deriveStockDir('astdatadir', '/usr/share/asterisk'),
+  );
+}
+
+// Starts (or restarts) asterisk-2g and reports whether it is really active.
+// reset-failed first: a unit that has hit systemd's start limit refuses every
+// later start until it is cleared, and RestartSec=1 reaches that limit in
+// about six seconds. Found on a fresh host, where the unit had crash-looped
+// into that state and Configure's own `enable --now` was then refused while
+// Configure still reported success.
+export async function startAsterisk2gAndVerify(
+  restart: boolean,
+  run: (args: string[]) => Promise<{ stdout: string }> = (args) => nsenter('systemctl', args),
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise(r => setTimeout(r, ms)),
+): Promise<boolean> {
+  await run(['reset-failed', SYSTEMD_UNIT]).catch(() => undefined);
+  await run(restart ? ['restart', SYSTEMD_UNIT] : ['enable', '--now', SYSTEMD_UNIT]).catch(() => undefined);
+  for (let i = 0; i < 10; i++) {
+    await sleep(1000);
+    const state = (await run(['is-active', SYSTEMD_UNIT]).catch(() => ({ stdout: '' }))).stdout.trim();
+    if (state === 'active') return true;
+  }
+  return false;
+}
+
 // ── Config generation ─────────────────────────────────────────────────────
 
 // [directories] overrides every per-instance runtime path (etc/varlib/db/
@@ -823,14 +852,22 @@ export async function installAsterisk2g(write: (s: string) => void): Promise<{ s
     write('\n=== Creating isolated instance directory tree (own config, own runtime state — never touches /etc/asterisk) ===');
     await ensureDirTreeAndOwnership();
     await ensureBaselineTreeCopied();
+    // The baseline copy brings the STOCK asterisk.conf, whose [directories]
+    // point at /var/run/asterisk. Starting on it with the PSTN Gateway's
+    // Asterisk already running there exits 1 ("already running") before it
+    // logs anything, and the unit crash-loops into systemd's start limit.
+    // Write this instance's own asterisk.conf before the first start.
+    fs.writeFileSync(`${HOST_ROOT}${A2G_CONF}`, instanceAsteriskConf(), 'utf-8');
     ensureChanSipDisabled2g();
     await chownConfigFiles();
 
     write('\n=== Installing systemd unit (asterisk-2g.service — separate from the stock asterisk.service) ===');
     fs.writeFileSync(`${HOST_ROOT}${SYSTEMD_UNIT_PATH}`, asterisk2gSystemdUnit(), 'utf-8');
     await nsenter('systemctl', ['daemon-reload']);
-    await nsenter('systemctl', ['enable', '--now', SYSTEMD_UNIT]);
-    await new Promise(r => setTimeout(r, 2000));
+    if (!await startAsterisk2gAndVerify(false)) {
+      write(`\n❌ ${SYSTEMD_UNIT} did not start — see journalctl -u ${SYSTEMD_UNIT}.`);
+      return { success: false, error: `${SYSTEMD_UNIT} did not start` };
+    }
     await nsenter('asterisk', ['-C', A2G_CONF, '-rx', 'module unload chan_sip.so']).catch(() => {});
     await ensureNativeRtpBridgeSuspended2g();
 
@@ -896,8 +933,6 @@ export async function configureAsterisk2g(
     // daemon in this project follows (each gets its own dedicated address).
     await nsenter('ip', ['addr', 'add', `${bindIp}/8`, 'dev', 'lo']).catch(() => {});
 
-    const astmoddir = deriveStockDir('astmoddir', '/usr/lib/x86_64-linux-gnu/asterisk/modules');
-    const astdatadir = deriveStockDir('astdatadir', '/usr/share/asterisk');
     const shortCodes = await resolveGsm2gShortCodes(mongoUri, subscriberRepo);
     // Preserve the existing Cross-RAN Calling wiring across a routine
     // Configure call — this rewrites pjsip.conf/extensions.conf wholesale,
@@ -923,7 +958,7 @@ export async function configureAsterisk2g(
     const allSubsForMsisdns = await subscriberRepo.findAllFull();
     const gsmSubsForMsisdns = await filterToSyncedGsmSubscribers(allSubsForMsisdns);
     const subscriberMsisdns = gsmSubsForMsisdns.map(s => s.msisdn?.[0]).filter((m): m is string => !!m);
-    fs.writeFileSync(`${HOST_ROOT}${A2G_CONF}`, asterisk2gConfTemplate(astmoddir, astdatadir), 'utf-8');
+    fs.writeFileSync(`${HOST_ROOT}${A2G_CONF}`, instanceAsteriskConf(), 'utf-8');
     fs.writeFileSync(`${HOST_ROOT}${A2G_PJSIP}`, pjsip2gConf(bindIp, bindPort, peer.ip, peer.port, crossRanPeer), 'utf-8');
     fs.writeFileSync(`${HOST_ROOT}${A2G_EXTEN}`, extensions2gConf(msisdnMatchPattern, echoTestNumber, shortCodes, crossRanPeerCodes, subscriberMsisdns), 'utf-8');
     fs.writeFileSync(`${HOST_ROOT}${A2G_RTP}`, rtp2gConf(), 'utf-8');
@@ -931,12 +966,9 @@ export async function configureAsterisk2g(
     await chownConfigFiles();
 
     const wasActive = (await nsenter('systemctl', ['is-active', SYSTEMD_UNIT]).catch(() => ({ stdout: '', stderr: '' }))).stdout.trim() === 'active';
-    if (wasActive) {
-      await nsenter('systemctl', ['restart', SYSTEMD_UNIT]);
-    } else {
-      await nsenter('systemctl', ['enable', '--now', SYSTEMD_UNIT]);
+    if (!await startAsterisk2gAndVerify(wasActive)) {
+      return { success: false, error: `${SYSTEMD_UNIT} did not start after Configure — see journalctl -u ${SYSTEMD_UNIT}` };
     }
-    await new Promise(r => setTimeout(r, 1500));
     await ensureNativeRtpBridgeSuspended2g();
 
     // This module's whole job is being osmo-sip-connector's "remote" — wire
