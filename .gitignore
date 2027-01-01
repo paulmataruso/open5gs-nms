@@ -92,3 +92,7 @@ docs/archive/
 # Coverage reports (build output; the FLOOR lives in coverage-baseline.json)
 frontend/coverage/
 backend/coverage/
+
+# Python bytecode caches
+__pycache__/
+*.pyc
