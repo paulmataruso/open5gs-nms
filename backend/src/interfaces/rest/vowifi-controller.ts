@@ -3,6 +3,7 @@ import { spawn } from 'child_process';
 import { hostRepoDir } from '../../infrastructure/system/host-repo-dir';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as yaml from 'js-yaml';
 import pino from 'pino';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
@@ -228,6 +229,30 @@ function readMccMnc(): { mcc: string; mnc: string } {
   return { mcc, mnc };
 }
 
+/**
+ * Which of SGW-U / UPF already bind GTP-U (UDP 2152) on `ip`. The ePDG binds
+ * its own GTP-U on the same address as IKE, so sharing an address with either
+ * NF means a port collision -- the easy mistake on a single-address host.
+ */
+export function gtpuBindersOf(ip: string, read: (nf: 'sgwu' | 'upf') => string | null = readNfYaml): string[] {
+  const out: string[] = [];
+  for (const nf of ['sgwu', 'upf'] as const) {
+    const raw = read(nf);
+    if (!raw) continue;
+    let doc: unknown;
+    try { doc = yaml.load(raw); } catch { continue; }
+    const servers = (doc as Record<string, { gtpu?: { server?: unknown } }> | null)?.[nf]?.gtpu?.server;
+    const addrs = (Array.isArray(servers) ? servers : []).flatMap((e: { address?: unknown }) =>
+      (Array.isArray(e?.address) ? e.address : [e?.address]).filter((a): a is string => typeof a === 'string'));
+    if (addrs.includes(ip) || addrs.includes('0.0.0.0')) out.push(nf === 'sgwu' ? 'SGW-U' : 'UPF');
+  }
+  return out;
+}
+
+function readNfYaml(nf: 'sgwu' | 'upf'): string | null {
+  try { return fs.readFileSync(`/proc/1/root/etc/open5gs/${nf}.yaml`, 'utf-8'); } catch { return null; }
+}
+
 function readSmfGtpcAddress(): string {
   try {
     const raw = fs.readFileSync(HOST_SMF_YAML, 'utf-8');
@@ -291,6 +316,21 @@ function removeZoneRecordLine(raw: string, name: string): string {
 
 // ─── Config generators ───────────────────────────────────────────────────────
 
+/**
+ * The interface that holds `ip`, from `ip -o -4 addr show` output, or null.
+ *
+ * Exact match on the address (not a substring: 10.0.0.1 must not match
+ * 10.0.0.10). Aliases such as `eth0:1` are reported by their label, which is
+ * not a link name, so the part before the colon is returned.
+ */
+export function interfaceHoldingAddress(ipOutput: string, ip: string): string | null {
+  for (const line of ipOutput.split('\n')) {
+    const m = /^\d+:\s+(\S+)\s+inet\s+([0-9.]+)\//.exec(line);
+    if (m && m[2] === ip) return m[1].split(':')[0].replace(/@.*$/, '');
+  }
+  return null;
+}
+
 // epdg.yaml — field values per the real vendor-shipped example config (fetched and
 // read directly, not guessed), mapped onto this project's PLMN/HSS/SMF constants the
 // same way ims-controller.ts's template functions map PLMN constants into Kamailio
@@ -301,6 +341,14 @@ export function epdgYamlConf(opts: {
   // EasyCore-ePDG only (stack.json 'easycore'); absent/false renders the
   // legacy file byte-for-byte (pinned by vowifi-legacy-golden.test.ts).
   easycore?: boolean;
+  /**
+   * The interface the ePDG's XDP program attaches to: the one that carries
+   * `epdgIp`. Defaults to the dummy VoWiFi creates itself, which is only right
+   * in 'dummy' mode -- in 'existing' mode there is no dummy-epdg at all, and
+   * both ePDGs (VectorCore and EasyCore) refuse to start when the XDP attach
+   * target does not exist.
+   */
+  xdpInterface?: string;
 }): string {
   const mncLength = opts.mnc.length;
   // EasyCore-ePDG keys. metrics_imsi_label: false keeps one /metrics series
@@ -382,7 +430,7 @@ bpf:
   # and a dummy interface is not a real NIC driver in the sense native mode assumes.
   # Safer default; revisit only if generic-mode throughput proves insufficient.
   xdp_attach_mode: generic
-  xdp_interface: ${DUMMY_IF_NAME}
+  xdp_interface: ${opts.xdpInterface ?? DUMMY_IF_NAME}
   map_max_entries: 20480
 
 apn:
@@ -811,6 +859,14 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
   if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(epdgIp)) {
     throw new VowifiConfigureError('Invalid epdgIp', 400);
   }
+  const gtpuClash = gtpuBindersOf(epdgIp);
+  if (gtpuClash.length > 0) {
+    throw new VowifiConfigureError(
+      `${epdgIp} is already ${gtpuClash.join(' and ')}'s GTP-U address. The ePDG binds GTP-U on that same address and ` +
+      'UDP 2152, so one of them would fail to start. Give the ePDG its own address.',
+      409,
+    );
+  }
   if (!/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(aaaListenIp)) {
     throw new VowifiConfigureError('AAA listen IP must be a loopback (127.0.0.0/8) address — SMF cannot route loopback-sourced Diameter traffic to a non-loopback local destination.', 400);
   }
@@ -823,12 +879,14 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
   // address in that block from being used for anything else on this host (found
   // live 2026-09-02 while trying to give the Nokia OAM/NE3S reverse-engineering
   // effort its own address in that subnet).
+  let xdpInterface = DUMMY_IF_NAME;
   if (interfaceMode === 'dummy') {
     await createDummyInterface(DUMMY_IF_NAME, epdgIp, 32, true);
   } else {
-    const ipPresent = await nsenter('bash', ['-c', `ip -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qx '${epdgIp}' && echo yes || echo no`])
-      .then(r => r.stdout.trim() === 'yes').catch(() => false);
-    if (!ipPresent) {
+    const ipOut = await nsenter('ip', ['-o', '-4', 'addr', 'show']).then(r => r.stdout).catch(() => '');
+    const owner = interfaceHoldingAddress(ipOut, epdgIp);
+    if (owner) xdpInterface = owner;
+    if (!owner) {
       throw new VowifiConfigureError(
         `${epdgIp} is not currently assigned to any interface on this host (checked with "ip addr show"). ` +
         `In "use existing IP" mode you must bind it yourself first — e.g. add it to a LAN interface via ` +
@@ -854,7 +912,7 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
 
   // 3. epdg.yaml + certs
   fs.mkdirSync(HOST_EPDG_CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(HOST_EPDG_YAML, epdgYamlConf({ epdgIp, mcc, mnc, realm, aaaListenIp, smfGtpcIp, swmLocalIp: EPDG_SWM_LOCAL_IP, easycore }), 'utf-8');
+  fs.writeFileSync(HOST_EPDG_YAML, epdgYamlConf({ epdgIp, mcc, mnc, realm, aaaListenIp, smfGtpcIp, swmLocalIp: EPDG_SWM_LOCAL_IP, easycore, xdpInterface }), 'utf-8');
   fs.mkdirSync(HOST_EPDG_CERT_DIR, { recursive: true });
   await nsenter('bash', ['-c', epdgCertGenScript(epdgFqdn)], 30000);
   if (easycore) fs.mkdirSync(HOST_EASYCORE_STATE_DIR, { recursive: true });

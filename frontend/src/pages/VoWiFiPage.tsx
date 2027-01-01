@@ -641,7 +641,8 @@ export function VoWiFiPage() {
           <div className="flex items-center gap-2 flex-wrap">
             <SvcBadge label="vectorcore-epdg" active={!!status?.services['vowifi-vectorcore-epdg']} />
             <SvcBadge label="vectorcore-aaa" active={!!status?.services['vowifi-vectorcore-aaa']} />
-            {status && <SvcBadge label={`dummy-epdg ${status.dummyInterfaceUp ? 'up' : 'down'}`} active={status.dummyInterfaceUp} />}
+            {/* Existing-IP mode binds an address the operator already holds; there is no dummy-epdg to report on. */}
+            {status && status.epdgInterfaceMode !== 'existing' && <SvcBadge label={`dummy-epdg ${status.dummyInterfaceUp ? 'up' : 'down'}`} active={status.dummyInterfaceUp} />}
             {status && <SvcBadge label={`SMF peer ${status.smfConnectPeerPresent ? 'present' : 'missing'}`} active={status.smfConnectPeerPresent} />}
 
             <div className="h-5 w-px bg-nms-border" />
