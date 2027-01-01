@@ -29,13 +29,13 @@ const PHASES: { id: PlmnMigrationPhase; title: string; description: string }[] =
   },
   {
     id: 'd',
-    title: 'IMS → SMS → VoWiFi',
-    description: 'Reconfigures each optional module in this strict order (VoWiFi depends on Phase B/C already having landed). Any module not installed on this host is skipped with a note, not an error.',
+    title: 'IMS → SMS → 2G → SMSC → VoWiFi → SecGW',
+    description: 'Reconfigures each optional module in this order: IMS, SMS over SGs, 2G GSM (osmo-bsc), VectorCore SMSC, VoWiFi, then the Security Gateway identity. A module not installed on this host is skipped with a note. A module that fails does not stop the others, but the phase then reports failure and names it.',
   },
   {
     id: 'e',
     title: 'Verification',
-    description: 'Cross-checks every service (mme/hss/pcrf/amf/smf/IMS/VoWiFi) actually agrees on the new PLMN and is active. No writes.',
+    description: 'Cross-checks every service (mme/hss/pcrf/amf/smf, IMS, VoWiFi, 2G GSM, VectorCore SMSC, SecGW, SigScale OCS) actually agrees on the new PLMN and is active. No writes.',
   },
 ];
 
