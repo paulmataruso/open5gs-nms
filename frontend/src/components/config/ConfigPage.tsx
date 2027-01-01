@@ -190,7 +190,7 @@ function AmfEditor({ configs, onChange }: { configs: AllConfigs; onChange: (c: A
   const tai = amf.tai ?? [];
   const plmnSupport = amf.plmn_support ?? [];
   const sbiServer = amf.sbi?.server?.[0] || { address: '127.0.0.5', port: 7777 };
-  const ngapServer = amf.ngap?.server?.[0] || { address: '10.0.1.175' };
+  const ngapServer = amf.ngap?.server?.[0] || { address: '127.0.0.5' };
   rememberBoundAddress('amf.ngap', ngapServer);
   const [syncingSD, setSyncingSD] = useState(false);
 

@@ -165,10 +165,14 @@ function ConfigureCard({ status, onDone }: {
 }) {
   const cfgSeeded = useRef(false);
   const [cfg, setCfg] = useState<ImsConfigureInput>({
-    pcscfIp: '10.0.1.178', pcscfPort: 5060,
+    // P-CSCF/rtpengine start from the address the backend reports for THIS
+    // host (its default-route address) -- never a literal, which would be one
+    // deployment's address and exist nowhere else. The IP plan below may
+    // override it.
+    pcscfIp: status.suggestedPcscfIp ?? '', pcscfPort: 5060,
     icscfIp: '127.0.1.1',  icscfPort: 4060,
     scscfIp: '127.0.1.2',  scscfPort: 6060,
-    rtpEngineIp: '10.0.1.178', rtpPortMin: 20000, rtpPortMax: 40000,
+    rtpEngineIp: status.suggestedPcscfIp ?? '', rtpPortMin: 20000, rtpPortMax: 40000,
     // Placeholder only — overwritten by the real saved config below whenever
     // one exists. A fresh deployment's first-ever Configure would otherwise
     // silently inherit whatever's typed in here; 127.0.0.1 is always a safe

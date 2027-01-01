@@ -57,7 +57,11 @@ const HOST_EASYCORE_BUILD_INFO = `/proc/1/root${EASYCORE_EPDG_BUILD_INFO}`;
 const HOST_EASYCORE_STATE_DIR  = `/proc/1/root${EASYCORE_EPDG_STATE_DIR}`;
 
 const DUMMY_IF_NAME = 'dummy-epdg';
-export const DEFAULT_EPDG_IP = '10.0.1.180';
+// No default ePDG address. It used to be 10.0.1.180 -- one deployment's own
+// address -- so a fresh host's Configure with no address created a dummy
+// interface for an address nothing can route to. UEs reach the ePDG over
+// WiFi/the internet, so only the operator can say which address that is; the
+// route asks for it (or reuses the one saved by the last Configure).
 export const DEFAULT_AAA_LISTEN_IP = '127.0.0.11';
 // Dedicated loopback source address for the ePDG's own SWm Diameter/SCTP connection to
 // VectorCore AAA — deliberately NOT the same as epdgIp. Confirmed live 2026-08-01: an
@@ -1216,7 +1220,16 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
     const user = req.user?.username ?? 'unknown';
     try {
       const body = req.body ?? {};
-      const epdgIp = typeof body.epdgIp === 'string' && body.epdgIp ? body.epdgIp : DEFAULT_EPDG_IP;
+      const saved = loadState().epdgIp;
+      const epdgIp = typeof body.epdgIp === 'string' && body.epdgIp ? body.epdgIp : saved;
+      if (!epdgIp) {
+        res.status(400).json({
+          ok: false,
+          error: 'epdgIp is required: it is the address UEs reach the ePDG on over WiFi/the internet, so it must be ' +
+            'an address of this host that they can route to. Choose one, or add one to an interface first.',
+        });
+        return;
+      }
       const aaaListenIp = typeof body.aaaListenIp === 'string' && body.aaaListenIp ? body.aaaListenIp : DEFAULT_AAA_LISTEN_IP;
       const interfaceMode: 'dummy' | 'existing' = body.interfaceMode === 'existing' ? 'existing' : 'dummy';
       const result = await configureVowifi({ epdgIp, aaaListenIp, interfaceMode });

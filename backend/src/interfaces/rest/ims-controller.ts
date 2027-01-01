@@ -3253,13 +3253,15 @@ export type ImsConfigureFullInput = ImsConfigureInput & { mcc: string; mnc: stri
  * the two loopback CSCF addresses from here; duplicating these literals into
  * that code path is exactly how the two would silently drift apart.
  *
- * `rtpEngineIp` and `dnsIp` are deliberately absent: the route derives them
- * (from `pcscfIp` and from BIND's own listen-on list respectively), and a
- * default here would invite a caller to use a coincidental value — the real
- * bug this file's own comment above records.
+ * `pcscfIp`, `rtpEngineIp` and `dnsIp` are deliberately absent. P-CSCF is the
+ * one IMS address UEs must reach, so it has to be an address THIS host holds:
+ * it used to default to 10.0.1.178, one deployment's own address, which exists
+ * on no other host -- every fresh install's Configure bound P-CSCF to nothing
+ * (found end-to-end 2027-01-01). The route resolves it with
+ * resolveDefaultPcscfIp() instead, and rtpEngineIp/dnsIp are derived from it
+ * and from BIND's own listen-on list respectively.
  */
 export const IMS_CONFIGURE_DEFAULTS = {
-  pcscfIp: '10.0.1.178',
   pcscfPort: 5060,
   icscfIp: '127.0.1.1',
   icscfPort: 4060,
@@ -3268,6 +3270,20 @@ export const IMS_CONFIGURE_DEFAULTS = {
   rtpPortMin: 20000,
   rtpPortMax: 30000,
 } as const;
+
+/**
+ * The P-CSCF address to use when the caller gave none: the one this host was
+ * last configured with, else the address of the interface that owns the
+ * default route (the address radios and UEs already reach this host on).
+ * Null when neither exists -- the caller must then ask for one, never guess.
+ */
+export async function resolveDefaultPcscfIp(): Promise<{ ip: string; source: 'saved' | 'main-interface' } | null> {
+  const saved = readCurrentImsConfig()?.pcscfIp;
+  if (saved) return { ip: saved, source: 'saved' };
+  const { detectMainInterface } = await import('../../infrastructure/network/main-interface');
+  const main = await detectMainInterface().catch(() => null);
+  return main?.ip ? { ip: main.ip, source: 'main-interface' } : null;
+}
 
 // Reads back the full current config from .ims-config.json (written as a side
 // effect of every configureIms() call) — lets the PLMN migration use-case build
@@ -6049,6 +6065,9 @@ export function createImsRouter(
         hasSavedConfig,
         imsDomain,
         currentConfig,
+        // What Configure will use for P-CSCF when none is given, so the page
+        // can prefill a real address of this host instead of a literal.
+        suggestedPcscfIp: currentConfig?.pcscfIp ?? (await resolveDefaultPcscfIp())?.ip ?? null,
         appVersion,
         configuredWithVersion,
         configStale,
@@ -6376,8 +6395,22 @@ export function createImsRouter(
       // a safe fallback: writeListenOn() guarantees it's in the list on
       // every deployment regardless of anything else configured.
       const bindListenIp = readListenOn().find(ip => ip !== '127.0.0.1');
+      // An empty field means "use the default", not "bind to ''" -- the page
+      // sends '' when it had no address to prefill.
+      const body = Object.fromEntries(Object.entries((req.body ?? {}) as Record<string, unknown>)
+        .filter(([, v]) => v !== '')) as Partial<ImsConfigureInput> & { mcc?: string; mnc?: string };
+      const bodyPcscf = body.pcscfIp;
+      const resolvedPcscf = bodyPcscf ? null : await resolveDefaultPcscfIp();
+      if (!bodyPcscf && !resolvedPcscf) {
+        res.status(400).json({
+          success: false,
+          error: 'pcscfIp is required: it is the address UEs send SIP to, so it must be an address this host holds, ' +
+            'and none could be determined (no previous IMS configuration and no interface owning the default route).',
+        });
+        return;
+      }
       const {
-        pcscfIp    = IMS_CONFIGURE_DEFAULTS.pcscfIp,
+        pcscfIp    = resolvedPcscf!.ip,
         pcscfPort  = IMS_CONFIGURE_DEFAULTS.pcscfPort,
         icscfIp    = IMS_CONFIGURE_DEFAULTS.icscfIp,
         icscfPort  = IMS_CONFIGURE_DEFAULTS.icscfPort,
@@ -6388,10 +6421,10 @@ export function createImsRouter(
         rtpPortMax  = IMS_CONFIGURE_DEFAULTS.rtpPortMax,
         dnsIp       = bindListenIp ?? '127.0.0.1',
         additionalPlmns = [],
-      } = req.body as Partial<ImsConfigureInput>;
+      } = body;
 
       // Primary PLMN: use explicit override if provided, else read from mme.yaml
-      const { mcc: bodyMcc, mnc: bodyMnc } = req.body as { mcc?: string; mnc?: string };
+      const { mcc: bodyMcc, mnc: bodyMnc } = body;
       const { mcc: autoMcc, mnc: autoMnc } = readMccMnc();
       const mcc = bodyMcc || autoMcc;
       const mnc = bodyMnc || autoMnc;

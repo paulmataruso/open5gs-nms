@@ -739,8 +739,12 @@ export function createFrrRouter(logger: pino.Logger, auditLogger: IAuditLogger):
       write('Generating FRR config (transit-only — VSIs not yet created)...\n');
       const version  = await detectFrrVersion();
       const hostname = await detectHostname();
+      if (!state.transitCidr) {
+        // No guessed fallback (it used to be one deployment's 192.168.253.0/30).
+        throw new Error('No transit CIDR is configured. Set the transit interface address on the FRR page first.');
+      }
       const transitNetCidr = (() => {
-        const cidr = state.transitCidr ?? '192.168.253.0/30';
+        const cidr = state.transitCidr as string;
         const [ip, prefix] = cidr.split('/');
         const prefixLen = parseInt(prefix);
         const ipParts = ip.split('.').map(Number);

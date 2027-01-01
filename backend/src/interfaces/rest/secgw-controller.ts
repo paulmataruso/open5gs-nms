@@ -55,8 +55,11 @@ const HOST_UPF_YAML   = '/proc/1/root/etc/open5gs/upf.yaml';
 const HOST_BIND_ZONES_DIR = '/proc/1/root/etc/bind/zones';
 
 const DUMMY_IF_NAME = 'dummy-secgw';
-const DEFAULT_GATEWAY_IP = '10.0.1.190';
-const DEFAULT_POOL_CIDR = '10.0.1.200/29';
+// No default gateway address or radio pool. They used to be 10.0.1.190 and
+// 10.0.1.200/29 -- one deployment's own addresses -- which a fresh host's
+// Configure would bind and hand to radios although nothing routes to them
+// there. Both depend on the operator's network, so Configure asks for them (the
+// page, Fix-All and restore all pass the saved values explicitly).
 // This project's own source-built strongSwan (see secgw-build.ts) always installs this
 // exact unit file at this canonical systemd path, so SERVICE_NAME stays 'strongswan'
 // regardless of whether the distro's strongswan-swanctl/charon-systemd packages are also
@@ -1221,12 +1224,24 @@ export async function installSecgw(write: (s: string) => void): Promise<{ succes
 // invoke the same configure logic in-process, always passing the last-saved gatewayIp/
 // interfaceMode/poolCidr explicitly rather than an empty body — re-running Configure with
 // defaults would silently reset real per-deployment values (DEFAULT_GATEWAY_IP/DEFAULT_POOL_CIDR).
+/** The configured radio pool; SecGW has no default (see the note at the top). */
+function requirePoolCidr(state: { poolCidr?: string | null }): string {
+  if (!state.poolCidr) throw new Error('SecGW has no radio address pool configured — run Configure with a pool first.');
+  return state.poolCidr;
+}
+
 export async function configureSecgw(input: {
   gatewayIp: string; interfaceMode: 'dummy' | 'existing'; poolCidr: string;
 }): Promise<{ success: boolean; error?: string; gatewayIp?: string; interfaceMode?: string; gatewayFqdn?: string; poolCidr?: string; bindZoneExists?: boolean; dnsRecordAdded?: boolean }> {
-  const gatewayIp = input.gatewayIp || DEFAULT_GATEWAY_IP;
+  const gatewayIp = input.gatewayIp || loadState().gatewayIp || '';
   const interfaceMode = input.interfaceMode === 'existing' ? 'existing' : 'dummy';
-  const poolCidr = input.poolCidr || DEFAULT_POOL_CIDR;
+  const poolCidr = input.poolCidr || loadState().poolCidr || '';
+  if (!gatewayIp) {
+    return { success: false, error: 'gatewayIp is required: it is the address radios build their IPsec tunnels to, so it must be an address of this host they can reach.' };
+  }
+  if (!poolCidr) {
+    return { success: false, error: 'poolCidr is required: each radio is given one address from it as its tunnel inner address, so it must be a block free on your network (e.g. a /29).' };
+  }
   try {
       const state = loadState();
       if (state.installStatus !== 'complete') {
@@ -1236,7 +1251,7 @@ export async function configureSecgw(input: {
         return { success: false, error: 'Invalid gatewayIp' };
       }
       if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2}$/.test(poolCidr)) {
-        return { success: false, error: 'Invalid poolCidr — expected CIDR notation, e.g. 10.0.1.200/29' };
+        return { success: false, error: 'Invalid poolCidr — expected CIDR notation, e.g. 192.0.2.200/29' };
       }
 
       // Gateway IP — same dummy-interface convention as every other module, but
@@ -1622,7 +1637,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
       // multiple radios sharing one pool CIDR as remote_ts collided on a single kernel
       // XFRM policy slot, and whichever negotiated last silently stole it from the rest.
       // Baicells-only mechanism — Nokia has no CP support, see resolveRemoteTs()'s comment.
-      const poolCidr = state.poolCidr ?? DEFAULT_POOL_CIDR;
+      const poolCidr = requirePoolCidr(state);
       const usedAddresses = new Set(
         state.radios.filter(r => r.status !== 'revoked' && r.poolAddress).map(r => r.poolAddress as string),
       );
@@ -1775,7 +1790,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
         poolAddress = radio.poolAddress;
         remoteTsAddress = radio.poolAddress;
       } else {
-        const poolCidr = state.poolCidr ?? DEFAULT_POOL_CIDR;
+        const poolCidr = requirePoolCidr(state);
         const usedAddresses = new Set(
           state.radios.filter(r => r.id !== radio.id && r.status !== 'revoked' && r.poolAddress).map(r => r.poolAddress as string),
         );
@@ -2032,7 +2047,7 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
         radio.poolAddress = null;
         radio.remoteTs = `${radio.localIpAddress}/32`;
       } else if (!radio.poolAddress) {
-        const poolCidr = state.poolCidr ?? DEFAULT_POOL_CIDR;
+        const poolCidr = requirePoolCidr(state);
         const usedAddresses = new Set(
           state.radios.filter(r => r.id !== radio.id && r.status !== 'revoked' && r.poolAddress).map(r => r.poolAddress as string),
         );

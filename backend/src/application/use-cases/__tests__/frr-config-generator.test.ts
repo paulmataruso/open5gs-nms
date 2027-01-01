@@ -205,8 +205,8 @@ describe('transitNetwork', () => {
     expect(transitNetwork('172.16.5.9/16')).toBe('172.16.0.0/16');
   });
 
-  test('no CIDR falls back rather than emitting NaN', () => {
-    expect(transitNetwork(null)).toBe('192.168.253.0/30');
+  test('no CIDR yields null -- never a guessed network -- rather than emitting NaN', () => {
+    expect(transitNetwork(null)).toBeNull();
   });
 });
 

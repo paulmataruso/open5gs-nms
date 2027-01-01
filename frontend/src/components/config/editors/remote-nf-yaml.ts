@@ -53,7 +53,7 @@ export function generateRemoteUpfYaml(form: RemoteUpfForm, smfDisplayAddress: st
   lines.push(`upf:`);
   lines.push(`  pfcp:`);
   lines.push(`    server:`);
-  lines.push(`      - address: ${form.pfcpAddress || '172.16.10.20'}`);
+  lines.push(`      - address: ${form.pfcpAddress || '<PFCP-IP>'}`);
   if (smfDisplayAddress && smfDisplayAddress !== '<SMF-real-routable-IP>') {
     lines.push(`    client:`);
     lines.push(`      smf:`);
@@ -62,7 +62,7 @@ export function generateRemoteUpfYaml(form: RemoteUpfForm, smfDisplayAddress: st
   lines.push(``);
   lines.push(`  gtpu:`);
   lines.push(`    server:`);
-  lines.push(`      - address: ${form.gtpuAddress || '172.16.10.21'}`);
+  lines.push(`      - address: ${form.gtpuAddress || '<GTPU-IP>'}`);
   lines.push(``);
   lines.push(`  session:`);
   const sessions = form.sessions?.length ? form.sessions : [{ subnet: '10.45.0.0/16', gateway: '10.45.0.1', dnn: 'internet', dev: '' }];
@@ -95,7 +95,7 @@ export function generateRemoteSgwuYaml(form: RemoteSgwuForm, sgwcDisplayAddress:
   lines.push(`sgwu:`);
   lines.push(`  pfcp:`);
   lines.push(`    server:`);
-  lines.push(`      - address: ${form.pfcpAddress || '10.0.1.158'}`);
+  lines.push(`      - address: ${form.pfcpAddress || '<PFCP-IP>'}`);
   if (sgwcDisplayAddress && sgwcDisplayAddress !== '<SGW-C-routable-IP>') {
     lines.push(`    client:`);
     lines.push(`      sgwc:`);
@@ -104,7 +104,7 @@ export function generateRemoteSgwuYaml(form: RemoteSgwuForm, sgwcDisplayAddress:
   lines.push(``);
   lines.push(`  gtpu:`);
   lines.push(`    server:`);
-  lines.push(`      - address: ${form.gtpuAddress || form.pfcpAddress || '10.0.1.158'}`);
+  lines.push(`      - address: ${form.gtpuAddress || form.pfcpAddress || '<GTPU-IP>'}`);
   lines.push(``);
 
   return lines.join('\n');

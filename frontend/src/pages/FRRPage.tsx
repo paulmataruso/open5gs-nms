@@ -349,7 +349,7 @@ function ProtocolForm({ protocol, eigrpAs, setEigrpAs, eigrpPeer, setEigrpPeer,
       {protocol === 'eigrp' && (
         <div className="grid grid-cols-2 gap-3">
           <div><label className="nms-label">AS number</label><input aria-label="AS number" value={eigrpAs} onChange={(e: any) => setEigrpAs(e.target.value)} className="nms-input font-mono text-sm" /></div>
-          <div><label className="nms-label">Peer IP (upstream)</label><input aria-label="Peer IP (upstream)" value={eigrpPeer} onChange={(e: any) => setEigrpPeer(e.target.value)} className="nms-input font-mono text-sm" placeholder="192.168.253.1" /></div>
+          <div><label className="nms-label">Peer IP (upstream)</label><input aria-label="Peer IP (upstream)" value={eigrpPeer} onChange={(e: any) => setEigrpPeer(e.target.value)} className="nms-input font-mono text-sm" placeholder="Upstream router address" /></div>
         </div>
       )}
       {protocol === 'ospf' && (
@@ -1161,20 +1161,22 @@ export function FRRPage() {
 
   const [mgmtIface,    setMgmtIface]    = useState('');
   const [transitIface, setTransitIface] = useState('');
-  const [transitCidr,  setTransitCidr]  = useState('192.168.253.2/30');
+  const [transitCidr,  setTransitCidr]  = useState('');
   const [svcIface,     setSvcIface]     = useState('');
   const [protocol,     setProtocol]     = useState<Protocol>('eigrp');
 
   const [serviceMappings, setServiceMappings] = useState<ServiceMapping[]>([
-    { service: 'amf',   ip: '10.0.1.155', dummyName: 'dummy-amf'   },
-    { service: 'upf',   ip: '10.0.1.156', dummyName: 'dummy-upf'   },
-    { service: 's1mme', ip: '10.0.1.175', dummyName: 'dummy-s1mme' },
-    { service: 's1u',   ip: '10.0.1.176', dummyName: 'dummy-s1u'   },
-    { service: 'sgwc',  ip: '10.0.1.177', dummyName: 'dummy-sgwc'  },
+    // Addresses start empty: they are this network's service addresses, which
+    // only the operator (or the saved migration state, loaded below) knows.
+    { service: 'amf',   ip: '', dummyName: 'dummy-amf'   },
+    { service: 'upf',   ip: '', dummyName: 'dummy-upf'   },
+    { service: 's1mme', ip: '', dummyName: 'dummy-s1mme' },
+    { service: 's1u',   ip: '', dummyName: 'dummy-s1u'   },
+    { service: 'sgwc',  ip: '', dummyName: 'dummy-sgwc'  },
   ]);
 
   const [eigrpAs,     setEigrpAs]     = useState('1');
-  const [eigrpPeer,   setEigrpPeer]   = useState('192.168.253.1');
+  const [eigrpPeer,   setEigrpPeer]   = useState('');
   const [ospfArea,    setOspfArea]    = useState('0');
   const [ospfNetType, setOspfNetType] = useState<'point-to-point' | 'broadcast'>('point-to-point');
   const [ospfMethod,  setOspfMethod]  = useState<'redistribute' | 'network'>('redistribute');
@@ -1183,7 +1185,7 @@ export function FRRPage() {
   const [ospfPriority, setOspfPriority] = useState('0');
   const [bgpLocal,    setBgpLocal]    = useState('65001');
   const [bgpPeer,     setBgpPeer]     = useState('65000');
-  const [bgpPeerIp,   setBgpPeerIp]   = useState('192.168.253.1');
+  const [bgpPeerIp,   setBgpPeerIp]   = useState('');
   const [bgpHop,      setBgpHop]      = useState('2');
   const [bgpNHS,      setBgpNHS]      = useState(false);
 
@@ -1775,7 +1777,7 @@ export function FRRPage() {
                 <option value="">— select —</option>
                 {interfaces.filter(i => i.name !== mgmtIface).map(i => <option key={i.name} value={i.name}>{i.name}{i.addresses[0] ? ` (${i.addresses[0]})` : ' (unconfigured)'}</option>)}
               </select>
-              <input aria-label="Management interface (never touched)" value={transitCidr} onChange={e => setTransitCidr(e.target.value)} placeholder="192.168.253.2/30" className="nms-input text-sm font-mono mt-1" />
+              <input aria-label="Management interface (never touched)" value={transitCidr} onChange={e => setTransitCidr(e.target.value)} placeholder="This host's transit address, e.g. 192.0.2.2/30" className="nms-input text-sm font-mono mt-1" />
             </div>
             <div>
               <label className="nms-label">Service plane interface (to migrate)</label>

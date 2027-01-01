@@ -15,7 +15,6 @@ describe('IMS_CONFIGURE_DEFAULTS', () => {
     // defaults, and a silent change to any of them alters what a caller
     // omitting the field gets.
     expect(IMS_CONFIGURE_DEFAULTS).toEqual({
-      pcscfIp: '10.0.1.178',
       pcscfPort: 5060,
       icscfIp: '127.0.1.1',
       icscfPort: 4060,
@@ -31,7 +30,7 @@ describe('IMS_CONFIGURE_DEFAULTS', () => {
     // would default differently for the same deployment.
     // The route aligns its destructuring with padding, so match on the
     // assignment rather than on an exact string.
-    for (const field of ['pcscfIp', 'pcscfPort', 'icscfIp', 'icscfPort', 'scscfIp', 'scscfPort', 'rtpPortMin', 'rtpPortMax']) {
+    for (const field of ['pcscfPort', 'icscfIp', 'icscfPort', 'scscfIp', 'scscfPort', 'rtpPortMin', 'rtpPortMax']) {
       expect(src).toMatch(new RegExp(`${field}\\s*=\\s*IMS_CONFIGURE_DEFAULTS\\.${field}\\b`));
     }
   });
@@ -44,6 +43,15 @@ describe('IMS_CONFIGURE_DEFAULTS', () => {
     expect(IMS_CONFIGURE_DEFAULTS).not.toHaveProperty('rtpEngineIp');
     expect(src).toContain('rtpEngineIp = pcscfIp');
     expect(src).toContain("dnsIp       = bindListenIp ?? '127.0.0.1'");
+  });
+
+  it('has no P-CSCF address literal: the route resolves one from this host', () => {
+    // It was 10.0.1.178, one deployment's own address, which exists on no
+    // other host -- every fresh install's Configure bound P-CSCF to nothing.
+    expect(IMS_CONFIGURE_DEFAULTS).not.toHaveProperty('pcscfIp');
+    expect(src).toContain('pcscfIp    = resolvedPcscf!.ip');
+    expect(src).toMatch(/if \(!bodyPcscf && !resolvedPcscf\) \{\s*res\.status\(400\)/);
+    expect(src).not.toMatch(/pcscfIp:\s*'10\.0\.1\.178'/);
   });
 
   it('keeps the CSCF addresses on loopback', () => {

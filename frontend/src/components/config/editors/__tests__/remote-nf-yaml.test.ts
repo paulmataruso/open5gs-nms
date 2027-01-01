@@ -39,9 +39,10 @@ describe('generateRemoteUpfYaml', () => {
   it('falls back to the default UE pool when no sessions given, and to placeholder IPs for blank addresses', () => {
     const y = generateRemoteUpfYaml(upfForm({ sessions: [], pfcpAddress: '', gtpuAddress: '' }), '10.0.2.10');
     expect(y).toContain('- subnet: 10.45.0.0/16');
-    expect(y).toContain('- address: 172.16.10.20');
-    expect(y).toContain('- address: 172.16.10.21');
-    expect(y).toContain('<PFCP-IP>');
+    // Blank addresses become visible placeholders, never someone's real address.
+    expect(y).toContain('- address: <PFCP-IP>');
+    expect(y).toContain('- address: <GTPU-IP>');
+    expect(y).not.toMatch(/\b172\.16\.10\.2[01]\b/);
   });
 
   it('honours a custom log path', () => {

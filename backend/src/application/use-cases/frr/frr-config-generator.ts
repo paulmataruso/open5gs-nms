@@ -129,7 +129,9 @@ export function generateEigrpConfig(cfg: Record<string, any>, services: ServiceM
 
   const eigrpLines = [
     `router eigrp ${cfg.as}`,
-    `  network ${cfg.transitCidr ?? '192.168.253.0/30'}`,
+    // No invented fallback: 192.168.253.0/30 was one deployment's transit link,
+    // and advertising it on any other network is wrong. No CIDR, no statement.
+    ...(cfg.transitCidr ? [`  network ${cfg.transitCidr}`] : []),
     ...services.map(s => `  network ${s.ip}/32`),
     ...ueSubnets.map(u => `  network ${u.subnet}`),
     ...passiveIfaces.map(i => `  passive-interface ${i}`),
@@ -454,6 +456,7 @@ export function buildFrrConfig(state: MigrationState, facts: FrrHostFacts): stri
 
   // The network address, not the host address: `192.168.253.2/24` -> `192.168.253.0/24`.
   const transitNetCidr = transitNetwork(transitCidr);
+  if (!transitNetCidr) return '';
 
   const ueSubnets = state.ueSubnets ?? [];
   const logLevel = state.logLevel ?? DEFAULT_FRR_LOG_LEVEL;
@@ -484,8 +487,10 @@ export function buildFrrConfig(state: MigrationState, facts: FrrHostFacts): stri
 }
 
 /** Mask a CIDR down to its network address. Exported for the tests. */
-export function transitNetwork(transitCidr: string | null): string {
-  if (!transitCidr) return '192.168.253.0/30';
+export function transitNetwork(transitCidr: string | null): string | null {
+  // Null, never a guessed literal: the fallback used to be 192.168.253.0/30,
+  // one deployment's own transit link. buildFrrConfig renders nothing then.
+  if (!transitCidr) return null;
   const [ip, prefix] = transitCidr.split('/');
   const prefixLen = parseInt(prefix);
   const ipParts = ip.split('.').map(Number);
