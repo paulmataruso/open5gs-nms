@@ -2158,6 +2158,66 @@ export function upsertHssSmsOverIms(
   };
 }
 
+/**
+ * Reorder a `session:` list so every DNN-specific entry comes before every
+ * entry with no `dnn:` — stable within each group, comments travelling with the
+ * item they sit in.
+ *
+ * Open5GS picks the FIRST subnet that matches: `ogs_pfcp_find_subnet_by_dnn()`
+ * (lib/pfcp/context.c, identical in stock 2.8 and EasyCore) accepts a subnet
+ * whose dnn is empty OR equal to the requested one. So a default pool listed
+ * ahead of the `dnn: ims` pool captures the IMS APN too: every IMS PDU/PDN
+ * session got a 10.45.x address from the internet pool, and on the UPF that
+ * address was then attributed to the internet pool's `ogstun` rather than
+ * `ogstun2`. Stock smf.yaml/upf.yaml list the default pools first and IMS
+ * Configure appended its entry after them, so this hit every fresh host on both
+ * stacks. Auto-Configuration's own writer already orders DNN-first
+ * (`AutoConfigUseCase.dnnFirst`); this is the same rule for the text path.
+ *
+ * Returns the lines unchanged when the list is already in order, so a
+ * correctly-ordered file is byte-identical after Configure.
+ */
+export function orderSessionListDnnFirst(
+  lines: string[],
+  range: { start: number; end: number; indent: number } | null,
+): string[] {
+  if (!range) return lines;
+  const body = lines.slice(range.start, range.end);
+  const itemRe = /^(\s*)-\s/;
+  const firstItem = body.findIndex(l => itemRe.test(l) && indentOf(l) > range.indent);
+  if (firstItem < 0) return lines;
+  const itemIndent = indentOf(body[firstItem]);
+  const lead = body.slice(0, firstItem);
+  const items: string[][] = [];
+  for (let i = firstItem; i < body.length; i++) {
+    const l = body[i];
+    if (itemRe.test(l) && indentOf(l) === itemIndent) items.push([l]);
+    else items[items.length - 1].push(l);
+  }
+  // A field line of THIS item: `- dnn: x` on the item line itself, or `dnn: x`
+  // one level in. Deeper keys (a nested map that happens to contain `dnn`) do
+  // not count.
+  const hasDnn = (item: string[]): boolean => item.some((l, idx) => {
+    if (!isYamlContentLine(l)) return false;
+    if (idx === 0) return /^\s*-\s+dnn:\s*\S/.test(l);
+    return /^\s*dnn:\s*\S/.test(l) && indentOf(l) === itemIndent + 2;
+  });
+  const flags = items.map(hasDnn);
+  const firstDefault = flags.indexOf(false);
+  if (firstDefault < 0 || !flags.slice(firstDefault).some(Boolean)) return lines;
+  // A trailing run of blank/comment lines belongs to the gap before whatever
+  // follows the list, not to the last item; keep it at the end.
+  const last = items[items.length - 1];
+  let tailStart = last.length;
+  while (tailStart > 1 && !isYamlContentLine(last[tailStart - 1])) tailStart--;
+  const tail = last.splice(tailStart);
+  const ordered = [
+    ...items.filter((_, i) => flags[i]),
+    ...items.filter((_, i) => !flags[i]),
+  ].flat();
+  return [...lines.slice(0, range.start), ...lead, ...ordered, ...tail, ...lines.slice(range.end)];
+}
+
 export function updateSmfImsSession(raw: string, pcscfIp: string, _dnsIp?: string): string {
   let lines = raw.split('\n');
 
@@ -2250,6 +2310,10 @@ export function updateSmfImsSession(raw: string, pcscfIp: string, _dnsIp?: strin
       lines.splice(insertIdx, 0, ...imsEntry.split('\n'));
     }
   }
+
+  // Step 1b: the ims pool must precede any dnn-less pool or SMF never picks it
+  // (see orderSessionListDnnFirst). Also corrects a host configured before this.
+  lines = orderSessionListDnnFirst(lines, findSmfSessionRange(lines));
 
   // Step 2: Add/update p-cscf at the smf: level (2-space indent, alongside dns: and mtu:)
   const pCscfEntry = `  p-cscf:\n    - ${pcscfIp}`;
@@ -2409,7 +2473,11 @@ export function updateUpfImsSession(raw: string): string {
     ? lines.findIndex((l, i) =>
         i >= existing.start && i < existing.end && /^\s+dnn:\s*ims\s*$/.test(l))
     : -1;
-  if (imsIdx >= 0) return raw; // already present
+  // Already present: still make sure it is ahead of the default pools. The UPF
+  // resolves a UE address's pool (and so its tun device) with the same
+  // first-match rule as the SMF, so a 10.46.x address listed after a dnn-less
+  // 10.45.0.0/16 entry is looked up against the wrong pool.
+  if (imsIdx >= 0) return orderSessionListDnnFirst(lines, existing).join('\n');
   // No upf.session list found: leave the file alone rather than guess. A
   // document-wide `session:` search used to stand in here, and appended a
   // fresh entry on every Configure whenever the scoped lookup missed.
@@ -2428,7 +2496,7 @@ export function updateUpfImsSession(raw: string): string {
   const indent = ' '.repeat(sessionIndent + 2);
   const entry = `${indent}- subnet: 10.46.0.0/24\n${indent}  gateway: 10.46.0.1\n${indent}  dnn: ims\n${indent}  dev: ogstun2`;
   lines.splice(insertIdx, 0, ...entry.split('\n'));
-  return lines.join('\n');
+  return orderSessionListDnnFirst(lines, findUpfSessionRange(lines)).join('\n');
 }
 
 export function removeUpfImsSession(raw: string): string {
