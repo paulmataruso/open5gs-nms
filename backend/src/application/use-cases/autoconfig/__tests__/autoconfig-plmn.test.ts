@@ -26,11 +26,12 @@ describe('readAutoconfigPlmn', () => {
 
 type Phase = { name: string; ok: boolean; detail?: string; skipped?: boolean };
 type R = { phase: string; success: boolean; details: string[] };
-const ok = (phase: string) => async (): Promise<R> => ({ phase, success: true, details: [] });
+const ok = (phase: string) => (): Promise<R> => Promise.resolve({ phase, success: true, details: [] });
 
-function build(env: Record<string, string>, mmeYaml: string, migration?: Record<string, jest.Mock>) {
+type Built = { run: (ready: boolean) => Promise<void>; phase: () => Phase | undefined };
+function build(env: Record<string, string>, mmeYaml: string, migration?: Record<string, jest.Mock>): Built {
   const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
-  const host = { readFile: jest.fn(async () => mmeYaml) };
+  const host = { readFile: jest.fn(() => Promise.resolve(mmeYaml)) };
   const orch = new AutoconfigOrchestrator(
     {} as never, {} as never, {} as never, {} as never, host as never, 'mongodb://x',
     logger as never, { log: jest.fn() } as never, env, migration as never,
@@ -39,13 +40,13 @@ function build(env: Record<string, string>, mmeYaml: string, migration?: Record<
   return { run: (ready: boolean) => o.applyTargetPlmn(ready), phase: () => o.state.phases.find(p => p.name === 'plmn') };
 }
 
-function migration() {
+function migration(): Record<string, jest.Mock> & { ensureSeppServesLivePlmn: jest.Mock; applyPhaseD: jest.Mock } {
   return {
-    computeMigrationPlan: jest.fn(async () => ({ oldMcc: '999', oldMnc: '70' })),
-    createMigrationBackup: jest.fn(async () => ({})),
+    computeMigrationPlan: jest.fn(() => Promise.resolve({ oldMcc: '999', oldMnc: '70' })),
+    createMigrationBackup: jest.fn(() => Promise.resolve({})),
     applyPhaseA: jest.fn(ok('A')), applyPhaseB: jest.fn(ok('B')), applyPhaseC: jest.fn(ok('C')),
     applyPhaseD: jest.fn(ok('D')), applyPhaseE: jest.fn(ok('E')),
-    ensureSeppServesLivePlmn: jest.fn(async (): Promise<string | null> => null),
+    ensureSeppServesLivePlmn: jest.fn((): Promise<string | null> => Promise.resolve(null)),
   };
 }
 

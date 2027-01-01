@@ -13,8 +13,8 @@ jest.mock('fs', () => {
   const real = jest.requireActual<typeof import('fs')>('fs');
   return {
     ...real,
-    existsSync: (p: string) => (p === MANIFEST_PATH ? fakeManifest !== null : real.existsSync(p)),
-    readFileSync: (p: string, o?: unknown) => (p === MANIFEST_PATH ? fakeManifest : (real.readFileSync as (a: unknown, b?: unknown) => unknown)(p, o)),
+    existsSync: (p: string): boolean => (p === MANIFEST_PATH ? fakeManifest !== null : real.existsSync(p)),
+    readFileSync: (p: string, o?: unknown): unknown => (p === MANIFEST_PATH ? fakeManifest : (real.readFileSync as (a: unknown, b?: unknown) => unknown)(p, o)),
   };
 });
 

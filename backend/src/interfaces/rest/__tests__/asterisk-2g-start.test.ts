@@ -15,13 +15,13 @@ function fakeSystemctl(activeAfter: number): { calls: string[][]; run: (a: strin
   let polls = 0;
   return {
     calls,
-    run: async (args: string[]) => {
+    run: (args: string[]): Promise<{ stdout: string }> => {
       calls.push(args);
       if (args[0] === 'is-active') {
         polls += 1;
-        return { stdout: polls >= activeAfter ? 'active\n' : 'activating\n' };
+        return Promise.resolve({ stdout: polls >= activeAfter ? 'active\n' : 'activating\n' });
       }
-      return { stdout: '' };
+      return Promise.resolve({ stdout: '' });
     },
   };
 }

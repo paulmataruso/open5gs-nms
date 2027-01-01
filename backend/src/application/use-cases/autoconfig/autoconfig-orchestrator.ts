@@ -1013,11 +1013,11 @@ export class AutoconfigOrchestrator {
       const plan = await this.plmnMigration.computeMigrationPlan(target.mcc, target.mnc);
       await this.plmnMigration.createMigrationBackup(plan);
       const steps: Array<[string, () => Promise<PlmnPhaseResult>]> = [
-        ['A (PLMN IDs and zones)', () => this.plmnMigration!.applyPhaseA(plan)],
-        ['B (Diameter identities)', () => this.plmnMigration!.applyPhaseB(plan)],
-        ['C (SBI FQDNs)', () => this.plmnMigration!.applyPhaseC(plan)],
-        ['D (modules)', () => this.plmnMigration!.applyPhaseD(plan)],
-        ['E (verify)', () => this.plmnMigration!.applyPhaseE(plan)],
+        ['A (PLMN IDs and zones)', (): Promise<PlmnPhaseResult> => this.plmnMigration!.applyPhaseA(plan)],
+        ['B (Diameter identities)', (): Promise<PlmnPhaseResult> => this.plmnMigration!.applyPhaseB(plan)],
+        ['C (SBI FQDNs)', (): Promise<PlmnPhaseResult> => this.plmnMigration!.applyPhaseC(plan)],
+        ['D (modules)', (): Promise<PlmnPhaseResult> => this.plmnMigration!.applyPhaseD(plan)],
+        ['E (verify)', (): Promise<PlmnPhaseResult> => this.plmnMigration!.applyPhaseE(plan)],
       ];
       for (const [label, run] of steps) {
         const r = await run();

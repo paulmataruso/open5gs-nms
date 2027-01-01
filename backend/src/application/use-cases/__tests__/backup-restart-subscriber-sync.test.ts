@@ -6,24 +6,24 @@
 
 jest.mock('../../../interfaces/rest/ims-controller', () => ({
   readCurrentImsConfig: jest.fn(), configureIms: jest.fn(),
-  syncImsSubscribers: jest.fn(async () => ({ synced: 10 })),
+  syncImsSubscribers: jest.fn(() => Promise.resolve({ synced: 10 })),
 }));
 jest.mock('../../../interfaces/rest/sms-controller', () => ({
   readCurrentSmsConfig: jest.fn(() => ({ mcc: '001' })), configureSms: jest.fn(),
-  syncHlrSubscribers: jest.fn(async () => ({ synced: 10 })),
+  syncHlrSubscribers: jest.fn(() => Promise.resolve({ synced: 10 })),
   getMscMnccMode: jest.fn(), setMscMnccMode: jest.fn(),
 }));
 jest.mock('../../../interfaces/rest/mms-controller', () => ({
   readMmsState: jest.fn(), configureMms: jest.fn(),
-  syncMmsSubscribers: jest.fn(async () => ({ synced: 0 })),
+  syncMmsSubscribers: jest.fn(() => Promise.resolve({ synced: 0 })),
 }));
 jest.mock('../../../interfaces/rest/ocs-controller', () => ({
   configureOcs: jest.fn(),
   readState: jest.fn(() => ({})),
-  syncOcsSubscribersIfConfigured: jest.fn(async () => ({ subscriberSyncWarning: 'no default offer' })),
+  syncOcsSubscribersIfConfigured: jest.fn(() => Promise.resolve({ subscriberSyncWarning: 'no default offer' })),
 }));
 jest.mock('../../../interfaces/rest/charging-plans-controller', () => ({
-  resyncChargingPlanAssignments: jest.fn(async () => ({ plans: 2, provisioned: 2, provisionFailed: 0, assigned: 13, failed: 0, conflicted: 0, conflictedImsis: [] })),
+  resyncChargingPlanAssignments: jest.fn(() => Promise.resolve({ plans: 2, provisioned: 2, provisionFailed: 0, assigned: 13, failed: 0, conflicted: 0, conflictedImsis: [] })),
 }));
 
 jest.mock('fs', () => {
@@ -45,7 +45,7 @@ import { resyncChargingPlanAssignments } from '../../../interfaces/rest/charging
 
 function makeUseCase(): BackupRestartUseCase {
   const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
-  const audit = { log: jest.fn(async () => undefined) };
+  const audit = { log: jest.fn(() => Promise.resolve(undefined)) };
   return new BackupRestartUseCase(
     {} as never, {} as never, 'mongodb://x', logger as never, audit as never, {} as never,
   );

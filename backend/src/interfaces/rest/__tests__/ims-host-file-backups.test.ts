@@ -6,9 +6,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const SRC = fs.readFileSync(path.join(__dirname, '../ims-controller.ts'), 'utf-8');
-/** Strip comments, so prose about a backup can never satisfy an assertion. */
-const CODE = SRC.replace(/\/\*[\s\S]*?\*\//g, '')
-  .split('\n').map(l => l.replace(/\/\/.*$/, '')).join('\n');
+/**
+ * Strip comments, so prose about a backup can never satisfy an assertion.
+ * One left-to-right pass, so whichever comment STARTS first wins: stripping
+ * block comments first read the `/*` in a line comment like `// route/*.cfg`
+ * as a block opener and silently deleted real code up to the next `*\/`.
+ */
+const CODE = SRC.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
 
 describe('every Configure-edited host config has something to restore from', () => {
   // smf.yaml and upf.yaml always had a one-time backup; hss.yaml and pcrf.conf

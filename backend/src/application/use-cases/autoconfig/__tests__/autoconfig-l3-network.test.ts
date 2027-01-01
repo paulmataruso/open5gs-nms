@@ -345,7 +345,7 @@ describe('single-NIC mode — OSPF on the management interface, which is never r
   it('an earlier flat run\'s secondaries are released and never picked as the peering address', async () => {
     const released: string[][] = [];
     const { port } = writePort(withSecondaries, l2With(['172.16.0.101', '172.16.0.102']));
-    port.releaseL2 = m => { released.push([...m.allAddresses]); return Promise.resolve(m.allAddresses.length); };
+    port.releaseL2 = (m): Promise<number> => { released.push([...m.allAddresses]); return Promise.resolve(m.allAddresses.length); };
     const out = await prepareL3Network(SINGLE, port, mk);
     expect(out.plan?.l3.transit.address).toBe('172.16.0.50');
     expect(released).toEqual([['172.16.0.101', '172.16.0.102']]);
@@ -354,7 +354,7 @@ describe('single-NIC mode — OSPF on the management interface, which is never r
   it('even a manifest that wrongly lists the management address never gets it released', async () => {
     const released: string[][] = [];
     const { port } = writePort(withSecondaries, l2With(['172.16.0.101', '172.16.0.102', '172.16.0.50']));
-    port.releaseL2 = m => { released.push([...m.allAddresses]); return Promise.resolve(m.allAddresses.length); };
+    port.releaseL2 = (m): Promise<number> => { released.push([...m.allAddresses]); return Promise.resolve(m.allAddresses.length); };
     const out = await prepareL3Network({ ...SINGLE, AUTOCONFIG_TRANSIT_ADDRESS: '172.16.0.50/24' }, port, mk);
     expect(out.plan?.l3.transit.address).toBe('172.16.0.50');
     expect(released).toEqual([['172.16.0.101', '172.16.0.102']]);
