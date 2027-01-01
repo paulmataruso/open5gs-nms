@@ -39,6 +39,35 @@ export interface GtpBandwidth {
 
 const SAMPLE_INTERVAL_MS = 2000;
 
+/** Open5GS's tun device for a session entry that names none (lib/pfcp, `ogstun`). */
+const DEFAULT_UPF_DEV = 'ogstun';
+
+/**
+ * The tun device behind each DNN in upf.yaml's `session` list, one entry per
+ * device.
+ *
+ * An entry with no `dev` is served by Open5GS's default device, ogstun -- and
+ * stock upf.yaml's 10.45.0.0/16 catch-all is exactly such an entry. Skipping
+ * dev-less entries (the old behaviour) left the main data DNN out of live
+ * throughput and Traffic History on every stock host, so a real download
+ * showed as 0 Mbps while only the small ims device was counted. A dev-less
+ * entry with no dnn is reported as `internet`, the name UE Validation uses for
+ * the same pool. The IPv4 and IPv6 halves of one DNN share a device and are
+ * counted once.
+ */
+export function upfDnnDevices(sessions: unknown): Array<{ dnn: string; dev: string }> {
+  const list = Array.isArray(sessions) ? sessions as Array<{ dnn?: unknown; dev?: unknown }> : [];
+  const out: Array<{ dnn: string; dev: string }> = [];
+  for (const s of list) {
+    if (!s || typeof s !== 'object') continue;
+    const dev = typeof s.dev === 'string' && s.dev ? s.dev : DEFAULT_UPF_DEV;
+    if (out.some(o => o.dev === dev)) continue;
+    const dnn = typeof s.dnn === 'string' && s.dnn ? s.dnn : (dev === DEFAULT_UPF_DEV ? 'internet' : dev);
+    out.push({ dnn, dev });
+  }
+  return out;
+}
+
 export class GtpBandwidthMonitor {
   private timer: NodeJS.Timeout | null = null;
   private lastSample: { ts: number; counters: Record<string, { rx: number; tx: number }> } | null = null;
@@ -65,10 +94,7 @@ export class GtpBandwidthMonitor {
   /** Public: reused by the Prometheus traffic-history exporter for device discovery. */
   async getDnnDevices(): Promise<Array<{ dnn: string; dev: string }>> {
     const upf = await this.configRepo.loadUpf();
-    const sessions: any[] = (upf as any).rawYaml?.upf?.session ?? [];
-    return sessions
-      .filter((s: any) => s?.dev)
-      .map((s: any) => ({ dnn: s.dnn ?? s.dev, dev: s.dev as string }));
+    return upfDnnDevices((upf as { rawYaml?: { upf?: { session?: unknown } } }).rawYaml?.upf?.session);
   }
 
   /**
