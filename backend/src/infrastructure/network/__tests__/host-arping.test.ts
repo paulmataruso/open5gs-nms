@@ -8,25 +8,27 @@ const calls: string[][] = [];
 let hostHasArping = false;
 let aptWorks = true;
 
-jest.mock('../dummy-interface', () => {
-  const actual = jest.requireActual('../dummy-interface');
-  const missing = (bin: string) => Object.assign(new Error(`nsenter: failed to execute ${bin}: No such file or directory`),
+type Out = { stdout: string; stderr: string };
+function missing(bin: string): Error {
+  return Object.assign(new Error(`nsenter: failed to execute ${bin}: No such file or directory`),
     { code: 127, stdout: '', stderr: `nsenter: failed to execute ${bin}: No such file or directory\n` });
-  return {
-    ...actual,
-    nsenter: jest.fn(async (cmd: string, args: string[]) => {
-      calls.push([cmd, ...args]);
-      if (cmd === 'sh' && args[1] === 'command -v arping') {
-        if (hostHasArping) return { stdout: '/usr/sbin/arping\n', stderr: '' };
-        throw Object.assign(new Error('exit 1'), { code: 1, stdout: '', stderr: '' });
-      }
-      if (cmd === 'sh' && args[1].includes('apt-get install')) { if (aptWorks) hostHasArping = true; return { stdout: '', stderr: '' }; }
-      if (cmd === 'arping') { if (!hostHasArping) throw missing('arping'); return { stdout: 'Sent 2 probes\nReceived 0 response(s)\n', stderr: '' }; }
-      if (cmd === 'ip') return { stdout: '', stderr: '' };
-      throw missing(cmd);
-    }),
-  };
-});
+}
+function fakeNsenter(cmd: string, args: string[]): Promise<Out> {
+  calls.push([cmd, ...args]);
+  if (cmd === 'sh' && args[1] === 'command -v arping') {
+    if (hostHasArping) return Promise.resolve({ stdout: '/usr/sbin/arping\n', stderr: '' });
+    return Promise.reject(Object.assign(new Error('exit 1'), { code: 1, stdout: '', stderr: '' }));
+  }
+  if (cmd === 'sh' && args[1].includes('apt-get install')) { if (aptWorks) hostHasArping = true; return Promise.resolve({ stdout: '', stderr: '' }); }
+  if (cmd === 'arping') return hostHasArping ? Promise.resolve({ stdout: 'Sent 2 probes\nReceived 0 response(s)\n', stderr: '' }) : Promise.reject(missing('arping'));
+  if (cmd === 'ip') return Promise.resolve({ stdout: '', stderr: '' });
+  return Promise.reject(missing(cmd));
+}
+
+jest.mock('../dummy-interface', () => ({
+  ...jest.requireActual<Record<string, unknown>>('../dummy-interface'),
+  nsenter: (cmd: string, args: string[]): Promise<Out> => fakeNsenter(cmd, args),
+}));
 
 import { HostLivenessRunner, ensureHostArping, probeToolMissing } from '../secondary-address';
 

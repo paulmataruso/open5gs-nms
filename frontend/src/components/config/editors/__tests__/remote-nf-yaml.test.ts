@@ -63,9 +63,11 @@ describe('generateRemoteSgwuYaml', () => {
     expect(generateRemoteSgwuYaml(sgwuForm(), '<SGW-C-routable-IP>')).not.toContain('client:');
   });
 
-  it('GTP-U address falls back to the PFCP address, then to the default', () => {
+  it('GTP-U address falls back to the PFCP address, then to a placeholder', () => {
     expect(generateRemoteSgwuYaml(sgwuForm({ gtpuAddress: '' }), 'x')).toMatch(/gtpu:\n {4}server:\n {6}- address: 10\.0\.1\.158/);
-    expect(generateRemoteSgwuYaml(sgwuForm({ gtpuAddress: '', pfcpAddress: '' }), 'x')).toMatch(/gtpu:\n {4}server:\n {6}- address: 10\.0\.1\.158/);
+    // With neither address there is nothing to fall back to: a visible
+    // placeholder, never someone else's real address.
+    expect(generateRemoteSgwuYaml(sgwuForm({ gtpuAddress: '', pfcpAddress: '' }), 'x')).toMatch(/gtpu:\n {4}server:\n {6}- address: <GTPU-IP>/);
   });
 
   it('does not emit tac/apn/eCellId -- they belong to the OTHER output path', () => {

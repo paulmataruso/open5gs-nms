@@ -5,6 +5,7 @@
 import { gtpuPortConflictMessage } from '../auto-config-preflight';
 import { CrossServiceValidator } from '../../../domain/services/cross-service-validator';
 import { AllConfigs } from '../../../domain/interfaces/config-repository';
+import { ValidationError } from '../../../domain/value-objects/validation-result';
 import { interfaceHoldingAddress, epdgYamlConf, gtpuBindersOf } from '../../../interfaces/rest/vowifi-controller';
 
 describe('gtpuPortConflictMessage (Auto-Config Apply preflight)', () => {
@@ -41,7 +42,7 @@ function cfg(sgwu: string, upf: string, smfSessions?: unknown[]): AllConfigs {
 
 describe('CrossServiceValidator fresh-host rules', () => {
   const v = new CrossServiceValidator();
-  const gtpuErrors = (c: AllConfigs) => v.validate(c).errors.filter(e => e.field === 'upf.gtpu.server');
+  const gtpuErrors = (c: AllConfigs): ValidationError[] => v.validate(c).errors.filter(e => e.field === 'upf.gtpu.server');
   it('is an ERROR for SGW-U and UPF on one GTP-U address', () => {
     const e = gtpuErrors(cfg('192.0.2.4', '192.0.2.4'));
     expect(e).toHaveLength(1);
@@ -85,7 +86,7 @@ describe('ePDG existing-IP mode', () => {
     expect(epdgYamlConf(base)).toMatch(/xdp_interface: dummy-epdg\b/);
   });
   it('refuses an ePDG address that SGW-U or UPF already use for GTP-U', () => {
-    const read = (nf: 'sgwu' | 'upf') => `${nf}:\n  gtpu:\n    server:\n      - address: ${nf === 'sgwu' ? '192.0.2.4' : '10.0.71.7'}\n`;
+    const read = (nf: 'sgwu' | 'upf'): string => `${nf}:\n  gtpu:\n    server:\n      - address: ${nf === 'sgwu' ? '192.0.2.4' : '10.0.71.7'}\n`;
     expect(gtpuBindersOf('192.0.2.4', read)).toEqual(['SGW-U']);
     expect(gtpuBindersOf('10.0.71.7', read)).toEqual(['UPF']);
     expect(gtpuBindersOf('192.0.2.40', read)).toEqual([]);

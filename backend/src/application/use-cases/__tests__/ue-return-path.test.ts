@@ -69,15 +69,17 @@ describe('advertisedPrefixes / poolsNeedingNat', () => {
 });
 
 /** A host where nothing exists yet: every -C fails until the matching -A ran. */
-function fakeHost(opts: { upf?: string; frr?: string | null }) {
+function fakeHost(opts: { upf?: string; frr?: string | null }): { exec: IHostExecutor; rules: Set<string>; calls: string[][]; files: Record<string, string> } {
   const rules = new Set<string>();
   const calls: string[][] = [];
   const files: Record<string, string> = {};
   const exec = {
-    fileExists: async (p: string) => p === HOST_UPF_YAML_PATH && opts.upf !== undefined,
-    readFile: async () => opts.upf ?? '',
-    writeFile: async (p: string, c: string) => { files[p] = c; },
-    executeCommand: async (cmd: string, args: string[]) => {
+    fileExists: (p: string) => Promise.resolve(p === HOST_UPF_YAML_PATH && opts.upf !== undefined),
+    readFile: () => Promise.resolve(opts.upf ?? ''),
+    writeFile: (p: string, c: string) => { files[p] = c; return Promise.resolve(); },
+    executeCommand: (cmd: string, args: string[]) => Promise.resolve(run(cmd, args)),
+  } as unknown as IHostExecutor;
+  function run(cmd: string, args: string[]): { stdout: string; stderr: string; exitCode: number } {
       calls.push([cmd, ...args]);
       if (cmd === 'vtysh') return opts.frr == null ? { stdout: '', stderr: 'not found', exitCode: 127 } : { stdout: opts.frr, stderr: '', exitCode: 0 };
       if (cmd === 'iptables') {
@@ -87,8 +89,7 @@ function fakeHost(opts: { upf?: string; frr?: string | null }) {
         rules.add(key);
       }
       return { stdout: '', stderr: '', exitCode: 0 };
-    },
-  } as unknown as IHostExecutor;
+  }
   return { exec, rules, calls, files };
 }
 

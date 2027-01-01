@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { firstAnswer } from '../bind-controller';
 
-const read = (p: string) => fs.readFileSync(path.resolve(__dirname, p), 'utf-8');
+const read = (p: string): string => fs.readFileSync(path.resolve(__dirname, p), 'utf-8');
 const ims = read('../ims-controller.ts');
 const vowifi = read('../vowifi-controller.ts');
 const bind = read('../bind-controller.ts');
