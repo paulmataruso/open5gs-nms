@@ -1,5 +1,6 @@
 import pino from 'pino';
 import { ensureUpfTunDevices } from './ue-tun-persistence';
+import { syncServiceAddressOspf } from './frr/service-ospf-apply';
 import {
   applyGtpuSocketBuffers, applyUeMssClamp, applyUeDataPlaneTuning, applyNfMemoryPolicy,
   DEFAULT_UE_MTU,
@@ -1323,6 +1324,21 @@ export class AutoConfigUseCase {
       // A changed or new session pool needs its tun device addressed and
       // persisted; upfd never does that itself. See ue-tun-persistence.ts.
       if (dedupedFiles.includes('upf.yaml')) await ensureUpfTunDevices(this.hostExecutor, this.logger);
+
+      // Routed (OSPF) host: a core address that sits on a dummy (S1AP, NGAP,
+      // GTP-U, PFCP) is advertised by itself, and a moved one withdrawn —
+      // passive, incremental vtysh, no restart. A no-op on an L2 host, where
+      // these are NIC addresses, and for loopback. See service-ospf.ts.
+      if (input.applyInterfaces !== false || input.applyPfcp !== false) {
+        const coreAddrs: Array<[string, string | undefined]> = [
+          ['s1mme', input.s1mmeIP], ['sgwu-gtpu', input.sgwuGtpIP], ['amf-ngap', input.amfNgapIP],
+          ['upf-gtpu', input.upfGtpIP], ['smf-pfcp', input.smfPfcpIP], ['upf-pfcp', input.localUpfPfcpIP],
+          ['sgwc-pfcp', input.sgwcPfcpIP],
+        ];
+        for (const [service, ip] of coreAddrs) {
+          if (ip) await syncServiceAddressOspf(service, ip);
+        }
+      }
 
       this.logger.info({ backupDir, updatedFiles: dedupedFiles }, 'Auto-configuration completed successfully');
 

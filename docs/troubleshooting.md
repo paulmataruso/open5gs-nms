@@ -894,8 +894,11 @@ vtysh -c "configure terminal" -c "router eigrp 1" -c "network X.X.X.X/32" -c "en
 vtysh -c "write memory"
 ```
 This project's own DNS/FQDN Migration Wizard deliberately never auto-edits
-`frr.conf` for this reason — any EIGRP `network` statement addition is left
-as a manual operator step using the method above, not automated.
+`frr.conf` for this reason. Any EIGRP `network` statement addition is a
+manual operator step using the method above. On an OSPF host, modules
+advertise their own service dummies with the same incremental `vtysh` +
+`write memory` method, never a restart (see docs/features.md, "Service
+Addresses Advertised into OSPF"). EIGRP is never touched.
 
 ---
 

@@ -9,6 +9,7 @@ import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
 import { asyncHandler } from './middleware/async-handler';
 import { createDummyInterface, deleteDummyInterface } from '../../infrastructure/network/dummy-interface';
+import { syncServiceOspf, syncServiceAddressOspf } from '../../application/use-cases/frr/service-ospf-apply';
 import { asyncRoute } from './middleware/async-route';
 import { upsertNamedZone, removeNamedZone } from '../../domain/services/named-conf-zones';
 import { upsertZoneRecordLine } from '../../domain/services/bind-zone-records';
@@ -877,8 +878,8 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
   }
 
   // 1. ePDG local IP — same dummy-interface convention as every other core NF and as
-  // the archived VoWiFi backend used (not advertised into EIGRP — that was the
-  // trigger for a real eigrpd crash-loop incident on this host). /32, not /24: a
+  // the archived VoWiFi backend used (never written into EIGRP — that was the
+  // trigger for a real eigrpd crash-loop incident; OSPF is handled below). /32, not /24: a
   // wider mask here claims the *entire* 10.0.1.0/24 as "directly connected via
   // dummy-epdg" in this host's own routing table, silently blocking every other
   // address in that block from being used for anything else on this host (found
@@ -899,6 +900,15 @@ export async function configureVowifi(input: VowifiConfigureFullInput): Promise<
         400,
       );
     }
+  }
+  // On a host the NMS routes with OSPF, the ePDG's /32 goes into OSPF by
+  // itself (passive, incremental vtysh, no restart) and a re-address
+  // withdraws the old one. A no-op on an L2 or FRR-less host; see
+  // service-ospf.ts. Never fails Configure.
+  if (interfaceMode === 'dummy') {
+    await syncServiceOspf({ service: 'epdg', dummyName: DUMMY_IF_NAME, cidr: `${epdgIp}/32` });
+  } else {
+    await syncServiceAddressOspf('epdg', epdgIp);
   }
 
   // 2. Read real HSS/SMF addresses and PLMN — never hardcode these.
@@ -1435,6 +1445,7 @@ export function createVowifiRouter(logger: pino.Logger, auditLogger: IAuditLogge
         write('\n=== Removing dummy-epdg interface ===');
         await deleteDummyInterface(DUMMY_IF_NAME).catch(() => {});
         write('dummy-epdg removed.');
+        await syncServiceOspf({ service: 'epdg', dummyName: DUMMY_IF_NAME, cidr: null, write });
       }
 
       // One-time legacy cleanup: VectorCore's own Configure/systemd-unit generation

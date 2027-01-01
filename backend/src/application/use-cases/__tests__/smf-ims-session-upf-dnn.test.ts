@@ -112,8 +112,7 @@ describe('updateSmfImsSession with a per-UPF dnn route', () => {
     expect(ims).toBeDefined();
     expect(ims.subnet).toBe('10.46.0.0/16');   // the operator's own value, preserved
     expect(ims.gateway).toBe('10.46.0.1');
-    expect(ims.dns).toBeUndefined();   // per-session dns is ignored by Open5GS
-    expect(d.smf.dns[0]).toBe('10.46.0.1');
+    expect(ims.dns).toBeUndefined();   // ignored by Open5GS; smf.dns is asserted above
     expect(d.smf['p-cscf']).toEqual(['10.46.0.1']);
   });
 

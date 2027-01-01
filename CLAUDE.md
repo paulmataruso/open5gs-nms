@@ -158,7 +158,33 @@ services**, not containers. This is not a toy/demo app: it manages real CBRS rad
    repointing it (or writing an OSPF sibling) is still worth doing, but it
    is a feature, not cleanup. Do NOT delete the EIGRP guard to "finish"
    this; the noise it was making is gone and the EIGRP patches still ship.
-   **Original entry follows.** A long-standing A long-standing
+   **Owner decision 2027-01-01: on OSPF, modules advertise their own
+   service dummies automatically.** This supersedes "never auto-edit" below
+   for OSPF only; EIGRP stays manual. One code path,
+   `application/use-cases/frr/service-ospf.ts` (pure planner) +
+   `service-ospf-apply.ts` (live half), called by VoWiFi, PSTN external
+   trunk, SecGW (gateway /32 plus a `dummy-secgwpool` carrying the radio
+   pool's network address), IMS (P-CSCF, rtpengine, UE DNS), MMS, and
+   `auto-config.ts` for core addresses. It acts ONLY when ospfd is running,
+   a `router ospf` stanza exists AND the migration state is
+   `CUTOVER_COMPLETE`, and never installs/enables/restarts FRR. Method is
+   the one proven below: incremental `vtysh` (passive BEFORE `network`, add
+   BEFORE withdraw) then `write memory`, then the running config is
+   re-read to confirm. It refuses, sending nothing, on more than one area,
+   an address not on its own `dummy-*`, or any overlap with a UE pool, the
+   management/transit subnet or another interface. It withdraws only an
+   exact prefix the module previously owned that no interface carries any
+   more. The FRR state's `serviceMappings` is updated only when it really
+   differs, so the FRR page's regeneration keeps the statements. The
+   live-host parser (`ospf-live.ts`) is shared verbatim with Auto-Config's
+   L3 mode. **The dev core (VM100) must see zero changes**:
+   `frr/__tests__/service-ospf.test.ts` replays a verbatim copy of its
+   `show running-config`/`ip -br addr`/state and pins that no mutating
+   vtysh command and no state write is produced. Under jest the live half
+   is a no-op unless a fake host is injected, so no module test can reach
+   a real router. Also: the generator now renders `ip ospf passive` for
+   every `serviceMappings` dummy, not only those in `passiveInterfaces`.
+   **Original entry follows.** A long-standing
    upstream FRR bug (FRRouting/frr#943) can crash `eigrpd` and take down every
    EIGRP-learned route — a full RAN outage on setups where EIGRP carries RAN-facing
    routes. This project ships a hand-built crash-guard patch

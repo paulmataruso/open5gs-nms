@@ -1,3 +1,4 @@
+import { syncServiceAddressOspf } from '../../application/use-cases/frr/service-ospf-apply';
 import { Router, Request, Response } from 'express';
 import { revisionStaleness } from '../../domain/services/module-revision';
 import { exec, execFile, spawn } from 'child_process';
@@ -3963,6 +3964,15 @@ export async function configureIms(
     if (tun.error) warnings.push(`UE tun devices: ${tun.error}`);
     const rp = await ensureUePoolReturnPath(new LocalHostExecutor(imsLogger), imsLogger);
     if (rp.error) warnings.push(`UE pool return path: ${rp.error}`);
+  }
+
+  // 13d. On a host the NMS routes with OSPF, any IMS address sitting on a
+  // dummy (P-CSCF, rtpengine, the DNS UEs are handed) goes into OSPF by
+  // itself: passive, incremental vtysh, no restart. Nothing on an L2 host,
+  // where these are NIC addresses; see service-ospf.ts.
+  for (const [service, ip] of [['pcscf', pcscfIp], ['rtpengine', rtpEngineIp], ['dns', imsUeDnsIp(pcscfIp, dnsIp)]] as const) {
+    const r = await syncServiceAddressOspf(service, ip);
+    if (r && (r.action === 'refused' || r.action === 'failed')) warnings.push(`OSPF (${service}): ${r.reason}`);
   }
 
   // 14. Save state. configuredWithVersion is deliberately NOT set to the current build

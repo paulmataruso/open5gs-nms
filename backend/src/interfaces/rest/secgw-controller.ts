@@ -7,6 +7,8 @@ import pino from 'pino';
 import { IAuditLogger } from '../../domain/interfaces/audit-logger';
 import { requireAdmin } from './middleware/auth-middleware';
 import { createDummyInterface, deleteDummyInterface, nsenter } from '../../infrastructure/network/dummy-interface';
+import { syncServiceOspf, syncServiceAddressOspf, nmsOspfActive } from '../../application/use-cases/frr/service-ospf-apply';
+import { secgwPoolDummyCidr, SECGW_POOL_DUMMY } from '../../application/use-cases/frr/service-ospf';
 import { asRecord } from '../../domain/services/json-shape';
 import { isIpv4 } from '../../domain/services/ip-utils';
 import { asyncRoute } from './middleware/async-route';
@@ -1255,10 +1257,9 @@ export async function configureSecgw(input: {
       }
 
       // Gateway IP — same dummy-interface convention as every other module, but
-      // unlike VoWiFi's ePDG IP, this one MUST be reachable from real RAN radios
-      // behind the existing EIGRP-carried topology; the frontend Setup tab shows a
-      // manual frr.conf hint before Configure runs (this backend never touches
-      // frr.conf itself — CLAUDE.md gotcha #7).
+      // unlike VoWiFi's ePDG IP, this one MUST be reachable from real RAN radios.
+      // On an NMS-routed OSPF host it is advertised automatically below; EIGRP
+      // is never edited (CLAUDE.md gotcha #7), the Setup tab's hint covers it.
       if (interfaceMode === 'dummy') {
         // /32, like every other module's dummy. It was /24, which puts a
         // connected route for the WHOLE /24 on dummy-secgw: every other address
@@ -1299,6 +1300,23 @@ export async function configureSecgw(input: {
       // unit/SECGW_BIND_ADDR from a previous gatewayIp — enable --now is a no-op if
       // already active, so this guarantees the new bind address actually takes effect.
       await nsenter('systemctl', ['restart', SERVICE_NAME], 20000).catch(() => {});
+      // On a host the NMS routes with OSPF, the gateway /32 and the radio pool
+      // go into OSPF by themselves (passive, incremental vtysh, no restart;
+      // see service-ospf.ts). OSPF advertises interface prefixes, so the pool
+      // gets its own dummy carrying its network address — created only on
+      // such a host, never as clutter on an L2 one. Before ensurePoolRoute(),
+      // whose explicit route then replaces the pool dummy's connected one.
+      if (interfaceMode === 'dummy') {
+        await syncServiceOspf({ service: 'secgw', dummyName: DUMMY_IF_NAME, cidr: `${gatewayIp}/32` });
+        const poolDummy = secgwPoolDummyCidr(poolCidr);
+        if (poolDummy && await nmsOspfActive()) {
+          const [pip, pprefix] = poolDummy.split('/');
+          await createDummyInterface(SECGW_POOL_DUMMY, pip, Number(pprefix), true);
+          await syncServiceOspf({ service: 'secgw-pool', dummyName: SECGW_POOL_DUMMY, cidr: poolDummy });
+        }
+      } else {
+        await syncServiceAddressOspf('secgw', gatewayIp);
+      }
       await ensurePoolRoute(poolCidr, gatewayIp);
       await nsenter('swanctl', ['--load-all'], 15000).catch(() => {});
 
@@ -2247,6 +2265,10 @@ export function createSecgwRouter(logger: pino.Logger, auditLogger: IAuditLogger
         write('\n=== Removing dummy-secgw interface ===');
         await deleteDummyInterface(DUMMY_IF_NAME).catch(() => {});
         write('dummy-secgw removed.');
+        await syncServiceOspf({ service: 'secgw', dummyName: DUMMY_IF_NAME, cidr: null, write });
+        // Only ever created on an OSPF host; removing an absent one is a no-op.
+        await deleteDummyInterface(SECGW_POOL_DUMMY).catch(() => {});
+        await syncServiceOspf({ service: 'secgw-pool', dummyName: SECGW_POOL_DUMMY, cidr: null, write });
       }
 
       write('\n=== Removing "secgw" DNS record from the internal epc zone (if present) ===');

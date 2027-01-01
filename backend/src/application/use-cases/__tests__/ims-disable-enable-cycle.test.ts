@@ -77,10 +77,12 @@ describe('IMS disable/enable against the real config files', () => {
     // parsed documents rather than text.)
     // The one intended difference: the per-session `dns:` key is gone (Open5GS
     // ignores it -- "unknown key `dns`"; the DNS UEs get is smf.dns, unchanged).
-    const expected = JSON.parse(JSON.stringify(before.smf));
+    type SmfDoc = { smf: { dns?: string[]; session: Array<{ dnn?: string; dns?: unknown }> } };
+    const expected = JSON.parse(JSON.stringify(before.smf)) as SmfDoc;
     for (const x of expected.smf.session) if (x.dnn === 'ims') delete x.dns;
-    expect(load(smf)).toEqual(expected);
-    expect(load(smf).smf.dns).toEqual(before.smf.smf.dns);
+    const after = yaml.load(fs.readFileSync(smf, 'utf-8')) as SmfDoc;
+    expect(after).toEqual(expected);
+    expect(after.smf.dns).toEqual(expected.smf.dns);
     expect(load(upf)).toEqual(before.upf);
   });
 

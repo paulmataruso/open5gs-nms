@@ -1,0 +1,19 @@
+lo               UNKNOWN        127.0.0.1/8 ::1/128 
+ens18            UP             172.16.0.168/24 2602:f7e3:0:3:be24:11ff:fe07:11c9/64 fe80::be24:11ff:fe07:11c9/64 
+ens19            UP             fe80::be24:11ff:fe7b:3daa/64 
+ens20            UP             192.168.253.2/24 fe80::be24:11ff:fe2d:2155/64 
+dummy-amf        UNKNOWN        10.0.1.155/32 fe80::1885:8cff:fea1:f3fd/64 
+dummy-s1mme      UNKNOWN        10.0.1.175/32 fe80::c85a:eaff:fe8a:eeb0/64 
+dummy-s1u        UNKNOWN        10.0.1.176/32 fe80::905f:c2ff:fe1b:7539/64 
+dummy-upf        UNKNOWN        10.0.1.156/32 fe80::9022:8fff:fef9:d42c/64 
+ogstun2          UP             10.46.0.1/24 fe80::218c:3956:8758:6f0b/64 
+dummy-dns        UNKNOWN        10.0.1.180/32 fe80::20ed:96ff:fec1:7506/64 
+dummy-epdg       UNKNOWN        10.0.1.190/32 
+dummy-ims        UNKNOWN        10.0.1.178/32 fe80::a8b8:12ff:fef0:9bda/64 
+dummy-mmsc       UNKNOWN        10.0.1.179/32 fe80::500d:c3ff:fe38:18d5/64 
+dummy-pstn-ext   UNKNOWN        10.0.1.200/32 fe80::3895:3ff:fed5:b217/64 
+dummy-secgw      UNKNOWN        10.0.1.195/32 fe80::4456:47ff:feae:4008/64 
+docker0          DOWN           172.17.0.1/16 fe80::98e4:d5ff:fe3a:bd2/64 
+apn-gprs         DOWN           
+ogstun           UNKNOWN        10.45.0.1/24 fe80::e669:a86f:9346:418/64 
+vc-xfrm0@NONE    UNKNOWN        fe80::2471:fb4c:38f7:84bf/64 

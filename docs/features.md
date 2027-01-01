@@ -158,6 +158,10 @@ Deliberately excludes bearer-plane addresses (GTP-C/GTP-U/S1AP/PFCP on SGWC/SGWU
 
 `open5gs-seppd` does strict, synchronous DNS resolution of its own `advertise` FQDN at startup and aborts fatally if the record doesn't exist yet — unlike every other NF, which tolerates an unresolvable advertise value fine and starts up normally regardless. **Always run Phase A (DNS zones) immediately before or alongside Phase C for SEPP** — if the DNS zone doesn't yet contain SEPP's record when Phase C restarts it, `open5gs-seppd` will crash-loop until Phase A is (re)run.
 
+### Routing
+
+The wizard changes addressing only and does not edit `frr.conf`. On a host routed with OSPF, the service addresses it relies on are advertised by the modules that own them (see "Service Addresses Advertised into OSPF"). EIGRP `network` statements are never added automatically.
+
 ### Rollback
 
 A fresh backup is taken automatically before Phase B or C — rollback stays available for as long as that backup exists.
@@ -865,6 +869,23 @@ A separate "Events" tab (alongside "Live Logs" and "Audit Log") that classifies 
 ### FRR Log Level
 
 The L3 Routing page has a dropdown for FRR's 8 syslog-style severities (`emergencies`, `alerts`, `critical`, `errors`, `warnings`, `notifications`, `informational`, `debugging`). Changing it writes both the `log syslog` and `log file` directives in the generated `frr.conf` and reloads via `vtysh -b` — this does not restart the FRR service or flap any routing neighbor, it only changes log verbosity.
+
+### Service Addresses Advertised into OSPF
+
+On a host the L3 Routing wizard has taken to OSPF (ospfd running, a `router ospf` process, migration at Cutover Complete), every module that puts its service address on a dummy interface advertises that address into OSPF by itself: the ePDG, the PSTN external trunk, the Security Gateway and its radio pool, the IMS P-CSCF, rtpengine and UE DNS address, the MMSC's MM1 address, and the core NF addresses (S1AP, NGAP, GTP-U, PFCP) applied by Auto-Configuration or the IP Plan tool.
+
+- Each address goes in as a `/32` in the area the running process already uses, on a passive interface, so the host never sends a hello out of a dummy. The SecGW radio pool gets its own `dummy-secgwpool` interface carrying the pool's network address, so the whole pool goes in as one prefix.
+- Re-addressing a module adds the new prefix before withdrawing the old one. Uninstalling it withdraws its prefix.
+- Changes are made live over `vtysh` and saved with `write memory`. FRR is never restarted and the OSPF adjacency is never reset. Each change is confirmed by reading the running config back afterwards.
+- The L3 Routing page's stored plan is updated to match, so regenerating `frr.conf` from that page keeps these statements.
+
+Nothing is advertised on a flat L2 host, a host without FRR, an EIGRP or BGP deployment, or while a migration is still in progress. FRR is never installed or enabled for this. Some cases are refused outright, with the reason shown and nothing sent:
+
+- more than one OSPF area is configured;
+- an address is not actually on its module's dummy;
+- an address overlaps a UE pool, the management subnet, the transit subnet or another interface's address.
+
+UE pools are never advertised.
 
 ### FRR Source Build
 

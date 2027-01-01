@@ -1,0 +1,120 @@
+{
+  "phase": "CUTOVER_COMPLETE",
+  "protocol": "ospf",
+  "protocolConfig": {
+    "protocol": "ospf",
+    "routerId": "192.168.253.2",
+    "area": "0",
+    "networkType": "broadcast",
+    "redistributeMethod": "network",
+    "passiveInterfaces": [
+      "apn-gprs",
+      "dummy-amf",
+      "dummy-dns",
+      "dummy-epdg",
+      "dummy-ims",
+      "dummy-mmsc",
+      "dummy-pstn-ext",
+      "dummy-s1mme",
+      "dummy-s1u",
+      "dummy-secgw",
+      "dummy-upf",
+      "ens18",
+      "ogstun",
+      "ogstun2"
+    ],
+    "peerIp": "192.168.253.1",
+    "priority": 0
+  },
+  "mgmtInterface": "ens18",
+  "transitInterface": "ens20",
+  "transitCidr": "192.168.253.2/24",
+  "serviceMappings": [
+    {
+      "service": "amf",
+      "ip": "10.0.1.155",
+      "dummyName": "dummy-amf"
+    },
+    {
+      "service": "upf",
+      "ip": "10.0.1.156",
+      "dummyName": "dummy-upf"
+    },
+    {
+      "service": "s1mme",
+      "ip": "10.0.1.175",
+      "dummyName": "dummy-s1mme"
+    },
+    {
+      "service": "s1u",
+      "ip": "10.0.1.176",
+      "dummyName": "dummy-s1u"
+    },
+    {
+      "service": "dummy-dns",
+      "ip": "10.0.1.180",
+      "dummyName": "dummy-dns"
+    },
+    {
+      "service": "dummy-ims",
+      "ip": "10.0.1.178",
+      "dummyName": "dummy-ims"
+    },
+    {
+      "service": "dummy-mmsc",
+      "ip": "10.0.1.179",
+      "dummyName": "dummy-mmsc"
+    },
+    {
+      "service": "dummy-epdg",
+      "ip": "10.0.1.190",
+      "dummyName": "dummy-epdg"
+    },
+    {
+      "service": "dummy-secgw",
+      "ip": "10.0.1.195",
+      "dummyName": "dummy-secgw"
+    },
+    {
+      "service": "dummy-pstn-ext",
+      "ip": "10.0.1.200",
+      "dummyName": "dummy-pstn-ext"
+    }
+  ],
+  "routeFilters": [
+    {
+      "id": "msc5p70n",
+      "name": "permit-vsi-ips",
+      "direction": "out",
+      "action": "permit",
+      "seq": 10,
+      "prefixes": [
+        "10.0.1.155/32",
+        "10.0.1.156/32",
+        "10.0.1.175/32",
+        "10.0.1.176/32",
+        "10.0.1.180/32",
+        "10.0.1.178/32",
+        "10.0.1.179/32",
+        "10.0.1.190/32",
+        "10.0.1.195/32",
+        "10.0.1.157/32",
+        "10.0.1.200/32"
+      ],
+      "description": "Auto-generated \u2014 permits VSI /32 service IPs outbound"
+    },
+    {
+      "id": "msc5w6d9",
+      "name": "permit-inbound",
+      "direction": "in",
+      "action": "permit",
+      "seq": 20,
+      "prefixes": [
+        "172.16.1.0/24",
+        "10.0.2.0/24",
+        "172.16.0.0/24"
+      ]
+    }
+  ],
+  "ueSubnets": []
+}
